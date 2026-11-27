@@ -16,6 +16,7 @@ let package = Package(
                 "LumenBoxTransport",
                 "LumenBoxStorage",
                 "LumenBoxPush",
+                "LumenBoxSecurity",
             ]
         ),
     ],
@@ -38,6 +39,10 @@ let package = Package(
             name: "LumenBoxPush",
             dependencies: ["LumenBoxContract", "LumenBoxTransport", "LumenBoxStorage"]
         ),
+        .target(
+            name: "LumenBoxSecurity",
+            dependencies: ["LumenBoxContract", "LumenBoxStorage", "LumenBoxTransport"]
+        ),
         .testTarget(
             name: "LumenBoxKitTests",
             dependencies: [
@@ -46,6 +51,7 @@ let package = Package(
                 "LumenBoxTransport",
                 "LumenBoxStorage",
                 "LumenBoxPush",
+                "LumenBoxSecurity",
             ],
             resources: [
                 .copy("Fixtures/relay-test-vectors.json"),
