@@ -1,0 +1,16 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  test:
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+      - name: Check public content, secrets, and untracked research rules
+        run: python3 Scripts/check-public-repo.py
+      - name: Run Swift Package tests
+        run: swift test

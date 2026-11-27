@@ -1,0 +1,26 @@
+# lumenbox-ios
+
+Native iOS client (Swift 6 / SwiftUI) for **LumenBox** (`fakechris/lumenbox`, `docs/106` & `docs/110`).
+
+Supports both **Personal mode** (one paired Mac over direct LAN/tailnet or untrusted E2EE relay using `Noise_NK` + `Noise_IK`) and **Organisation mode** (any number of enterprise servers using DingTalk / Feishu OAuth + PKCE, rotating hardware-held device tokens, and automatic remote wipe) inside a single multi-installation app.
+
+## Architecture
+
+| Module | Responsibility |
+|---|---|
+| `LumenBoxContract` | `/api/v1` models, OpenAPI generator configuration (`swift-openapi-generator`), and forward-compatible `OpenEnum<T>` / `.other(rawTag)` decoders (`docs/106 §4.1`, `docs/110 §1`). |
+| `LumenBoxRelay` | Zero-dependency `CryptoKit` implementation of `Noise_NK_25519_ChaChaPoly_SHA256` (QR `#fragment` pairing), `Noise_IK_25519_ChaChaPoly_SHA256` (mutual session reconnect), X25519 low-order point rejection, and authenticated `65,509`-byte chunk framing (`docs/110 §3.2`). |
+| `LumenBoxTransport` | Abstract `APITransport` interface with `DirectHTTPSTransport` (`Idempotency-Key`, cross-process App Group refresh lock, `401 access-removed` remote wipe) and `EncryptedRelayTransport` (direct-first candidate probing with relay fallback). |
+| `LumenBoxStorage` | Multi-installation isolation (`<= 1` personal Mac + `N` organisation connections), isolated Keychain namespaces & 256-bit database keys, top-level `Needs you` badge projection, and cold-launch reinstall Keychain wipe (`docs/110 §3.4`, `§4.5`). |
+| `LumenBoxPush` | `LumenPushToken[...]` capability wrapper validation and `UNNotificationServiceExtension` Wake-Only pull pipeline (`{ connId, seq }` -> authoritative fetch + lock-screen redaction + offline fallback, `docs/110 §5`). |
+| `App/` & `Extensions/` | SwiftUI application shell and `NotificationService` target wired via XcodeGen (`project.yml`). |
+
+## Verification
+
+```bash
+swift test
+```
+
+## License
+
+Licensed under the **PolyForm Shield License 1.0.0** — see [LICENSE](LICENSE) and [NOTICE](NOTICE).

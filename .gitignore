@@ -1,0 +1,29 @@
+.DS_Store
+.build/
+.swiftpm/
+DerivedData/
+*.xcodeproj/project.xcworkspace/xcuserdata/
+*.xcodeproj/xcuserdata/
+xcuserdata/
+*.ipa
+*.dSYM.zip
+*.dSYM
+
+# Research and competitive analysis stay out of the repo (same rule as fakechris/lumenbox):
+/research/
+/docs/research/
+/scripts/research/
+/Scripts/research/
+/.runtime/
+
+# Signing keys, provisioning profiles, push credentials, and local secrets must never be tracked:
+.env
+.env.*
+*.p8
+*.p12
+*.cer
+*.mobileprovision
+*.provisionprofile
+GoogleService-Info.plist
+*credentials*.json
+*secret*

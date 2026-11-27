@@ -1,0 +1,44 @@
+name: LumenBox
+options:
+  bundleIdPrefix: com.lumenopen
+  deploymentTarget:
+    iOS: "17.0"
+packages:
+  LumenBoxKit:
+    path: .
+targets:
+  LumenBox:
+    type: application
+    platform: iOS
+    sources:
+      - App
+    entitlements:
+      path: App/LumenBox.entitlements
+      properties:
+        aps-environment: development
+        com.apple.security.application-groups:
+          - group.com.lumenopen.lumenbox
+    dependencies:
+      - package: LumenBoxKit
+        product: LumenBoxKit
+      - target: LumenBoxNotificationService
+        embed: true
+  LumenBoxNotificationService:
+    type: app-extension
+    platform: iOS
+    sources:
+      - Extensions/NotificationService
+    entitlements:
+      path: Extensions/NotificationService/LumenBoxNotificationService.entitlements
+      properties:
+        com.apple.security.application-groups:
+          - group.com.lumenopen.lumenbox
+    info:
+      path: Extensions/NotificationService/Info.plist
+      properties:
+        NSExtension:
+          NSExtensionPointIdentifier: com.apple.usernotifications.service
+          NSExtensionPrincipalClass: $(PRODUCT_MODULE_NAME).NotificationService
+    dependencies:
+      - package: LumenBoxKit
+        product: LumenBoxKit

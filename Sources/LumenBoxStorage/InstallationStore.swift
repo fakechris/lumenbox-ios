@@ -1,0 +1,255 @@
+import CryptoKit
+import Foundation
+import LumenBoxContract
+import Security
+
+public protocol KeychainStoreProtocol: Sendable {
+    func write(namespace: String, key: String, data: Data) throws
+    func read(namespace: String, key: String) throws -> Data?
+    func deleteNamespace(_ namespace: String) throws
+    func deleteAll() throws
+}
+
+public final class InMemoryKeychainStore: KeychainStoreProtocol, @unchecked Sendable {
+    private let lock = NSLock()
+    private var storage: [String: [String: Data]] = [:]
+
+    public init() {}
+
+    public func write(namespace: String, key: String, data: Data) throws {
+        lock.lock()
+        defer { lock.unlock() }
+        storage[namespace, default: [:]][key] = data
+    }
+
+    public func read(namespace: String, key: String) throws -> Data? {
+        lock.lock()
+        defer { lock.unlock() }
+        return storage[namespace]?[key]
+    }
+
+    public func deleteNamespace(_ namespace: String) throws {
+        lock.lock()
+        defer { lock.unlock() }
+        storage.removeValue(forKey: namespace)
+    }
+
+    public func deleteAll() throws {
+        lock.lock()
+        defer { lock.unlock() }
+        storage.removeAll()
+    }
+}
+
+/// Non-migratable Keychain wrapper (`kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly`, `docs/110 §4.2`).
+public final class SystemKeychainStore: KeychainStoreProtocol, Sendable {
+    private let servicePrefix: String
+    private let accessGroup: String?
+
+    public init(servicePrefix: String = "com.lumenopen.lumenbox", accessGroup: String? = nil) {
+        self.servicePrefix = servicePrefix
+        self.accessGroup = accessGroup
+    }
+
+    private func baseQuery(namespace: String, key: String? = nil) -> [String: Any] {
+        var q: [String: Any] = [
+            kSecClass as String: kSecClassGenericPassword,
+            kSecAttrService as String: "\(servicePrefix).\(namespace)",
+        ]
+        if let key { q[kSecAttrAccount as String] = key }
+        if let accessGroup { q[kSecAttrAccessGroup as String] = accessGroup }
+        return q
+    }
+
+    public func write(namespace: String, key: String, data: Data) throws {
+        let query = baseQuery(namespace: namespace, key: key)
+        SecItemDelete(query as CFDictionary)
+        var attrs = query
+        attrs[kSecValueData as String] = data
+        attrs[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
+        let status = SecItemAdd(attrs as CFDictionary, nil)
+        guard status == errSecSuccess else {
+            throw NSError(domain: NSOSStatusErrorDomain, code: Int(status))
+        }
+    }
+
+    public func read(namespace: String, key: String) throws -> Data? {
+        var query = baseQuery(namespace: namespace, key: key)
+        query[kSecReturnData as String] = true
+        query[kSecMatchLimit as String] = kSecMatchLimitOne
+        var result: CFTypeRef?
+        let status = SecItemCopyMatching(query as CFDictionary, &result)
+        if status == errSecItemNotFound { return nil }
+        guard status == errSecSuccess else {
+            throw NSError(domain: NSOSStatusErrorDomain, code: Int(status))
+        }
+        return result as? Data
+    }
+
+    public func deleteNamespace(_ namespace: String) throws {
+        let status = SecItemDelete(baseQuery(namespace: namespace) as CFDictionary)
+        guard status == errSecSuccess || status == errSecItemNotFound else {
+            throw NSError(domain: NSOSStatusErrorDomain, code: Int(status))
+        }
+    }
+
+    public func deleteAll() throws {
+        let query: [String: Any] = [kSecClass as String: kSecClassGenericPassword]
+        let status = SecItemDelete(query as CFDictionary)
+        guard status == errSecSuccess || status == errSecItemNotFound else {
+            throw NSError(domain: NSOSStatusErrorDomain, code: Int(status))
+        }
+    }
+}
+
+/// Cold-launch reinstall detector (`docs/110 §3.4`):
+/// `UserDefaults` disappears on app uninstall while Keychain persists; when the marker is missing,
+/// stale Keychain entries are purged before generating a fresh `deviceId`.
+public enum InstallMarker {
+    private static let markerKey = "com.lumenopen.lumenbox.installId"
+
+    @discardableResult
+    public static func reconcileColdLaunch(
+        defaults: UserDefaults,
+        keychain: KeychainStoreProtocol
+    ) throws -> (installId: String, didPurgeStaleKeychain: Bool) {
+        if let existing = defaults.string(forKey: markerKey), !existing.isEmpty {
+            return (existing, false)
+        }
+        try keychain.deleteAll()
+        let fresh = "inst_\(UUID().uuidString.lowercased())"
+        defaults.set(fresh, forKey: markerKey)
+        return (fresh, true)
+    }
+}
+
+public enum InstallationStoreError: Error, Sendable, Equatable {
+    case personalInstallationAlreadyExists
+    case installationNotFound(String)
+}
+
+public struct InstallationConnection: Codable, Sendable, Equatable, Identifiable {
+    public enum Kind: String, Codable, Sendable, Equatable {
+        case personalMac
+        case organisation
+    }
+
+    public let id: String
+    public let connId: String
+    public let kind: Kind
+    public let displayName: String
+    public let serverOriginOrRelayURL: String
+    public var needsYouCount: Int
+    public var redactLockScreenNotifications: Bool
+
+    public init(
+        id: String,
+        connId: String,
+        kind: Kind,
+        displayName: String,
+        serverOriginOrRelayURL: String,
+        needsYouCount: Int = 0,
+        redactLockScreenNotifications: Bool = false
+    ) {
+        self.id = id
+        self.connId = connId
+        self.kind = kind
+        self.displayName = displayName
+        self.serverOriginOrRelayURL = serverOriginOrRelayURL
+        self.needsYouCount = needsYouCount
+        self.redactLockScreenNotifications = redactLockScreenNotifications
+    }
+}
+
+/// Top-level cross-installation projection (`docs/95 §4`, `docs/110 §0.2`):
+/// only per-installation `Needs you` counts cross installation boundaries.
+public struct NeedsYouProjection: Sendable, Equatable {
+    public let installationId: String
+    public let displayName: String
+    public let kind: InstallationConnection.Kind
+    public let needsYouCount: Int
+}
+
+public final class InstallationStore: @unchecked Sendable {
+    private let lock = NSLock()
+    private let keychain: KeychainStoreProtocol
+    private let rootDirectory: URL
+    private var connections: [String: InstallationConnection] = [:]
+
+    public init(keychain: KeychainStoreProtocol, rootDirectory: URL) throws {
+        self.keychain = keychain
+        self.rootDirectory = rootDirectory
+        try FileManager.default.createDirectory(at: rootDirectory, withIntermediateDirectories: true)
+    }
+
+    public func addConnection(_ connection: InstallationConnection) throws {
+        lock.lock()
+        defer { lock.unlock() }
+
+        if connection.kind == .personalMac,
+           connections.values.contains(where: { $0.kind == .personalMac && $0.id != connection.id }) {
+            throw InstallationStoreError.personalInstallationAlreadyExists
+        }
+
+        // Provision a distinct 256-bit database key in this connection's isolated Keychain namespace.
+        let dbKey = SymmetricKey(size: .bits256).withUnsafeBytes { Data($0) }
+        try keychain.write(namespace: "conn.\(connection.id)", key: "dbKey", data: dbKey)
+        let connDir = rootDirectory.appendingPathComponent(connection.id, isDirectory: true)
+        try FileManager.default.createDirectory(at: connDir, withIntermediateDirectories: true)
+
+        connections[connection.id] = connection
+    }
+
+    public func connection(byId id: String) -> InstallationConnection? {
+        lock.lock()
+        defer { lock.unlock() }
+        return connections[id]
+    }
+
+    public func connection(byConnId connId: String) -> InstallationConnection? {
+        lock.lock()
+        defer { lock.unlock() }
+        return connections.values.first { $0.connId == connId }
+    }
+
+    public func saveRefreshToken(_ token: String, forConnectionId id: String) throws {
+        try keychain.write(namespace: "conn.\(id)", key: "refreshToken", data: Data(token.utf8))
+    }
+
+    public func readRefreshToken(forConnectionId id: String) throws -> String? {
+        guard let data = try keychain.read(namespace: "conn.\(id)", key: "refreshToken") else {
+            return nil
+        }
+        return String(data: data, encoding: .utf8)
+    }
+
+    public func topLevelNeedsYouProjection() -> [NeedsYouProjection] {
+        lock.lock()
+        defer { lock.unlock() }
+        return connections.values
+            .sorted { $0.id < $1.id }
+            .map {
+                NeedsYouProjection(
+                    installationId: $0.id,
+                    displayName: $0.displayName,
+                    kind: $0.kind,
+                    needsYouCount: $0.needsYouCount
+                )
+            }
+    }
+
+    /// Immediate remote wipe on `401 code: "access-removed"` (`docs/110 §4.5`):
+    /// destroys the isolated Keychain namespace (refresh token + 256-bit SQLite key) and removes the
+    /// local cache directory for that connection without disturbing any other installation.
+    public func wipeConnection(id: String) throws {
+        lock.lock()
+        connections.removeValue(forKey: id)
+        lock.unlock()
+
+        try keychain.deleteNamespace("conn.\(id)")
+        let connDir = rootDirectory.appendingPathComponent(id, isDirectory: true)
+        if FileManager.default.fileExists(atPath: connDir.path) {
+            try FileManager.default.removeItem(at: connDir)
+        }
+    }
+}
