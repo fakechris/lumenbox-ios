@@ -454,6 +454,13 @@ public actor RelayMux {
             credit.waiters.forEach { $0.resume() }
         }
         credits.removeAll()
+        // Noise §5.1's "delete the CipherState" option: a closed mux leaves no usable key behind.
+        session.destroy()
+    }
+
+    /// Whether the session's transport keys were released, i.e. the mux was closed.
+    var isSessionDestroyed: Bool {
+        session.isDestroyed
     }
 
     // MARK: - Called by RelayStream
