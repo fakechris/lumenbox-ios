@@ -45,6 +45,7 @@ public final class ASWebAuthenticationSessionPresenter: WebAuthPresenter {
                     continuation.resume(throwing: error ?? WebAuthError.endedWithoutCallback)
                 }
                 keeper.session = nil
+                keeper.anchor = nil
             }
             let session: ASWebAuthenticationSession
             if #available(iOS 17.4, macOS 14.4, *) {
@@ -68,9 +69,14 @@ public final class ASWebAuthenticationSessionPresenter: WebAuthPresenter {
             }
             keeper.session = session
             session.prefersEphemeralWebBrowserSession = true
-            session.presentationContextProvider = AnchorProvider(anchorProvider)
+            // The property is weak: the provider is kept here for as long as the session runs, or
+            // the browser would be shown without a window to be shown from.
+            let anchor = AnchorProvider(anchorProvider)
+            keeper.anchor = anchor
+            session.presentationContextProvider = anchor
             guard session.start() else {
                 keeper.session = nil
+                keeper.anchor = nil
                 continuation.resume(throwing: WebAuthError.failedToStart)
                 return
             }
@@ -81,10 +87,16 @@ public final class ASWebAuthenticationSessionPresenter: WebAuthPresenter {
 private final class SessionKeeper: @unchecked Sendable {
     private let lock = NSLock()
     private var held: ASWebAuthenticationSession?
+    private var heldAnchor: AnchorProvider?
 
     var session: ASWebAuthenticationSession? {
         get { lock.withLock { held } }
         set { lock.withLock { held = newValue } }
+    }
+
+    var anchor: AnchorProvider? {
+        get { lock.withLock { heldAnchor } }
+        set { lock.withLock { heldAnchor = newValue } }
     }
 }
 

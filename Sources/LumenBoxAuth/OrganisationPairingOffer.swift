@@ -62,7 +62,9 @@ public enum APITime {
     private static let fractional = Date.ISO8601FormatStyle(includingFractionalSeconds: true)
 
     public static func parse(_ string: String) -> Date? {
-        if let date = try? Date(string, strategy: seconds) { return date }
-        return try? Date(string, strategy: fractional)
+        // Only the style that asks for a fraction reads one; the other may take the string and
+        // quietly drop it, depending on the Foundation. So the string decides which is asked.
+        if string.contains("."), let date = try? Date(string, strategy: fractional) { return date }
+        return try? Date(string, strategy: seconds)
     }
 }

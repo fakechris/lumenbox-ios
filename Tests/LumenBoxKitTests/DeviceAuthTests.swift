@@ -27,7 +27,7 @@ struct World {
         let root = FileManager.default.temporaryDirectory
             .appendingPathComponent("lumenbox-auth-\(UUID().uuidString)", isDirectory: true)
         let keychain = InMemoryKeychainStore()
-        return try World(
+        return World(
             keychain: keychain,
             root: root,
             store: try InstallationStore(keychain: keychain, rootDirectory: root)
