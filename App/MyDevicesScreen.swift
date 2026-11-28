@@ -13,7 +13,7 @@ struct InstallationScreen: View {
         List {
             Section {
                 NavigationLink("My devices") {
-                    MyDevicesScreen(session: model.session(for: installation))
+                    MyDevicesScreen(installation: installation)
                 }
             } footer: {
                 Text(installation.serverOriginOrRelayURL)
@@ -28,28 +28,26 @@ struct InstallationScreen: View {
         }
         .navigationTitle(installation.displayName)
         .navigationBarTitleDisplayMode(.inline)
-        .task {
+        .onChange(of: model.installations, initial: false) { _, installations in
             // `401 access-removed`, the device removed from elsewhere, signed out: back to the list.
-            for await event in model.session(for: installation).events {
-                if case .ended = event {
-                    dismiss()
-                    return
-                }
-            }
+            if !installations.contains(where: { $0.id == installation.id }) { dismiss() }
         }
     }
 }
 
 /// `GET /api/v1/devices` and `DELETE /api/v1/devices/{id}`: the person's signed-in devices, and
-/// removing one. Removing this device ends its own session.
+/// removing one. Removing this device ends its own session, and the screen with it.
 struct MyDevicesScreen: View {
-    let session: DeviceSession
+    let installation: InstallationConnection
+    @Environment(AppModel.self) private var model
     @Environment(\.dismiss) private var dismiss
 
     @State private var devices: [Device] = []
     @State private var loading = true
     @State private var problem: String?
     @State private var revoking: Device?
+
+    private var session: DeviceSession { model.session(for: installation) }
 
     var body: some View {
         List {
@@ -78,10 +76,13 @@ struct MyDevicesScreen: View {
         .navigationBarTitleDisplayMode(.inline)
         .task {
             await load()
-            await leaveWhenEnded()
         }
         .refreshable {
             await load()
+        }
+        .onChange(of: model.installations, initial: false) { _, installations in
+            // This device was removed, access was removed, the person signed out: back to the list.
+            if !installations.contains(where: { $0.id == installation.id }) { dismiss() }
         }
         .confirmationDialog(
             revoking.map { "Remove \($0.name)?" } ?? "",
@@ -147,14 +148,5 @@ struct MyDevicesScreen: View {
             problem = DeviceSessionError.unexpectedResponse("DeviceEnded").message
         }
         await load()
-    }
-
-    private func leaveWhenEnded() async {
-        for await event in session.events {
-            if case .ended = event {
-                dismiss()
-                return
-            }
-        }
     }
 }

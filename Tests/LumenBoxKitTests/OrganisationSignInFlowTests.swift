@@ -121,7 +121,7 @@ struct OrganisationSignInFlowTests {
         #expect(origins.origins.map(\.absoluteString) == ["https://org.example.test"])
         #expect(world.server.calls.map(\.path) == ["/api/v1/meta", "/api/v1/auth/providers"])
         // Nothing is kept before a sign-in succeeds.
-        #expect(world.keychain.entries(namespace: "conn.\(OrganisationInstallation.identity(of: URL(string: "https://org.example.test")!))").isEmpty)
+        #expect(world.entries(of: "conn.\(OrganisationInstallation.identity(of: URL(string: "https://org.example.test")!))").isEmpty)
     }
 
     @Test("A personal Mac's server is not an organisation, and the person is told so")
@@ -326,53 +326,54 @@ struct OrganisationSignInFlowTests {
         #expect(world.server.registeredStepUpKey?.id == "se-abc_DEF-123")
     }
 
+    @Test("When the transport underneath wipes the installation itself and throws, the session still ends")
+    func wipeReportedByThrowing() async throws {
+        let world = try World.make()
+        defer { world.cleanup() }
+        let throwing = Flag()
+        let session = world.session(transport: GatedTransport(world.server, throwing: throwing))
+        let signedIn = try await world.signIn(through: session)
+        let tokens = try #require(signedIn.authenticated?.tokens)
+        _ = try world.cacheSomething()
+        throwing.isRaised = true
+        let transport = DeviceAuthenticatedTransport(session: session)
+
+        await #expect(throws: DeviceSessionError.accessRemoved) {
+            _ = try await transport.send(TransportRequest(method: "GET", path: "/api/v1/me"))
+        }
+        #expect(await session.state == .signedOut)
+        #expect(world.entries(of: world.namespace).isEmpty)
+        #expect(world.store.connection(byId: "org-acme") == nil)
+        #expect(await nextEvent(of: session) == .ended(reason: .accessRemoved, wipeComplete: true))
+        #expect(tokens.accessToken.hasPrefix("lbxd_"))
+    }
+
     @Test("A query stays a query on the wire, under whatever path the server is reached by")
     func directTransportKeepsTheQuery() async throws {
         let world = try World.make()
         defer { world.cleanup() }
         let urls = OriginRecorder()
-        let transport = DirectHTTPSTransport(baseURL: URL(string: "https://org.example.test")!, connectionId: "org-acme", store: world.store) { request in
-            urls.note(request.url!)
-            return (Data(), HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: nil, headerFields: nil)!)
+        func answering() -> DirectHTTPSTransport.RoundTripper {
+            { request in
+                urls.note(request.url!)
+                return (Data(), HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: nil, headerFields: nil)!)
+            }
         }
+        let plain = DirectHTTPSTransport(baseURL: URL(string: "https://org.example.test")!, connectionId: "org-acme", store: world.store, roundTrip: answering())
+        let slash = DirectHTTPSTransport(baseURL: URL(string: "https://org.example.test/")!, connectionId: "org-acme", store: world.store, roundTrip: answering())
+        let behindProxy = DirectHTTPSTransport(baseURL: URL(string: "https://proxy.example.test/box/")!, connectionId: "org-acme", store: world.store, roundTrip: answering())
+        let escaped = DirectHTTPSTransport(baseURL: URL(string: "https://proxy.example.test/team%20box")!, connectionId: "org-acme", store: world.store, roundTrip: answering())
 
-        _ = try await transport.send(TransportRequest(method: "GET", path: "/api/v1/devices?cursor=2&limit=50"))
-        _ = try await transport.send(TransportRequest(method: "GET", path: "/api/v1/me"))
-
-        #expect(urls.origins.map(\.absoluteString) == ["https://org.example.test/api/v1/devices?cursor=2&limit=50", "https://org.example.test/api/v1/me"])
-
-        let behindProxy = DirectHTTPSTransport(baseURL: URL(string: "https://proxy.example.test/box/")!, connectionId: "org-acme", store: world.store) { request in
-            urls.note(request.url!)
-            return (Data(), HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: nil, headerFields: nil)!)
-        }
+        _ = try await plain.send(TransportRequest(method: "GET", path: "/api/v1/devices?cursor=2&limit=50"))
+        _ = try await slash.send(TransportRequest(method: "GET", path: "/api/v1/me"))
         _ = try await behindProxy.send(TransportRequest(method: "GET", path: "/api/v1/me"))
-        #expect(urls.origins.last?.absoluteString == "https://proxy.example.test/box/api/v1/me")
-    }
+        _ = try await escaped.send(TransportRequest(method: "GET", path: "/api/v1/me"))
 
-    @Test("When the transport underneath wipes the installation itself, the session still ends")
-    func wipeReportedByThrowing() async throws {
-        let world = try World.make()
-        defer { world.cleanup() }
-        let session = world.session()
-        let signedIn = try await world.signIn(through: session)
-        let tokens = try #require(signedIn.authenticated?.tokens)
-        _ = try world.cacheSomething()
-        let wiping = DirectHTTPSTransport(baseURL: URL(string: FakeOrganisationServer.origin)!, connectionId: "org-acme", store: world.store) { request in
-            let body = Data(#"{"code":"access-removed","error":"Directory marked left"}"#.utf8)
-            return (body, HTTPURLResponse(url: request.url!, statusCode: 401, httpVersion: nil, headerFields: nil)!)
-        }
-        let transport = DeviceAuthenticatedTransport(session: session, base: wiping)
-
-        do {
-            _ = try await transport.send(TransportRequest(method: "GET", path: "/api/v1/me"))
-            Issue.record("The call was expected to be refused")
-        } catch let envelope as ApiErrorEnvelope {
-            #expect(envelope.isAccessRemoved)
-        }
-        #expect(await session.state == .signedOut)
-        #expect(world.keychain.entries(namespace: world.namespace).isEmpty)
-        #expect(world.store.connection(byId: "org-acme") == nil)
-        #expect(await nextEvent(of: session) == .ended(reason: .accessRemoved))
-        #expect(tokens.accessToken.hasPrefix("lbxd_"))
+        #expect(urls.origins.map(\.absoluteString) == [
+            "https://org.example.test/api/v1/devices?cursor=2&limit=50",
+            "https://org.example.test/api/v1/me",
+            "https://proxy.example.test/box/api/v1/me",
+            "https://proxy.example.test/team%20box/api/v1/me",
+        ])
     }
 }

@@ -46,6 +46,8 @@ final class FakeOrganisationServer: APITransport, @unchecked Sendable {
     private var counter = 0
 
     var installationMode = "organisation"
+    /// Who the credential is issued to.
+    var personId = "p_dee"
     /// `authenticated`, or `asked_to_join` for a person the organisation has not let in yet.
     var signInStatus = "authenticated"
     var askedToJoinMessage = "Your request is with the Admins."
@@ -153,7 +155,7 @@ final class FakeOrganisationServer: APITransport, @unchecked Sendable {
         }
         switch (request.method, path) {
         case ("GET", "/api/v1/me"):
-            return ok(["id": "p_dee", "name": "Dee", "role": "driver", "homeAgentId": "a7"])
+            return ok(["id": personId, "name": "Dee", "role": "driver", "homeAgentId": "a7"])
         case ("POST", "/api/v1/auth/logout"):
             deviceEnded = true
             return ok(["id": "dev_1", "endedAt": time(Date())])
@@ -279,7 +281,7 @@ final class FakeOrganisationServer: APITransport, @unchecked Sendable {
             return ok(["status": "asked_to_join", "message": askedToJoinMessage])
         }
         let pair = issuePair()
-        return ok(["status": "authenticated", "tokens": pair.pairJSON, "me": ["id": "p_dee", "name": "Dee", "role": "driver", "homeAgentId": "a7"]])
+        return ok(["status": "authenticated", "tokens": pair.pairJSON, "me": ["id": personId, "name": "Dee", "role": "driver", "homeAgentId": "a7"]])
     }
 
     // MARK: - Tokens

@@ -147,10 +147,13 @@ public final class DirectHTTPSTransport: APITransport, @unchecked Sendable {
         components.host = baseURL.host
         components.port = baseURL.port
         // `path` may carry a query (`/api/v1/devices?cursor=2`); it stays a query, not part of the path.
+        // The server's own path prefix (a reverse proxy's) is kept as it was written, escapes and all.
         let (path, query) = Self.split(request.path)
-        components.percentEncodedPath = Self.split(baseURL.path).path + path
+        let prefix = URLComponents(url: baseURL, resolvingAgainstBaseURL: false)?.percentEncodedPath ?? "/"
+        components.percentEncodedPath = Self.join(prefix, path)
         components.percentEncodedQuery = query
-        var urlRequest = URLRequest(url: components.url!)
+        guard let url = components.url else { throw URLError(.badURL) }
+        var urlRequest = URLRequest(url: url)
         urlRequest.httpMethod = request.method
         urlRequest.httpBody = request.body
         for (k, v) in request.headers {
@@ -185,6 +188,13 @@ public final class DirectHTTPSTransport: APITransport, @unchecked Sendable {
     static func split(_ path: String) -> (path: String, query: String?) {
         let pieces = path.split(separator: "?", maxSplits: 1, omittingEmptySubsequences: false)
         return (String(pieces[0]), pieces.count > 1 ? String(pieces[1]) : nil)
+    }
+
+    /// `path` under a server's path prefix, with one slash where they meet.
+    static func join(_ prefix: String, _ path: String) -> String {
+        let head = prefix.hasSuffix("/") ? String(prefix.dropLast()) : prefix
+        let tail = path.hasPrefix("/") ? path : "/" + path
+        return head + tail
     }
 }
 

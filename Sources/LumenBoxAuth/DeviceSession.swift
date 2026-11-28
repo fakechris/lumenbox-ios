@@ -9,6 +9,8 @@ public enum DeviceSessionError: Error, Sendable, Equatable {
     /// `401 access-removed`: the person lost access, or this device was removed or signed out.
     /// Everything stored for the installation was wiped.
     case accessRemoved
+    /// The pairing code is for another organisation's server than this installation's.
+    case pairingOfferForAnotherServer
     /// Another refusal from `/api/v1`, by its stable `code` (`Error.code`).
     case refused(code: String, message: String)
     /// The answer was not shaped as the contract says.
@@ -23,6 +25,8 @@ public extension DeviceSessionError {
             "Sign in to the organisation again."
         case .accessRemoved:
             "This device no longer has access to the organisation."
+        case .pairingOfferForAnotherServer:
+            "This pairing code is for another organisation's server."
         case .refused(let code, let message):
             message.isEmpty ? "The organisation refused the request (\(code))." : message
         case .unexpectedResponse:
@@ -45,8 +49,11 @@ public enum DeviceSessionEvent: Sendable, Equatable {
         case deviceRevoked
     }
 
-    /// Nothing is stored for the installation any more; the app goes back to its installation list.
-    case ended(reason: Reason)
+    /// The app must leave this installation's screens: the person lost access, the device was
+    /// removed, or they signed out. Nothing is stored for the installation any more, unless
+    /// `wipeComplete` is false: something refused to be destroyed (a Keychain on a phone not yet
+    /// unlocked after a restart), it is still to go, and `retryWipe()` tries again.
+    case ended(reason: Reason, wipeComplete: Bool)
 }
 
 /// A sign-in started and waiting for the browser to come back (`docs/110 §4.1`).
@@ -76,14 +83,15 @@ struct RefreshAttempt: Codable, Equatable {
 /// and the notification extension each re-read the token under the lock, so neither spends one the
 /// other already replaced. A refresh carries an `Idempotency-Key` kept for the attempt; a retry
 /// with it is answered the same pair, and only `401 access-removed` wipes what is stored.
+///
+/// A session ends once (`events()`), and stays ended: nothing that was still under way when it
+/// ended is kept afterwards.
 public actor DeviceSession {
     public let connectionId: String
     public private(set) var state: DeviceSessionState = .signedOut
+    /// Something stored for the installation refused to be destroyed when the session ended.
+    public private(set) var hasPendingWipe = false
 
-    /// `.ended` when the app must leave this installation's screens.
-    public nonisolated let events: AsyncStream<DeviceSessionEvent>
-
-    private let eventContinuation: AsyncStream<DeviceSessionEvent>.Continuation
     private let transport: any APITransport
     private let keychain: any KeychainStoreProtocol
     private let store: InstallationStore
@@ -92,6 +100,8 @@ public actor DeviceSession {
     private let refreshMargin: TimeInterval
     private let installation: InstallationConnection
     private var heldToken: AccessToken?
+    private var ended: DeviceSessionEvent?
+    private var listeners: [UUID: AsyncStream<DeviceSessionEvent>.Continuation] = [:]
 
     private struct AccessToken: Sendable {
         let value: String
@@ -105,7 +115,11 @@ public actor DeviceSession {
         static let deviceId = "deviceId"
         static let refreshTokenExpiresAt = "refreshTokenExpiresAt"
         static let refreshAttempt = "refreshAttempt"
+        /// Whose cache this installation holds, so another person signing in here gets none of it.
+        static let personId = "personId"
     }
+
+    private static let deadAccessTokenCodes = ["api-credential-expired", "api-credential-invalid"]
 
     /// - Parameters:
     ///   - transport: reaches this installation's `/api/v1` without a credential (`/auth/*`, `/meta`).
@@ -130,9 +144,29 @@ public actor DeviceSession {
         self.now = now
         self.refreshMargin = refreshMargin
         self.installation = installation
-        var continuation: AsyncStream<DeviceSessionEvent>.Continuation!
-        events = AsyncStream { continuation = $0 }
-        eventContinuation = continuation
+    }
+
+    /// What happens to this installation: `.ended` when the app must leave its screens.
+    ///
+    /// Every call gives a stream of its own, so every reader is told, and one reader stopping ends
+    /// nothing. A session that already ended says so at once.
+    public func events() -> AsyncStream<DeviceSessionEvent> {
+        AsyncStream { continuation in
+            if let ended {
+                continuation.yield(ended)
+                continuation.finish()
+                return
+            }
+            let id = UUID()
+            listeners[id] = continuation
+            continuation.onTermination = { _ in
+                Task { await self.stopListening(id) }
+            }
+        }
+    }
+
+    private func stopListening(_ id: UUID) {
+        listeners[id] = nil
     }
 
     // MARK: - Launch
@@ -141,6 +175,7 @@ public actor DeviceSession {
     /// the next request simply refreshes.
     @discardableResult
     public func restore() -> Bool {
+        guard ended == nil else { return false }
         let deviceId = (try? readString(Keys.deviceId)) ?? nil
         let hasRefreshToken = ((try? readString(Keys.refreshToken)) ?? nil) != nil
         guard let deviceId, hasRefreshToken else {
@@ -157,6 +192,7 @@ public actor DeviceSession {
     /// `POST /api/v1/auth/oauth/start`: begins a sign-in. Open `authorizationURL` in the system's
     /// authentication browser and give its return address to `finishOAuth`.
     public func startOAuth(provider: AuthProvider, redirect: SignInRedirect = .default) async throws -> PendingOAuthSignIn {
+        try ensureLive()
         try redirect.validate()
         let pkce = PKCECode.generate()
         let state = Self.newIdempotencyKey()
@@ -216,13 +252,22 @@ public actor DeviceSession {
         deviceName: String,
         stepUp: StepUpKeyRegistration?
     ) async throws -> DeviceSignIn {
-        try await exchange("/api/v1/auth/pair", DevicePairingRequest(code: offer.code, deviceName: deviceName, stepUp: stepUp))
+        // The code opens one organisation. It is not shown to another organisation's server, which
+        // would otherwise receive it even if it could do nothing with it.
+        guard let own = URL(string: installation.serverOriginOrRelayURL),
+            OrganisationInstallation.identity(of: own) == OrganisationInstallation.identity(of: offer.serverOrigin)
+        else { throw DeviceSessionError.pairingOfferForAnotherServer }
+        return try await exchange(
+            "/api/v1/auth/pair",
+            DevicePairingRequest(code: offer.code, deviceName: deviceName, stepUp: stepUp)
+        )
     }
 
     // MARK: - Tokens
 
     /// A working access token, refreshing first when the one held is about to stop.
     public func accessToken() async throws -> String {
+        try ensureLive()
         if let token = heldToken, token.expiresAt.timeIntervalSince(now()) > refreshMargin {
             return token.value
         }
@@ -232,12 +277,14 @@ public actor DeviceSession {
     /// Spends the refresh token now, whatever is held: for when the server answers
     /// `401 api-credential-expired` to a token this device still believed valid.
     public func forceRefresh() async throws -> String {
-        try await refreshNow()
+        try ensureLive()
+        return try await refreshNow()
     }
 
     private func refreshNow() async throws -> String {
         let lock = try await CrossProcessFileLock.lock(at: lockFileURL)
         defer { lock.unlock() }
+        try ensureLive()
 
         // Whoever rotated last wrote the newest refresh token here; it may not be the one this
         // process spent its last pair with.
@@ -245,6 +292,7 @@ public actor DeviceSession {
             clearCredentials()
             throw DeviceSessionError.signInRequired
         }
+
         var presentations = 0
         while true {
             presentations += 1
@@ -259,7 +307,10 @@ public actor DeviceSession {
                 body: JSONEncoder().encode(TokenRefreshRequest(refreshToken: stored)),
                 idempotencyKey: attempt.idempotencyKey
             )
-            let response = try await transport.send(request)
+            let response = try await send(request)
+            // The session may have ended while the request was out; the pair it was answered is
+            // then not kept, in a namespace that was already destroyed.
+            try ensureLive()
             guard response.statusCode == 409, envelope(response)?.code == "refresh-superseded" else {
                 try check(response, status: 200)
                 let tokens = try decode(DeviceTokens.self, from: response)
@@ -289,18 +340,18 @@ public actor DeviceSession {
 
     // MARK: - Session
 
-    /// `POST /api/v1/auth/logout`, then everything stored for the installation is removed. When the
-    /// server cannot be reached the device is still forgotten here; its refresh token then simply
-    /// runs out, or the person removes the device from their devices on another one.
+    /// `POST /api/v1/auth/logout`, then everything stored for the installation is removed. The
+    /// access token is replaced once if the server says it stopped, so the device is ended there
+    /// too. When the server cannot be reached the device is still forgotten here; its refresh
+    /// token then simply runs out, or the person removes the device from their devices on another one.
     public func signOut() async throws {
-        if let request = try? await authorized(TransportRequest(method: "POST", path: "/api/v1/auth/logout")) {
-            _ = try? await transport.send(request)
-        }
+        guard ended == nil else { return }
+        _ = try? await sendAuthorized(TransportRequest(method: "POST", path: "/api/v1/auth/logout"))
         end(.signedOut)
     }
 
-    /// `401 access-removed`: the installation's keychain entries and encrypted cache are destroyed
-    /// at once, and the app returns to its installation list.
+    /// `401 access-removed` learned of by other means (a transport of its own): the installation's
+    /// keychain entries and encrypted cache are destroyed at once, and the app returns to its list.
     public func handleAccessRemoved() {
         end(.accessRemoved)
     }
@@ -309,6 +360,7 @@ public actor DeviceSession {
 
     /// `GET /api/v1/devices`: the person's signed-in devices, newest first, every page.
     public func devices() async throws -> [Device] {
+        try ensureLive()
         var devices: [Device] = []
         var cursor: String?
         repeat {
@@ -319,7 +371,7 @@ public actor DeviceSession {
                 components.queryItems = [query]
                 path += "?" + (components.percentEncodedQuery ?? "")
             }
-            let response = try await transport.send(authorized(TransportRequest(method: "GET", path: path)))
+            let response = try await sendAuthorized(TransportRequest(method: "GET", path: path))
             let page = try decode(DevicePage.self, from: response)
             devices += page.items
             cursor = page.nextCursor
@@ -329,25 +381,57 @@ public actor DeviceSession {
 
     /// `DELETE /api/v1/devices/{id}`. Removing this device ends its own session.
     public func revokeDevice(_ id: String) async throws {
-        let response = try await transport.send(authorized(TransportRequest(method: "DELETE", path: "/api/v1/devices/\(id)")))
+        try ensureLive()
+        let response = try await sendAuthorized(TransportRequest(method: "DELETE", path: "/api/v1/devices/\(id)"))
         _ = try decode(DeviceEnded.self, from: response)
         if case .signedIn(let deviceId, _) = state, deviceId == id {
             end(.deviceRevoked)
         }
     }
 
+    /// For what every `/api/v1` call of this device goes through: `request` with the access token
+    /// as a Bearer. An access token the server says stopped is replaced once and the request sent
+    /// again; `401 access-removed` ends the installation.
+    public func sendAuthorized(_ request: TransportRequest) async throws -> TransportResponse {
+        try ensureLive()
+        var first = request
+        first.headers["Authorization"] = "Bearer \(try await accessToken())"
+        let response = try endedIfRemoved(await send(first))
+        guard response.statusCode == 401, Self.deadAccessTokenCodes.contains(envelope(response)?.code ?? "") else {
+            return response
+        }
+        var again = request
+        again.headers["Authorization"] = "Bearer \(try await refreshNow())"
+        return try endedIfRemoved(await send(again))
+    }
+
     // MARK: - Internals
 
     private var namespace: String { "conn.\(connectionId)" }
 
+    /// The session ended, and stays ended: nothing is asked of it any more.
+    private func ensureLive() throws {
+        guard ended == nil else { throw DeviceSessionError.signInRequired }
+    }
+
     private func exchange<Body: Encodable>(_ path: String, _ body: Body) async throws -> DeviceSignIn {
+        try ensureLive()
         let response = try await post(path, body)
         let signIn = try decode(DeviceSignIn.self, from: response)
+        try ensureLive()
         if let authenticated = signIn.authenticated {
-            try adopt(authenticated.tokens)
+            // The cache belongs to the person who signed in last. Another person signing in on this
+            // phone gets none of it: everything of the installation goes first, and starts over.
+            if let previous = try readString(Keys.personId), previous != authenticated.me.id {
+                try store.wipeConnection(id: connectionId)
+            }
+            // The installation first: a sign-in whose installation cannot be written down keeps no
+            // credential that nothing would find again.
             if store.connection(byId: connectionId) == nil {
                 try store.addConnection(installation)
             }
+            try adopt(authenticated.tokens)
+            try write(authenticated.me.id, key: Keys.personId)
             state = .signedIn(deviceId: authenticated.tokens.deviceId, me: authenticated.me)
         } else if let message = signIn.askedToJoin {
             state = .askedToJoin(message: message)
@@ -359,6 +443,7 @@ public actor DeviceSession {
 
     /// Stores the new pair: the refresh token in the keychain, the access token in memory only.
     private func adopt(_ tokens: DeviceTokens) throws {
+        try ensureLive()
         try write(tokens.refreshToken, key: Keys.refreshToken)
         try write(tokens.deviceId, key: Keys.deviceId)
         try write(tokens.refreshTokenExpiresAt, key: Keys.refreshTokenExpiresAt)
@@ -383,26 +468,66 @@ public actor DeviceSession {
         state = .signedOut
     }
 
-    /// Ends the installation: keychain entries (tokens and cache key), the encrypted cache, and
-    /// its entry in the installation list all go.
+    /// Ends the installation. Whatever refused to be destroyed stays to be destroyed (`wipe()`).
     private func end(_ reason: DeviceSessionEvent.Reason) {
         heldToken = nil
-        // The tokens are in `keychain`, which is where this session put them; the store takes the
-        // cache and the installation, with the key it sealed the cache under.
-        try? keychain.deleteNamespace(namespace)
-        try? store.wipeConnection(id: connectionId)
         state = .signedOut
-        eventContinuation.yield(.ended(reason: reason))
+        guard ended == nil else { return }
+        let event = DeviceSessionEvent.ended(reason: reason, wipeComplete: wipe())
+        ended = event
+        for listener in listeners.values {
+            listener.yield(event)
+            listener.finish()
+        }
+        listeners.removeAll()
     }
 
-    private func authorized(_ request: TransportRequest) async throws -> TransportRequest {
-        var request = request
-        request.headers["Authorization"] = "Bearer \(try await accessToken())"
-        return request
+    /// Destroys the installation's Keychain namespace (tokens, cache key), its encrypted cache and
+    /// its entry in the installation list, every step attempted even if an earlier one fails.
+    /// Returns whether nothing is left.
+    private func wipe() -> Bool {
+        var failure: Error?
+        do {
+            try keychain.deleteNamespace(namespace)
+        } catch {
+            failure = error
+        }
+        do {
+            try store.wipeConnection(id: connectionId)
+        } catch {
+            failure = failure ?? error
+        }
+        hasPendingWipe = failure != nil
+        return failure == nil
+    }
+
+    /// For what refused to be destroyed when the session ended. True once nothing is left.
+    @discardableResult
+    public func retryWipe() -> Bool {
+        guard hasPendingWipe else { return true }
+        return wipe()
+    }
+
+    /// The request, without a credential. A transport that wipes the installation itself says
+    /// `access-removed` by throwing the refusal: that ends the session the same way.
+    private func send(_ request: TransportRequest) async throws -> TransportResponse {
+        do {
+            return try await transport.send(request)
+        } catch let envelope as ApiErrorEnvelope where envelope.isAccessRemoved {
+            end(.accessRemoved)
+            throw DeviceSessionError.accessRemoved
+        }
+    }
+
+    private func endedIfRemoved(_ response: TransportResponse) -> TransportResponse {
+        if response.statusCode == 401, envelope(response)?.code == "access-removed" {
+            end(.accessRemoved)
+        }
+        return response
     }
 
     private func post<Body: Encodable>(_ path: String, _ body: Body) async throws -> TransportResponse {
-        try await transport.send(
+        try await send(
             TransportRequest(
                 method: "POST",
                 path: path,

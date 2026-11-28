@@ -81,47 +81,23 @@ public enum OrganisationSignIn {
     }
 }
 
-/// Every `/api/v1` call this device makes with its credential, and what to do when the server
-/// refuses it (`docs/110 §4.3`): `401 access-removed` wipes the installation at once; an access
-/// token that stopped is replaced once.
+/// Every `/api/v1` call this device makes with its credential goes through its session
+/// (`DeviceSession.sendAuthorized`): the Bearer, a stopped access token replaced once, and
+/// `401 access-removed` ending the installation (`docs/110 §4.3`).
 public struct DeviceAuthenticatedTransport: APITransport {
     public let session: DeviceSession
-    private let base: any APITransport
 
-    public init(session: DeviceSession, base: any APITransport) {
+    public init(session: DeviceSession) {
         self.session = session
-        self.base = base
     }
 
     public func send(_ request: TransportRequest) async throws -> TransportResponse {
-        var authorized = request
-        authorized.headers["Authorization"] = "Bearer \(try await session.accessToken())"
-        let response: TransportResponse
-        do {
-            response = try await base.send(authorized)
-        } catch let envelope as ApiErrorEnvelope where envelope.isAccessRemoved {
-            // A transport that wipes the installation itself says so by throwing the refusal.
-            await session.handleAccessRemoved()
-            throw envelope
+        let response = try await session.sendAuthorized(request)
+        // The installation is already wiped; the caller is told as the server said it.
+        if response.statusCode == 401, let refusal = refusal(in: response), refusal.isAccessRemoved {
+            throw refusal
         }
-        guard response.statusCode == 401, let first = refusal(in: response) else { return response }
-
-        switch first.code {
-        case "access-removed":
-            await session.handleAccessRemoved()
-            throw first
-        case "api-credential-expired", "api-credential-invalid":
-            // The token stopped at the server before this device thought it would: one replacement.
-            authorized.headers["Authorization"] = "Bearer \(try await session.forceRefresh())"
-            let retried = try await base.send(authorized)
-            if retried.statusCode == 401, let again = refusal(in: retried), again.code == "access-removed" {
-                await session.handleAccessRemoved()
-                throw again
-            }
-            return retried
-        default:
-            return response
-        }
+        return response
     }
 
     private func refusal(in response: TransportResponse) -> ApiErrorEnvelope? {

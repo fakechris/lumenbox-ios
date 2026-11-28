@@ -245,6 +245,8 @@ public final class OrganisationSignInFlow {
             switch error {
             case .accessRemoved: .accessRemoved
             case .refused(let code, let message): .refused(code: code, message: message)
+            case .pairingOfferForAnotherServer:
+                .refused(code: "another-server", message: DeviceSessionError.pairingOfferForAnotherServer.message)
             case .signInRequired, .unexpectedResponse: .unexpected
             }
         case is WebAuthError, is SignInCallbackError:

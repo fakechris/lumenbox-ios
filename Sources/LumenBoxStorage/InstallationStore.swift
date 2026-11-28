@@ -86,15 +86,24 @@ public final class SystemKeychainStore: KeychainStoreProtocol, Sendable {
         return q
     }
 
+    /// In place when the entry exists: a token rotated by way of delete-then-add would be nowhere
+    /// at all if the app stopped between the two.
     public func write(namespace: String, key: String, data: Data) throws {
         let query = baseQuery(namespace: namespace, key: key)
-        SecItemDelete(query as CFDictionary)
-        var attrs = query
-        attrs[kSecValueData as String] = data
-        attrs[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
-        let status = SecItemAdd(attrs as CFDictionary, nil)
-        guard status == errSecSuccess else {
-            throw NSError(domain: NSOSStatusErrorDomain, code: Int(status))
+        let attributes: [String: Any] = [
+            kSecValueData as String: data,
+            kSecAttrAccessible as String: kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly,
+        ]
+        let updated = SecItemUpdate(query as CFDictionary, attributes as CFDictionary)
+        if updated == errSecItemNotFound {
+            var entry = query
+            for (name, value) in attributes { entry[name] = value }
+            let status = SecItemAdd(entry as CFDictionary, nil)
+            guard status == errSecSuccess else {
+                throw NSError(domain: NSOSStatusErrorDomain, code: Int(status))
+            }
+        } else if updated != errSecSuccess {
+            throw NSError(domain: NSOSStatusErrorDomain, code: Int(updated))
         }
     }
 
@@ -206,13 +215,25 @@ public final class InstallationStore: @unchecked Sendable {
     private let lock = NSLock()
     private let keychain: KeychainStoreProtocol
     private let rootDirectory: URL
+    /// The installations on this phone (`docs/110 §0.2`), written down to find them again at the
+    /// next launch with the caches and credentials that go with them.
+    private let listFileURL: URL
     private var connections: [String: InstallationConnection] = [:]
     private var offlineStores: [String: ConnectionOfflineStore] = [:]
 
     public init(keychain: KeychainStoreProtocol, rootDirectory: URL) throws {
         self.keychain = keychain
         self.rootDirectory = rootDirectory
+        listFileURL = rootDirectory.appendingPathComponent("installations.json")
         try FileManager.default.createDirectory(at: rootDirectory, withIntermediateDirectories: true)
+        // A list that cannot be read is started over.
+        if let data = try? Data(contentsOf: listFileURL) {
+            connections = (try? JSONDecoder().decode([String: InstallationConnection].self, from: data)) ?? [:]
+        }
+    }
+
+    private func persist() throws {
+        try JSONEncoder().encode(connections).write(to: listFileURL, options: .atomic)
     }
 
     public func addConnection(_ connection: InstallationConnection) throws {
@@ -231,6 +252,13 @@ public final class InstallationStore: @unchecked Sendable {
         try FileManager.default.createDirectory(at: connDir, withIntermediateDirectories: true)
 
         connections[connection.id] = connection
+        do {
+            try persist()
+        } catch {
+            // Not written down: not an installation either, or it would be unreachable next time.
+            connections[connection.id] = nil
+            throw error
+        }
     }
 
     public func connection(byId id: String) -> InstallationConnection? {
@@ -325,6 +353,11 @@ public final class InstallationStore: @unchecked Sendable {
             } catch {
                 firstError = firstError ?? error
             }
+        }
+        do {
+            try lock.withLock { try persist() }
+        } catch {
+            firstError = firstError ?? error
         }
         if let firstError { throw firstError }
     }

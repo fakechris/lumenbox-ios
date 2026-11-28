@@ -25,13 +25,14 @@ public struct OrganisationPairingOffer: Sendable, Equatable {
         guard let components = URLComponents(string: uriString),
             components.scheme == "lumenbox",
             components.host == "pair",
-            let fragment = components.fragment,
+            let fragment = components.percentEncodedFragment,
             !fragment.isEmpty
         else { throw OrganisationPairingOfferError.malformed }
         if let query = components.queryItems, !query.isEmpty {
             throw OrganisationPairingOfferError.malformed
         }
-        // The fragment is parsed as a query would be; the secret never was one.
+        // The fragment is parsed as a query would be, still encoded, so an encoded `&` or `%` in a
+        // value stays part of that value; the secret never was a query.
         var parser = URLComponents()
         parser.percentEncodedQuery = fragment
         var values: [String: String] = [:]

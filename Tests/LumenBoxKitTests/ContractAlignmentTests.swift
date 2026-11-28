@@ -261,7 +261,11 @@ struct ContractAlignmentTests {
     @Test("Times are read to the second, and with a fraction")
     func times() throws {
         #expect(APITime.parse("2026-11-28T09:00:00Z") == Date(timeIntervalSince1970: 1_795_856_400))
-        #expect(APITime.parse("2026-11-28T09:00:00.123Z") == Date(timeIntervalSince1970: 1_795_856_400.123))
+        // Built two ways, the two instants may differ in their last bits; a millisecond is the test.
+        let fraction = try #require(APITime.parse("2026-11-28T09:00:00.123Z"))
+        #expect(abs(fraction.timeIntervalSince1970 - 1_795_856_400.123) < 0.001,
+            "read as \(fraction.timeIntervalSince1970), wanted 1795856400.123")
+        #expect(APITime.parse("2026-11-28T09:00:00Z")?.timeIntervalSince1970 == 1_795_856_400)
         #expect(APITime.parse("yesterday") == nil)
     }
 }

@@ -18,17 +18,24 @@ struct World {
     static let dingtalk = AuthProvider(id: "dt-acme", type: .known(.dingtalk), displayName: "Acme DingTalk")
 
     let server = FakeOrganisationServer()
-    let keychain: InMemoryKeychainStore
+    let keychain: any KeychainStoreProtocol
+    /// Everything a keychain namespace holds, for tests that check what was or was not kept.
+    private let entriesOf: @Sendable (String) -> [String: Data]
     let root: URL
     let store: InstallationStore
     var lockURL: URL { root.appendingPathComponent("refresh.lock") }
 
-    static func make() throws -> World {
+    static func make(
+        keychain: (any KeychainStoreProtocol)? = nil,
+        entries: (@Sendable (String) -> [String: Data])? = nil
+    ) throws -> World {
         let root = FileManager.default.temporaryDirectory
             .appendingPathComponent("lumenbox-auth-\(UUID().uuidString)", isDirectory: true)
-        let keychain = InMemoryKeychainStore()
+        let memory = InMemoryKeychainStore()
+        let keychain = keychain ?? memory
         return World(
             keychain: keychain,
+            entriesOf: entries ?? { memory.entries(namespace: $0) },
             root: root,
             store: try InstallationStore(keychain: keychain, rootDirectory: root)
         )
@@ -36,14 +43,16 @@ struct World {
 
     var namespace: String { "conn.\(Self.installation.id)" }
 
+    func entries(of namespace: String) -> [String: Data] { entriesOf(namespace) }
+
     func cleanup() {
         try? FileManager.default.removeItem(at: root)
     }
 
-    func session() -> DeviceSession {
+    func session(transport: (any APITransport)? = nil) -> DeviceSession {
         DeviceSession(
             connectionId: Self.installation.id,
-            transport: server,
+            transport: transport ?? server,
             keychain: keychain,
             store: store,
             lockFileURL: lockURL,
@@ -52,7 +61,7 @@ struct World {
     }
 
     func entry(_ key: String) -> String? {
-        keychain.entries(namespace: namespace)[key].flatMap { String(data: $0, encoding: .utf8) }
+        entries(of: namespace)[key].flatMap { String(data: $0, encoding: .utf8) }
     }
 
     /// Signs in the way the app does: start, the sign-in browser, the return with the code.
@@ -83,12 +92,111 @@ private enum Keys {
     static let deviceId = "deviceId"
     static let refreshTokenExpiresAt = "refreshTokenExpiresAt"
     static let refreshAttempt = "refreshAttempt"
+    static let personId = "personId"
     static let dbKey = "dbKey"
 }
 
+/// The first thing a new reader is told; a session that already ended says so at once.
 func nextEvent(of session: DeviceSession) async -> DeviceSessionEvent? {
-    var iterator = session.events.makeAsyncIterator()
+    var iterator = await session.events().makeAsyncIterator()
     return await iterator.next()
+}
+
+/// A keychain that can be told to refuse deleting a namespace, as the system one does on a phone
+/// that has not been unlocked since it restarted.
+final class UnwillingKeychain: KeychainStoreProtocol, @unchecked Sendable {
+    private let base = InMemoryKeychainStore()
+    private let lock = NSLock()
+    private var refusing = false
+
+    var refusesDeletion: Bool {
+        get { lock.withLock { refusing } }
+        set { lock.withLock { refusing = newValue } }
+    }
+
+    func write(namespace: String, key: String, data: Data) throws {
+        try base.write(namespace: namespace, key: key, data: data)
+    }
+
+    func read(namespace: String, key: String) throws -> Data? {
+        try base.read(namespace: namespace, key: key)
+    }
+
+    func deleteNamespace(_ namespace: String) throws {
+        if refusesDeletion { throw NSError(domain: NSOSStatusErrorDomain, code: Int(errSecInteractionNotAllowed)) }
+        try base.deleteNamespace(namespace)
+    }
+
+    func deleteAll() throws {
+        try base.deleteAll()
+    }
+
+    func entries(namespace: String) -> [String: Data] {
+        base.entries(namespace: namespace)
+    }
+}
+
+/// A flag a test flips while a request is under way.
+final class Flag: @unchecked Sendable {
+    private let lock = NSLock()
+    private var raised = false
+
+    var isRaised: Bool {
+        get { lock.withLock { raised } }
+        set { lock.withLock { raised = newValue } }
+    }
+}
+
+/// Holds the next refresh answer until the test lets it go.
+actor RefreshGate {
+    private var isOpen = false
+    private var hasArrived = false
+    private var arrivals: [CheckedContinuation<Void, Never>] = []
+    private var held: [CheckedContinuation<Void, Never>] = []
+
+    func hold() async {
+        guard !isOpen else { return }
+        hasArrived = true
+        arrivals.forEach { $0.resume() }
+        arrivals.removeAll()
+        await withCheckedContinuation { held.append($0) }
+    }
+
+    func waitUntilHeld() async {
+        guard !hasArrived else { return }
+        await withCheckedContinuation { arrivals.append($0) }
+    }
+
+    func open() {
+        isOpen = true
+        hasArrived = true
+        arrivals.forEach { $0.resume() }
+        arrivals.removeAll()
+        held.forEach { $0.resume() }
+        held.removeAll()
+    }
+}
+
+/// The fake server behind a gate on `/auth/refresh`, or throwing `access-removed` as
+/// `DirectHTTPSTransport` does once it wiped the installation itself.
+final class GatedTransport: APITransport, @unchecked Sendable {
+    let base: FakeOrganisationServer
+    let gate: RefreshGate
+    let throwing: Flag
+
+    init(_ base: FakeOrganisationServer, gate: RefreshGate = RefreshGate(), throwing: Flag = Flag()) {
+        self.base = base
+        self.gate = gate
+        self.throwing = throwing
+    }
+
+    func send(_ request: TransportRequest) async throws -> TransportResponse {
+        if throwing.isRaised {
+            throw ApiErrorEnvelope(code: "access-removed", error: "Directory marked left", requestId: "req_1")
+        }
+        if request.path == "/api/v1/auth/refresh" { await gate.hold() }
+        return try await base.send(request)
+    }
 }
 
 @Suite("Organisation sign-in with device credentials", .timeLimit(.minutes(2)))
@@ -186,6 +294,10 @@ struct DeviceAuthTests {
 
         let withPath = try OrganisationPairingOffer.parse("lumenbox://pair#code=abc&server=https%3A%2F%2Forg.example.test%2F")
         #expect(withPath.serverOrigin == URL(string: "https://org.example.test"))
+        // The fragment is split into fields before anything is decoded: an encoded `&` is part of
+        // the code, an encoded `%` is a percent sign, neither a separator nor an error.
+        #expect(try OrganisationPairingOffer.parse("lumenbox://pair#server=https%3A%2F%2Forg.example.test&code=ab%26cd").code == "ab&cd")
+        #expect(try OrganisationPairingOffer.parse("lumenbox://pair#server=https%3A%2F%2Forg.example.test&code=100%25").code == "100%")
 
         #expect(throws: OrganisationPairingOfferError.malformed) {
             try OrganisationPairingOffer.parse("lumenbox://pair#server=https%3A%2F%2Forg.example.test")
@@ -259,7 +371,7 @@ struct DeviceAuthTests {
         #expect(start.body?["redirectUri"] as? String == "lumenbox://oauth/callback")
         #expect(start.body?["state"] as? String == pending.state)
         #expect(Set((start.body ?? [:]).keys) == ["provider", "codeChallenge", "codeChallengeMethod", "redirectUri", "state"])
-        #expect(world.keychain.entries(namespace: world.namespace).isEmpty)
+        #expect(world.entries(of: world.namespace).isEmpty)
 
         let callback = world.server.callbackURL(for: pending.authorizationURL, redirect: pending.redirect, state: pending.state)
         let signIn = try await session.finishOAuth(pending, callback: callback, deviceName: "Dee's iPhone", stepUp: nil)
@@ -280,7 +392,7 @@ struct DeviceAuthTests {
 
         // The refresh token is in the installation's keychain namespace; the access token and the
         // verifier are nowhere on disk.
-        let kept = world.keychain.entries(namespace: world.namespace)
+        let kept = world.entries(of: world.namespace)
         #expect(kept[Keys.refreshToken] == Data(tokens.refreshToken.utf8))
         #expect(kept[Keys.deviceId] == Data("dev_1".utf8))
         #expect(!kept.values.contains(Data(tokens.accessToken.utf8)))
@@ -321,7 +433,7 @@ struct DeviceAuthTests {
         #expect(signIn.askedToJoin == "Your request is with the Admins.")
         #expect(signIn.authenticated == nil)
         #expect(await session.state == .askedToJoin(message: "Your request is with the Admins."))
-        #expect(world.keychain.entries(namespace: world.namespace).isEmpty)
+        #expect(world.entries(of: world.namespace).isEmpty)
         #expect(world.store.connection(byId: "org-acme") == nil)
         await #expect(throws: DeviceSessionError.signInRequired) { try await session.accessToken() }
     }
@@ -477,7 +589,7 @@ struct DeviceAuthTests {
 
         await #expect(throws: URLError.self) { try await session.forceRefresh() }
         // The attempt was written before its request left, so the retry is the same attempt.
-        let saved = try #require(world.keychain.entries(namespace: world.namespace)[Keys.refreshAttempt])
+        let saved = try #require(world.entries(of: world.namespace)[Keys.refreshAttempt])
         let attempt = try JSONDecoder().decode(RefreshAttempt.self, from: saved)
         #expect(attempt.refreshToken == first.refreshToken)
         #expect(await session.state == .signedIn(deviceId: "dev_1", me: me))
@@ -489,7 +601,7 @@ struct DeviceAuthTests {
         #expect(world.entry(Keys.refreshAttempt) == nil)
         #expect(world.entry(Keys.refreshToken) != first.refreshToken)
         // The pair is the one the first request got; the token works without a third request.
-        let answer = try await DeviceAuthenticatedTransport(session: session, base: world.server).send(
+        let answer = try await DeviceAuthenticatedTransport(session: session).send(
             TransportRequest(method: "GET", path: "/api/v1/me", headers: ["accept": "application/json"])
         )
         #expect(answer.statusCode == 200)
@@ -525,7 +637,7 @@ struct DeviceAuthTests {
         #expect(refreshes[0].headers["Idempotency-Key"] != refreshes[1].headers["Idempotency-Key"])
         #expect(world.entry(Keys.refreshToken) != first.refreshToken)
         #expect(world.entry(Keys.refreshToken) != server.foreignRefreshToken)
-        let me = try await DeviceAuthenticatedTransport(session: session, base: world.server).send(
+        let me = try await DeviceAuthenticatedTransport(session: session).send(
             TransportRequest(method: "GET", path: "/api/v1/me", headers: ["accept": "application/json"])
         )
         #expect(me.statusCode == 200)
@@ -548,7 +660,7 @@ struct DeviceAuthTests {
         await #expect(throws: DeviceSessionError.signInRequired) { try await session.forceRefresh() }
         #expect(world.entry(Keys.refreshToken) == nil)
         #expect(world.entry(Keys.refreshAttempt) == nil)
-        #expect(world.keychain.entries(namespace: world.namespace).keys.sorted() == [Keys.dbKey])
+        #expect(world.entries(of: world.namespace).keys.sorted() == [Keys.dbKey, Keys.personId])
         #expect(await session.state == .signedOut)
         // Nothing ended: the person keeps their access and their cache.
         #expect(FileManager.default.fileExists(atPath: databaseURL.path))
@@ -566,11 +678,11 @@ struct DeviceAuthTests {
         world.server.accessRemoved = true
 
         await #expect(throws: DeviceSessionError.accessRemoved) { try await session.forceRefresh() }
-        #expect(world.keychain.entries(namespace: world.namespace).isEmpty)
+        #expect(world.entries(of: world.namespace).isEmpty)
         #expect(!FileManager.default.fileExists(atPath: databaseURL.path))
         #expect(world.store.connection(byId: "org-acme") == nil)
         #expect(await session.state == .signedOut)
-        #expect(await nextEvent(of: session) == .ended(reason: .accessRemoved))
+        #expect(await nextEvent(of: session) == .ended(reason: .accessRemoved, wipeComplete: true))
     }
 
     @Test("A refresh token that ran out asks for a sign-in and keeps the cache")
@@ -583,7 +695,7 @@ struct DeviceAuthTests {
         world.server.refreshTokenExpired = true
 
         await #expect(throws: DeviceSessionError.signInRequired) { try await session.forceRefresh() }
-        #expect(world.keychain.entries(namespace: world.namespace).keys.sorted() == [Keys.dbKey])
+        #expect(world.entries(of: world.namespace).keys.sorted() == [Keys.dbKey, Keys.personId])
         #expect(FileManager.default.fileExists(atPath: databaseURL.path))
         #expect(world.store.connection(byId: "org-acme") == World.installation)
         #expect(await session.state == .signedOut)
@@ -631,7 +743,7 @@ struct DeviceAuthTests {
         let signedIn = try await world.signIn(through: session)
         let tokens = try #require(signedIn.authenticated?.tokens)
         let signedInAs = signedIn.me
-        let transport = DeviceAuthenticatedTransport(session: session, base: world.server)
+        let transport = DeviceAuthenticatedTransport(session: session)
         let request = TransportRequest(method: "GET", path: "/api/v1/me", headers: ["accept": "application/json"])
 
         let first = try await transport.send(request)
@@ -660,7 +772,7 @@ struct DeviceAuthTests {
         _ = try await world.signIn(through: session)
         _ = try world.cacheSomething()
         world.server.accessRemoved = true
-        let transport = DeviceAuthenticatedTransport(session: session, base: world.server)
+        let transport = DeviceAuthenticatedTransport(session: session)
 
         do {
             _ = try await transport.send(TransportRequest(method: "GET", path: "/api/v1/me"))
@@ -668,9 +780,9 @@ struct DeviceAuthTests {
         } catch let envelope as ApiErrorEnvelope {
             #expect(envelope.code == "access-removed")
         }
-        #expect(world.keychain.entries(namespace: world.namespace).isEmpty)
+        #expect(world.entries(of: world.namespace).isEmpty)
         #expect(world.store.connection(byId: "org-acme") == nil)
-        #expect(await nextEvent(of: session) == .ended(reason: .accessRemoved))
+        #expect(await nextEvent(of: session) == .ended(reason: .accessRemoved, wipeComplete: true))
     }
 
     @Test("The device list follows every page; removing this device ends its own session")
@@ -694,10 +806,10 @@ struct DeviceAuthTests {
         #expect(await session.state == .signedIn(deviceId: "dev_1", me: signedInAs))
 
         try await session.revokeDevice("dev_1")
-        #expect(world.keychain.entries(namespace: world.namespace).isEmpty)
+        #expect(world.entries(of: world.namespace).isEmpty)
         #expect(world.store.connection(byId: "org-acme") == nil)
         #expect(await session.state == .signedOut)
-        #expect(await nextEvent(of: session) == .ended(reason: .deviceRevoked))
+        #expect(await nextEvent(of: session) == .ended(reason: .deviceRevoked, wipeComplete: true))
         // The device is gone at the server too: nothing of it answers any more.
         await #expect(throws: DeviceSessionError.signInRequired) { try await session.accessToken() }
     }
@@ -715,12 +827,215 @@ struct DeviceAuthTests {
 
         let logout = try #require(world.server.calls("POST", "/api/v1/auth/logout").first)
         #expect(logout.headers["Authorization"] == "Bearer \(tokens.accessToken)")
-        #expect(world.keychain.entries(namespace: world.namespace).isEmpty)
+        #expect(world.entries(of: world.namespace).isEmpty)
         #expect(world.store.connection(byId: "org-acme") == nil)
         #expect(await session.state == .signedOut)
-        #expect(await nextEvent(of: session) == .ended(reason: .signedOut))
+        #expect(await nextEvent(of: session) == .ended(reason: .signedOut, wipeComplete: true))
         // Signing out again is nothing.
         try await session.signOut()
         #expect(world.server.calls("POST", "/api/v1/auth/logout").count == 1)
+    }
+
+    // MARK: - What can go wrong around a session
+
+    @Test("Every reader is told when the session ends, and a reader stopping ends nothing")
+    func everyReaderIsTold() async throws {
+        let world = try World.make()
+        defer { world.cleanup() }
+        let session = world.session()
+        _ = try await world.signIn(through: session)
+
+        var second = await session.events().makeAsyncIterator()
+        // A reader that goes away before anything happened.
+        let leavingStream = await session.events()
+        let leaving = Task { () async -> DeviceSessionEvent? in
+            var iterator = leavingStream.makeAsyncIterator()
+            return await iterator.next()
+        }
+        leaving.cancel()
+        _ = await leaving.result
+
+        try await session.revokeDevice("dev_1")
+
+        #expect(await second.next() == .ended(reason: .deviceRevoked, wipeComplete: true))
+        #expect(await second.next() == nil)
+        // Someone who comes late is told the same thing.
+        var late = await session.events().makeAsyncIterator()
+        #expect(await late.next() == .ended(reason: .deviceRevoked, wipeComplete: true))
+        #expect(await late.next() == nil)
+    }
+
+    @Test("A refresh that comes back after the session ended keeps nothing")
+    func refreshAnsweredAfterTheEnd() async throws {
+        let world = try World.make()
+        defer { world.cleanup() }
+        let gate = RefreshGate()
+        let session = world.session(transport: GatedTransport(world.server, gate: gate))
+        _ = try await world.signIn(through: session)
+
+        let refreshing = Task { try await session.forceRefresh() }
+        await gate.waitUntilHeld()
+        try await session.signOut()
+        await gate.open()
+
+        await #expect(throws: DeviceSessionError.signInRequired) { try await refreshing.value }
+        #expect(await session.state == .signedOut)
+        #expect(world.entries(of: world.namespace).isEmpty)
+        #expect(world.store.connection(byId: "org-acme") == nil)
+    }
+
+    @Test("A transport that wipes the installation itself and throws `access-removed` ends the session too")
+    func thrownAccessRemoved() async throws {
+        let world = try World.make()
+        defer { world.cleanup() }
+        let throwing = Flag()
+        let session = world.session(transport: GatedTransport(world.server, throwing: throwing))
+        _ = try await world.signIn(through: session)
+        _ = try world.cacheSomething()
+        throwing.isRaised = true
+
+        await #expect(throws: DeviceSessionError.accessRemoved) { try await session.forceRefresh() }
+        #expect(await session.state == .signedOut)
+        #expect(world.entries(of: world.namespace).isEmpty)
+        #expect(world.store.connection(byId: "org-acme") == nil)
+        #expect(await nextEvent(of: session) == .ended(reason: .accessRemoved, wipeComplete: true))
+        // Ended is ended: nothing more is asked of it.
+        await #expect(throws: DeviceSessionError.signInRequired) { try await session.devices() }
+        await #expect(throws: DeviceSessionError.signInRequired) { try await session.revokeDevice("dev_2") }
+        // Nothing more reached the server: only the sign-in's two calls ever did.
+        #expect(world.server.calls.map(\.path) == ["/api/v1/auth/oauth/start", "/api/v1/auth/oauth/exchange"])
+    }
+
+    @Test("Signing out replaces a stopped access token once, so the device ends at the server too")
+    func signOutReplacesAStoppedToken() async throws {
+        let world = try World.make()
+        defer { world.cleanup() }
+        let session = world.session()
+        _ = try await world.signIn(through: session)
+        world.server.expireCurrentAccessToken()
+
+        try await session.signOut()
+
+        let logouts = world.server.calls("POST", "/api/v1/auth/logout")
+        #expect(logouts.count == 2)
+        #expect(logouts[0].headers["Authorization"] != logouts[1].headers["Authorization"])
+        #expect(world.server.calls("POST", "/api/v1/auth/refresh").count == 1)
+        #expect(world.entries(of: world.namespace).isEmpty)
+        #expect(await nextEvent(of: session) == .ended(reason: .signedOut, wipeComplete: true))
+    }
+
+    @Test("A stopped access token is replaced once on the way to the devices, and the refresh token stays")
+    func devicesReplaceAStoppedToken() async throws {
+        let world = try World.make()
+        defer { world.cleanup() }
+        let session = world.session()
+        let signedIn = try await world.signIn(through: session)
+        world.server.seedOtherDevices()
+        world.server.expireCurrentAccessToken()
+
+        let devices = try await session.devices()
+
+        #expect(devices.count == 5)
+        #expect(world.server.calls("POST", "/api/v1/auth/refresh").count == 1)
+        let pages = world.server.calls("GET", "/api/v1/devices").map(\.path)
+        #expect(Array(pages.prefix(2)) == ["/api/v1/devices", "/api/v1/devices"])
+        #expect(pages.count == 4)
+        #expect(world.entry(Keys.refreshToken) != nil)
+        #expect(await session.state == .signedIn(deviceId: "dev_1", me: signedIn.me))
+    }
+
+    @Test("A pairing code for another organisation's server is not sent anywhere")
+    func pairingCodeForAnotherServer() async throws {
+        let world = try World.make()
+        defer { world.cleanup() }
+        let session = world.session()
+        let elsewhere = try OrganisationPairingOffer.parse("lumenbox://pair#server=https%3A%2F%2Fother.example.test&code=pair-code-1")
+
+        await #expect(throws: DeviceSessionError.pairingOfferForAnotherServer) {
+            try await session.completePairing(elsewhere, deviceName: "Dee's iPhone", stepUp: nil)
+        }
+        #expect(world.server.calls("POST", "/api/v1/auth/pair").isEmpty)
+        #expect(await session.state == .signedOut)
+
+        // The same server, written another way, is the same server.
+        let same = try OrganisationPairingOffer.parse("lumenbox://pair#server=https%3A%2F%2FORG.example.test%2F&code=pair-code-1")
+        let signIn = try await session.completePairing(same, deviceName: "Dee's iPhone", stepUp: nil)
+        #expect(signIn.authenticated != nil)
+    }
+
+    @Test("Another person signing in on this phone gets none of the previous person's cache")
+    func cacheBelongsToThePerson() async throws {
+        let world = try World.make()
+        defer { world.cleanup() }
+        let session = world.session()
+        _ = try await world.signIn(through: session)
+        _ = try world.cacheSomething()
+        #expect(world.entry(Keys.personId) == "p_dee")
+        world.server.refreshTokenExpired = true
+        await #expect(throws: DeviceSessionError.signInRequired) { try await session.forceRefresh() }
+
+        world.server.refreshTokenExpired = false
+        world.server.personId = "p_ross"
+        let signedIn = try await world.signIn(through: session)
+
+        let offline = try world.store.offlineStore(forConnectionId: "org-acme")
+        let previous = try offline.text(table: "inbox", key: "row-1")
+        #expect(previous == nil)
+        #expect(world.entry(Keys.personId) == "p_ross")
+        #expect(await session.state == .signedIn(deviceId: "dev_1", me: signedIn.me))
+        #expect(signedIn.me?.id == "p_ross")
+    }
+
+    @Test("A wipe something refuses is not reported complete, and is finished later")
+    func wipeThatIsRefused() async throws {
+        let keychain = UnwillingKeychain()
+        let world = try World.make(keychain: keychain, entries: { keychain.entries(namespace: $0) })
+        defer { world.cleanup() }
+        let session = world.session()
+        _ = try await world.signIn(through: session)
+        keychain.refusesDeletion = true
+        world.server.accessRemoved = true
+
+        await #expect(throws: DeviceSessionError.accessRemoved) { try await session.forceRefresh() }
+        #expect(await nextEvent(of: session) == .ended(reason: .accessRemoved, wipeComplete: false))
+        #expect(await session.hasPendingWipe)
+        // The app leaves the installation's screens either way.
+        #expect(await session.state == .signedOut)
+        #expect(world.store.connection(byId: "org-acme") == nil)
+        // What refused to go is still there, and still to go.
+        #expect(world.entry(Keys.refreshToken) != nil)
+
+        keychain.refusesDeletion = false
+        #expect(await session.retryWipe())
+        #expect(world.entries(of: world.namespace).isEmpty)
+        let pending = await session.hasPendingWipe
+        #expect(!pending)
+    }
+
+    @Test("The installations on this phone are found again at the next launch")
+    func installationsSurviveALaunch() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let keychain = InMemoryKeychainStore()
+        let personal = InstallationConnection(
+            id: "mac-home", connId: "c_home", kind: .personalMac, displayName: "Home",
+            serverOriginOrRelayURL: "wss://relay.example.test/mac-home"
+        )
+        let first = try InstallationStore(keychain: keychain, rootDirectory: root)
+        try first.addConnection(World.installation)
+        try first.addConnection(personal)
+
+        let relaunched = try InstallationStore(keychain: keychain, rootDirectory: root)
+        #expect(relaunched.connection(byId: "org-acme") == World.installation)
+        #expect(relaunched.connection(byConnId: "c_home") == personal)
+        let before = try first.offlineStore(forConnectionId: "org-acme")
+        let after = try relaunched.offlineStore(forConnectionId: "org-acme")
+        try before.putText("kept", table: "inbox", key: "row-1")
+        #expect(try after.text(table: "inbox", key: "row-1") == "kept")
+
+        try relaunched.wipeConnection(id: "org-acme")
+        let again = try InstallationStore(keychain: keychain, rootDirectory: root)
+        #expect(again.connection(byId: "org-acme") == nil)
+        #expect(again.connection(byId: "mac-home") == personal)
     }
 }

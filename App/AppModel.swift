@@ -20,7 +20,11 @@ final class AppModel {
     private let container: URL
     private let webAuth: any WebAuthPresenter
     private var sessions: [String: DeviceSession] = [:]
+    /// Sessions that ended with something still to destroy.
+    private var unfinished: [String: DeviceSession] = [:]
     private var watchers: [String: Task<Void, Never>] = [:]
+    /// The installations on this phone, as the screens show them: one leaves the list when its
+    /// session ends, which is how every screen learns of it.
     private(set) var installations: [InstallationConnection] = []
 
     /// - Parameters:
@@ -64,6 +68,17 @@ final class AppModel {
 
     func reload() {
         installations = store.topLevelNeedsYouProjection().compactMap { store.connection(byId: $0.installationId) }
+        retryUnfinishedWipes()
+    }
+
+    /// For what refused to be destroyed when a session ended, as a Keychain does on a phone that
+    /// has not been unlocked since it restarted. Tried again whenever the list is read.
+    private func retryUnfinishedWipes() {
+        for (id, session) in unfinished {
+            Task {
+                if await session.retryWipe() { unfinished[id] = nil }
+            }
+        }
     }
 
     /// The device credential of one installation, the same for everyone who asks.
@@ -81,14 +96,16 @@ final class AppModel {
         sessions[connection.id] = session
         watchers[connection.id] = Task {
             await session.restore()
-            for await event in session.events {
-                if case .ended = event {
-                    // `401 access-removed`, the device was removed, or the person signed out: the
-                    // installation is gone and the app is back at its list.
-                    sessions[connection.id] = nil
-                    watchers[connection.id] = nil
-                    reload()
+            // The one reader of the session's events. `401 access-removed`, the device removed, or
+            // the person signed out: the installation leaves the list and the screens follow.
+            let events = await session.events()
+            for await event in events {
+                if case .ended(_, wipeComplete: false) = event {
+                    unfinished[connection.id] = session
                 }
+                sessions[connection.id] = nil
+                watchers[connection.id] = nil
+                reload()
             }
         }
         return session
