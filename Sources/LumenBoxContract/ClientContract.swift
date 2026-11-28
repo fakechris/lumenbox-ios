@@ -39,15 +39,18 @@ public struct ServerInstallationDescriptor: Codable, Sendable, Equatable {
     public let mode: OpenEnum<InstallationMode>
     public let name: String?
     public let redactLockScreenNotifications: Bool?
+    public let requireSystemScreenLock: Bool?
 
     public init(
         mode: OpenEnum<InstallationMode>,
         name: String? = nil,
-        redactLockScreenNotifications: Bool? = nil
+        redactLockScreenNotifications: Bool? = nil,
+        requireSystemScreenLock: Bool? = nil
     ) {
         self.mode = mode
         self.name = name
         self.redactLockScreenNotifications = redactLockScreenNotifications
+        self.requireSystemScreenLock = requireSystemScreenLock
     }
 }
 
@@ -79,17 +82,38 @@ public enum ApprovalGrantScope: String, Codable, Sendable, Equatable {
     case session
 }
 
+/// Three-tier step-up assurance level (`INV-2266`, `INV-2273`, `INV-2287`):
+/// - `hardware_biometric`: Face ID / Touch ID / strong biometric unlocked hardware key.
+/// - `device_credential`: System Passcode / PIN / Pattern unlocked hardware key.
+/// - `app_explicit_challenge`: Explicit interactive anti-mis-tap challenge on devices without a screen lock.
+public enum StepUpAssuranceLevel: String, Codable, Sendable, Equatable {
+    case hardwareBiometric = "hardware_biometric"
+    case deviceCredential = "device_credential"
+    case appExplicitChallenge = "app_explicit_challenge"
+}
+
 public struct StepUpProof: Codable, Sendable, Equatable {
     public let keyId: String
     public let approvalId: String
     public let decision: String
     public let signatureBase64Url: String
+    public let assuranceLevel: OpenEnum<StepUpAssuranceLevel>?
+    public let challengeConfirmationCode: String?
 
-    public init(keyId: String, approvalId: String, decision: String, signatureBase64Url: String) {
+    public init(
+        keyId: String,
+        approvalId: String,
+        decision: String,
+        signatureBase64Url: String,
+        assuranceLevel: OpenEnum<StepUpAssuranceLevel>? = nil,
+        challengeConfirmationCode: String? = nil
+    ) {
         self.keyId = keyId
         self.approvalId = approvalId
         self.decision = decision
         self.signatureBase64Url = signatureBase64Url
+        self.assuranceLevel = assuranceLevel
+        self.challengeConfirmationCode = challengeConfirmationCode
     }
 }
 
