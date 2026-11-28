@@ -175,6 +175,7 @@ public final class InstallationStore: @unchecked Sendable {
     private let keychain: KeychainStoreProtocol
     private let rootDirectory: URL
     private var connections: [String: InstallationConnection] = [:]
+    private var offlineStores: [String: ConnectionOfflineStore] = [:]
 
     public init(keychain: KeychainStoreProtocol, rootDirectory: URL) throws {
         self.keychain = keychain
@@ -238,18 +239,61 @@ public final class InstallationStore: @unchecked Sendable {
             }
     }
 
+    /// Opens (or returns the already open) per-connection encrypted offline cache, sealed under this
+    /// connection's own 256-bit Keychain `dbKey` (`docs/110 §2`, INV-2242). The SQLite file lives in
+    /// the connection's isolated directory, so `wipeConnection(id:)` removes it with everything else.
+    public func offlineStore(forConnectionId id: String) throws -> ConnectionOfflineStore {
+        lock.lock()
+        defer { lock.unlock() }
+
+        if let open = offlineStores[id] {
+            if !open.isClosed { return open }
+            offlineStores[id] = nil
+        }
+        guard let dbKey = try keychain.read(namespace: "conn.\(id)", key: "dbKey") else {
+            throw OfflineCacheError.keyMissing(id)
+        }
+        let databaseURL = rootDirectory
+            .appendingPathComponent(id, isDirectory: true)
+            .appendingPathComponent(ConnectionOfflineStore.databaseFileName)
+        let store = try ConnectionOfflineStore(connectionId: id, databaseURL: databaseURL, dbKey: dbKey)
+        offlineStores[id] = store
+        return store
+    }
+
     /// Immediate remote wipe on `401 code: "access-removed"` (`docs/110 §4.5`):
-    /// destroys the isolated Keychain namespace (refresh token + 256-bit SQLite key) and removes the
-    /// local cache directory for that connection without disturbing any other installation.
+    /// 1. destroys the isolated Keychain namespace (refresh token + 256-bit SQLite key), which makes
+    ///    every sealed row unreadable at once;
+    /// 2. closes the connection's SQLite handle;
+    /// 3. removes the cache directory, i.e. the database file and its `-wal` / `-shm` sidecars,
+    /// without disturbing any other installation.
+    ///
+    /// Every step is attempted even if an earlier one fails; the first failure is rethrown.
     public func wipeConnection(id: String) throws {
         lock.lock()
         connections.removeValue(forKey: id)
+        let offlineStore = offlineStores.removeValue(forKey: id)
         lock.unlock()
 
-        try keychain.deleteNamespace("conn.\(id)")
+        var firstError: Error?
+        do {
+            try keychain.deleteNamespace("conn.\(id)")
+        } catch {
+            firstError = error
+        }
+        do {
+            try offlineStore?.close()
+        } catch {
+            firstError = firstError ?? error
+        }
         let connDir = rootDirectory.appendingPathComponent(id, isDirectory: true)
         if FileManager.default.fileExists(atPath: connDir.path) {
-            try FileManager.default.removeItem(at: connDir)
+            do {
+                try FileManager.default.removeItem(at: connDir)
+            } catch {
+                firstError = firstError ?? error
+            }
         }
+        if let firstError { throw firstError }
     }
 }
