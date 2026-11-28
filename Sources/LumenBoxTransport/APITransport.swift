@@ -59,6 +59,56 @@ public enum CrossProcessFileLock {
         defer { _ = flock(fd, LOCK_UN) }
         return try body()
     }
+
+    /// The same lock held across `await` points, for work that must stay inside it but suspends
+    /// (a token rotation that waits on the network). `lock(at:)` waits off the cooperative pool.
+    public final class Handle: @unchecked Sendable {
+        private let fd: Int32
+        private let lock = NSLock()
+        private var released = false
+
+        private init(fd: Int32) {
+            self.fd = fd
+        }
+
+        static func acquire(lockFileURL: URL) throws -> Handle {
+            let fd = open(lockFileURL.path, O_CREAT | O_RDWR, S_IRUSR | S_IWUSR)
+            guard fd >= 0 else {
+                throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
+            }
+            guard flock(fd, LOCK_EX) == 0 else {
+                let code = errno
+                close(fd)
+                throw POSIXError(POSIXErrorCode(rawValue: code) ?? .EIO)
+            }
+            return Handle(fd: fd)
+        }
+
+        public func unlock() {
+            lock.withLock {
+                guard !released else { return }
+                released = true
+                _ = flock(fd, LOCK_UN)
+                close(fd)
+            }
+        }
+
+        deinit { unlock() }
+    }
+
+    /// Waits for the lock off the cooperative pool, since `flock(LOCK_EX)` blocks: on Grand Central
+    /// Dispatch's own threads, so whoever holds the lock can always go on and release it.
+    public static func lock(at lockFileURL: URL) async throws -> Handle {
+        try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Handle, Error>) in
+            DispatchQueue(label: "com.lumenopen.lumenbox.file-lock", qos: .utility).async {
+                do {
+                    continuation.resume(returning: try Handle.acquire(lockFileURL: lockFileURL))
+                } catch {
+                    continuation.resume(throwing: error)
+                }
+            }
+        }
+    }
 }
 
 public final class DirectHTTPSTransport: APITransport, @unchecked Sendable {
@@ -92,9 +142,18 @@ public final class DirectHTTPSTransport: APITransport, @unchecked Sendable {
     }
 
     public func send(_ request: TransportRequest) async throws -> TransportResponse {
-        var components = URLComponents(url: baseURL, resolvingAgainstBaseURL: false)!
-        components.percentEncodedPath = request.path
-        var urlRequest = URLRequest(url: components.url!)
+        var components = URLComponents()
+        components.scheme = baseURL.scheme
+        components.host = baseURL.host
+        components.port = baseURL.port
+        // `path` may carry a query (`/api/v1/devices?cursor=2`); it stays a query, not part of the path.
+        // The server's own path prefix (a reverse proxy's) is kept as it was written, escapes and all.
+        let (path, query) = Self.split(request.path)
+        let prefix = URLComponents(url: baseURL, resolvingAgainstBaseURL: false)?.percentEncodedPath ?? "/"
+        components.percentEncodedPath = Self.join(prefix, path)
+        components.percentEncodedQuery = query
+        guard let url = components.url else { throw URLError(.badURL) }
+        var urlRequest = URLRequest(url: url)
         urlRequest.httpMethod = request.method
         urlRequest.httpBody = request.body
         for (k, v) in request.headers {
@@ -123,6 +182,19 @@ public final class DirectHTTPSTransport: APITransport, @unchecked Sendable {
             }
         }
         return TransportResponse(statusCode: http.statusCode, headers: responseHeaders, body: data)
+    }
+
+    /// A request path with its query, if it was given one.
+    static func split(_ path: String) -> (path: String, query: String?) {
+        let pieces = path.split(separator: "?", maxSplits: 1, omittingEmptySubsequences: false)
+        return (String(pieces[0]), pieces.count > 1 ? String(pieces[1]) : nil)
+    }
+
+    /// `path` under a server's path prefix, with one slash where they meet.
+    static func join(_ prefix: String, _ path: String) -> String {
+        let head = prefix.hasSuffix("/") ? String(prefix.dropLast()) : prefix
+        let tail = path.hasPrefix("/") ? path : "/" + path
+        return head + tail
     }
 }
 

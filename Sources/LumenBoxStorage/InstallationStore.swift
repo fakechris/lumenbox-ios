@@ -10,6 +10,15 @@ public protocol KeychainStoreProtocol: Sendable {
     func deleteAll() throws
 }
 
+public extension KeychainStoreProtocol {
+    /// Forgets one entry and leaves the rest of its namespace alone — a namespace also holds the
+    /// installation's cache key, so clearing a token must not take that with it. A store that can
+    /// delete a single item does; the default empties the value, which `read` then reports absent.
+    func remove(namespace: String, key: String) throws {
+        try write(namespace: namespace, key: key, data: Data())
+    }
+}
+
 public final class InMemoryKeychainStore: KeychainStoreProtocol, @unchecked Sendable {
     private let lock = NSLock()
     private var storage: [String: [String: Data]] = [:]
@@ -19,13 +28,24 @@ public final class InMemoryKeychainStore: KeychainStoreProtocol, @unchecked Send
     public func write(namespace: String, key: String, data: Data) throws {
         lock.lock()
         defer { lock.unlock() }
-        storage[namespace, default: [:]][key] = data
+        if data.isEmpty {
+            storage[namespace]?[key] = nil
+        } else {
+            storage[namespace, default: [:]][key] = data
+        }
     }
 
     public func read(namespace: String, key: String) throws -> Data? {
         lock.lock()
         defer { lock.unlock() }
-        return storage[namespace]?[key]
+        let data = storage[namespace]?[key]
+        return (data?.isEmpty ?? true) ? nil : data
+    }
+
+    public func remove(namespace: String, key: String) throws {
+        lock.lock()
+        defer { lock.unlock() }
+        storage[namespace]?[key] = nil
     }
 
     public func deleteNamespace(_ namespace: String) throws {
@@ -38,6 +58,11 @@ public final class InMemoryKeychainStore: KeychainStoreProtocol, @unchecked Send
         lock.lock()
         defer { lock.unlock() }
         storage.removeAll()
+    }
+
+    /// Everything a namespace holds, for tests that check what was or was not kept.
+    func entries(namespace: String) -> [String: Data] {
+        lock.withLock { storage[namespace] ?? [:] }
     }
 }
 
@@ -61,15 +86,24 @@ public final class SystemKeychainStore: KeychainStoreProtocol, Sendable {
         return q
     }
 
+    /// In place when the entry exists: a token rotated by way of delete-then-add would be nowhere
+    /// at all if the app stopped between the two.
     public func write(namespace: String, key: String, data: Data) throws {
         let query = baseQuery(namespace: namespace, key: key)
-        SecItemDelete(query as CFDictionary)
-        var attrs = query
-        attrs[kSecValueData as String] = data
-        attrs[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
-        let status = SecItemAdd(attrs as CFDictionary, nil)
-        guard status == errSecSuccess else {
-            throw NSError(domain: NSOSStatusErrorDomain, code: Int(status))
+        let attributes: [String: Any] = [
+            kSecValueData as String: data,
+            kSecAttrAccessible as String: kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly,
+        ]
+        let updated = SecItemUpdate(query as CFDictionary, attributes as CFDictionary)
+        if updated == errSecItemNotFound {
+            var entry = query
+            for (name, value) in attributes { entry[name] = value }
+            let status = SecItemAdd(entry as CFDictionary, nil)
+            guard status == errSecSuccess else {
+                throw NSError(domain: NSOSStatusErrorDomain, code: Int(status))
+            }
+        } else if updated != errSecSuccess {
+            throw NSError(domain: NSOSStatusErrorDomain, code: Int(updated))
         }
     }
 
@@ -84,6 +118,13 @@ public final class SystemKeychainStore: KeychainStoreProtocol, Sendable {
             throw NSError(domain: NSOSStatusErrorDomain, code: Int(status))
         }
         return result as? Data
+    }
+
+    public func remove(namespace: String, key: String) throws {
+        let status = SecItemDelete(baseQuery(namespace: namespace, key: key) as CFDictionary)
+        guard status == errSecSuccess || status == errSecItemNotFound else {
+            throw NSError(domain: NSOSStatusErrorDomain, code: Int(status))
+        }
     }
 
     public func deleteNamespace(_ namespace: String) throws {
@@ -128,7 +169,7 @@ public enum InstallationStoreError: Error, Sendable, Equatable {
     case installationNotFound(String)
 }
 
-public struct InstallationConnection: Codable, Sendable, Equatable, Identifiable {
+public struct InstallationConnection: Codable, Sendable, Hashable, Identifiable {
     public enum Kind: String, Codable, Sendable, Equatable {
         case personalMac
         case organisation
@@ -174,13 +215,25 @@ public final class InstallationStore: @unchecked Sendable {
     private let lock = NSLock()
     private let keychain: KeychainStoreProtocol
     private let rootDirectory: URL
+    /// The installations on this phone (`docs/110 §0.2`), written down to find them again at the
+    /// next launch with the caches and credentials that go with them.
+    private let listFileURL: URL
     private var connections: [String: InstallationConnection] = [:]
     private var offlineStores: [String: ConnectionOfflineStore] = [:]
 
     public init(keychain: KeychainStoreProtocol, rootDirectory: URL) throws {
         self.keychain = keychain
         self.rootDirectory = rootDirectory
+        listFileURL = rootDirectory.appendingPathComponent("installations.json")
         try FileManager.default.createDirectory(at: rootDirectory, withIntermediateDirectories: true)
+        // A list that cannot be read is started over.
+        if let data = try? Data(contentsOf: listFileURL) {
+            connections = (try? JSONDecoder().decode([String: InstallationConnection].self, from: data)) ?? [:]
+        }
+    }
+
+    private func persist() throws {
+        try JSONEncoder().encode(connections).write(to: listFileURL, options: .atomic)
     }
 
     public func addConnection(_ connection: InstallationConnection) throws {
@@ -199,6 +252,13 @@ public final class InstallationStore: @unchecked Sendable {
         try FileManager.default.createDirectory(at: connDir, withIntermediateDirectories: true)
 
         connections[connection.id] = connection
+        do {
+            try persist()
+        } catch {
+            // Not written down: not an installation either, or it would be unreachable next time.
+            connections[connection.id] = nil
+            throw error
+        }
     }
 
     public func connection(byId id: String) -> InstallationConnection? {
@@ -293,6 +353,11 @@ public final class InstallationStore: @unchecked Sendable {
             } catch {
                 firstError = firstError ?? error
             }
+        }
+        do {
+            try lock.withLock { try persist() }
+        } catch {
+            firstError = firstError ?? error
         }
         if let firstError { throw firstError }
     }

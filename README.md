@@ -11,15 +11,25 @@ Supports both **Personal mode** (one paired Mac over direct LAN/tailnet or untru
 | `LumenBoxContract` | `/api/v1` models, OpenAPI generator configuration (`swift-openapi-generator`), and forward-compatible `OpenEnum<T>` / `.other(rawTag)` decoders (`docs/106 §4.1`, `docs/110 §1`). |
 | `LumenBoxRelay` | Zero-dependency `CryptoKit` implementation of `Noise_NK_25519_ChaChaPoly_SHA256` (QR `#fragment` pairing), `Noise_IK_25519_ChaChaPoly_SHA256` (mutual session reconnect), X25519 low-order point rejection, and authenticated `65,509`-byte chunk framing, both handshakes and their transport records held to the official Cacophony vectors (`docs/110 §3.2`). On top of it the session layer: `WebSocketRelayConnector` (`URLSessionWebSocketTask` pairing and `Noise_IK` reconnect over concurrently probed direct / relay candidates), `RelayMux` (actor mirroring `src/mobile-relay/mux.ts`: credit-based flow control, authenticated `stream_end`, truncation on unauthenticated EOF), and `NWBrowsingLanDiscovery` for `_lumenbox._tcp` (`docs/110 §3.1`–`§3.3`). |
 | `LumenBoxTransport` | Abstract `APITransport` interface with `DirectHTTPSTransport` (`Idempotency-Key`, cross-process App Group refresh lock, `401 access-removed` remote wipe), `EncryptedRelayTransport` (direct-first candidate probing with relay fallback), and `RelayMuxTransport` (the same `/api/v1` calls over a live multiplexed session). |
-| `LumenBoxStorage` | Multi-installation isolation (`<= 1` personal Mac + `N` organisation connections), isolated Keychain namespaces & 256-bit database keys, top-level `Needs you` badge projection, and cold-launch reinstall Keychain wipe (`docs/110 §3.4`, `§4.5`). Per-connection offline cache `ConnectionOfflineStore`: system `SQLite3` rows sealed with `ChaChaPoly` under the connection's own key, `durableSeq` watermark, idempotent offline send queue, and `wipeConnection` closing the handle before removing the database with its `-wal` / `-shm` sidecars (`docs/110 §2`). |
+| `LumenBoxStorage` | Multi-installation isolation (`<= 1` personal Mac + `N` organisation connections), isolated Keychain namespaces & 256-bit database keys, the list of installations written down so the next launch finds them, top-level `Needs you` badge projection, and cold-launch reinstall Keychain wipe (`docs/110 §3.4`, `§4.5`). Per-connection offline cache `ConnectionOfflineStore`: system `SQLite3` rows sealed with `ChaChaPoly` under the connection's own key, `durableSeq` watermark, idempotent offline send queue, and `wipeConnection` closing the handle before removing the database with its `-wal` / `-shm` sidecars (`docs/110 §2`). |
 | `LumenBoxPush` | `LumenPushToken[...]` capability wrapper validation and `UNNotificationServiceExtension` Wake-Only pull pipeline (`{ connId, seq }` -> authoritative fetch + lock-screen redaction + offline fallback, `docs/110 §5`). |
 | `LumenBoxSecurity` | Biometric step-up signing for high-risk approvals: `BiometricStepUpSigner` over a Secure Enclave P-256 key bound to `.biometryCurrentSet` (Keychain-protected fallback, rotation after a biometry change), the `(approvalId, decision, timestamp, nonce)` canonical payload shared byte-for-byte with Android, an injectable `HardwareStepUpKeyProvider`, and `StepUpApprovalSubmitter` (`docs/106 §4.2`, `docs/110 §4.4`). |
+| `LumenBoxAuth` | Organisation sign-in with device credentials (`docs/110 §4`, `/api/v1` contract 1.3): discovery through `GET /api/v1/meta` and `/auth/providers`; OAuth 2.0 + PKCE `S256` (RFC 7636) through `ASWebAuthenticationSession`, coming back on `lumenbox://oauth/callback` (an https app link is parsed the same way, as `docs/110 §4.4` requires before general availability); `POST /auth/oauth/exchange` registering the device's step-up public key; sign-in with a pairing code (`lumenbox://pair#…`); `DeviceSession` (the 15-minute access token in memory only, the refresh token in the installation's own Keychain namespace and rotated under the App Group file lock with a persisted `Idempotency-Key`, `409 refresh-superseded` followed to the newer token, `asked_to_join`, the device list with removal, and the `401 access-removed` wipe — which reports what it could not destroy, to be finished later; the encrypted cache belongs to the person who signed in, and another person signing in on the same phone gets none of it); `DeviceAuthenticatedTransport`; and `OrganisationSignInFlow`, the state the sign-in screens read. |
 | `App/` & `Extensions/` | SwiftUI application shell and `NotificationService` target wired via XcodeGen (`project.yml`). |
 
 ## Verification
 
 ```bash
 swift test
+```
+
+The app screens (`App/`) are not part of the package tests. Type-check them against the iOS Simulator, in Swift 6 mode, once XcodeGen has not been run:
+
+```bash
+SDK="$(xcrun --sdk iphonesimulator --show-sdk-path)"
+swift build --triple arm64-apple-ios17.0-simulator --sdk "$SDK"
+xcrun swiftc -typecheck -sdk "$SDK" -target arm64-apple-ios17.0-simulator -swift-version 6 \
+  -I .build/arm64-apple-ios-simulator/debug/Modules App/*.swift
 ```
 
 ## License
