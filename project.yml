@@ -18,6 +18,18 @@ targets:
         aps-environment: development
         com.apple.security.application-groups:
           - group.com.lumenopen.lumenbox
+    info:
+      path: App/Info.plist
+      properties:
+        CFBundleDisplayName: LumenBox
+        UILaunchScreen: {}
+        NSFaceIDUsageDescription: Face ID confirms that it is you when you approve a high-risk request.
+        # The sign-in browser comes back to `lumenbox://oauth/callback` (docs/110 §4.1), and a
+        # signed-in page's pairing QR code opens `lumenbox://pair#…`.
+        CFBundleURLTypes:
+          - CFBundleURLName: com.lumenopen.lumenbox
+            CFBundleURLSchemes:
+              - lumenbox
     dependencies:
       - package: LumenBoxKit
         product: LumenBoxKit

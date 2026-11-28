@@ -1,0 +1,147 @@
+import AuthenticationServices
+import Foundation
+import LumenBoxAuth
+import LumenBoxContract
+import LumenBoxSecurity
+import LumenBoxStorage
+import LumenBoxTransport
+import Observation
+import UIKit
+
+/// What the app keeps between its screens: the installations on this phone, and each one's device
+/// credential. One is made when the app starts and handed to the views as the environment.
+@MainActor
+@Observable
+final class AppModel {
+    static let groupIdentifier = "group.com.lumenopen.lumenbox"
+
+    let store: InstallationStore
+    let keychain: SystemKeychainStore
+    private let container: URL
+    private let webAuth: any WebAuthPresenter
+    private var sessions: [String: DeviceSession] = [:]
+    private var watchers: [String: Task<Void, Never>] = [:]
+    private(set) var installations: [InstallationConnection] = []
+
+    /// - Parameters:
+    ///   - container: the App Group the app and its notification extension share; the refresh
+    ///     lock and the installations' caches live there.
+    init(
+        container: URL? = nil,
+        keychain: SystemKeychainStore = SystemKeychainStore(),
+        webAuth: (any WebAuthPresenter)? = nil
+    ) throws {
+        self.container = container
+            ?? FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: Self.groupIdentifier)
+            ?? URL.applicationSupportDirectory
+        self.keychain = keychain
+        self.webAuth = webAuth ?? ASWebAuthenticationSessionPresenter { Self.keyWindow }
+        store = try InstallationStore(
+            keychain: keychain,
+            rootDirectory: self.container.appendingPathComponent("installations", isDirectory: true)
+        )
+    }
+
+    /// The window the sign-in browser is shown from.
+    private static var keyWindow: ASPresentationAnchor {
+        UIApplication.shared.connectedScenes
+            .compactMap { $0 as? UIWindowScene }
+            .flatMap(\.windows)
+            .first { $0.isKeyWindow } ?? ASPresentationAnchor()
+    }
+
+    private var lockFileURL: URL {
+        container.appendingPathComponent("device-refresh.lock")
+    }
+
+    /// Reaches an organisation's `/api/v1` over HTTPS, with the system's trust (an organisation's
+    /// own root certificate installed by MDM is trusted the same way).
+    private func transport(to origin: URL, connectionId: String) -> any APITransport {
+        DirectHTTPSTransport(baseURL: origin, connectionId: connectionId, store: store)
+    }
+
+    // MARK: - Installations
+
+    func reload() {
+        installations = store.topLevelNeedsYouProjection().compactMap { store.connection(byId: $0.installationId) }
+    }
+
+    /// The device credential of one installation, the same for everyone who asks.
+    func session(for connection: InstallationConnection) -> DeviceSession {
+        if let session = sessions[connection.id] { return session }
+        let origin = URL(string: connection.serverOriginOrRelayURL) ?? URL(string: "https://unreachable.invalid")!
+        let session = DeviceSession(
+            connectionId: connection.id,
+            transport: transport(to: origin, connectionId: connection.id),
+            keychain: keychain,
+            store: store,
+            lockFileURL: lockFileURL,
+            installation: connection
+        )
+        sessions[connection.id] = session
+        watchers[connection.id] = Task {
+            await session.restore()
+            for await event in session.events {
+                if case .ended = event {
+                    // `401 access-removed`, the device was removed, or the person signed out: the
+                    // installation is gone and the app is back at its list.
+                    sessions[connection.id] = nil
+                    watchers[connection.id] = nil
+                    reload()
+                }
+            }
+        }
+        return session
+    }
+
+    /// `POST /api/v1/auth/logout`, then everything stored for the installation is removed.
+    func signOut(_ connection: InstallationConnection) {
+        let session = self.session(for: connection)
+        Task {
+            try? await session.signOut()
+        }
+    }
+
+    /// A `lumenbox://pair#…` link, the QR code a signed-in page showed: the code signs this
+    /// device in to that organisation.
+    func open(_ url: URL) -> SignInSheet? {
+        guard let offer = try? OrganisationPairingOffer.parse(url.absoluteString) else { return nil }
+        return SignInSheet(flow: makeFlow(), pairing: offer)
+    }
+
+    /// The screens of signing in to one more organisation.
+    func makeFlow() -> OrganisationSignInFlow {
+        let store = store
+        let webAuth = webAuth
+        let stepUp = stepUpRegistration()
+        return OrganisationSignInFlow(
+            transport: { origin in
+                DirectHTTPSTransport(
+                    baseURL: origin,
+                    connectionId: OrganisationInstallation.identity(of: origin),
+                    store: store
+                )
+            },
+            webAuth: webAuth,
+            deviceName: UIDevice.current.name,
+            stepUp: stepUp,
+            makeSession: { server in
+                self.session(for: OrganisationInstallation.connection(for: server))
+            }
+        )
+    }
+
+    /// The device's step-up key, registered with the credential so a high-risk approval can be
+    /// signed later (`docs/110 §4.4`). Without one the sign-in still works; those approvals are refused.
+    private func stepUpRegistration() -> StepUpKeyRegistration? {
+        let signer = BiometricStepUpSigner(provider: BiometricStepUpKeyProvider.bestAvailable(keychain: keychain))
+        return try? StepUpKeyRegistration(signer: signer)
+    }
+}
+
+/// The sign-in screens as they are presented: from the list, or with a pairing code in hand.
+struct SignInSheet: Identifiable {
+    let id = UUID()
+    let flow: OrganisationSignInFlow
+    var pairing: OrganisationPairingOffer?
+}

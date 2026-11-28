@@ -10,6 +10,15 @@ public protocol KeychainStoreProtocol: Sendable {
     func deleteAll() throws
 }
 
+public extension KeychainStoreProtocol {
+    /// Forgets one entry and leaves the rest of its namespace alone — a namespace also holds the
+    /// installation's cache key, so clearing a token must not take that with it. A store that can
+    /// delete a single item does; the default empties the value, which `read` then reports absent.
+    func remove(namespace: String, key: String) throws {
+        try write(namespace: namespace, key: key, data: Data())
+    }
+}
+
 public final class InMemoryKeychainStore: KeychainStoreProtocol, @unchecked Sendable {
     private let lock = NSLock()
     private var storage: [String: [String: Data]] = [:]
@@ -19,13 +28,24 @@ public final class InMemoryKeychainStore: KeychainStoreProtocol, @unchecked Send
     public func write(namespace: String, key: String, data: Data) throws {
         lock.lock()
         defer { lock.unlock() }
-        storage[namespace, default: [:]][key] = data
+        if data.isEmpty {
+            storage[namespace]?[key] = nil
+        } else {
+            storage[namespace, default: [:]][key] = data
+        }
     }
 
     public func read(namespace: String, key: String) throws -> Data? {
         lock.lock()
         defer { lock.unlock() }
-        return storage[namespace]?[key]
+        let data = storage[namespace]?[key]
+        return (data?.isEmpty ?? true) ? nil : data
+    }
+
+    public func remove(namespace: String, key: String) throws {
+        lock.lock()
+        defer { lock.unlock() }
+        storage[namespace]?[key] = nil
     }
 
     public func deleteNamespace(_ namespace: String) throws {
@@ -38,6 +58,11 @@ public final class InMemoryKeychainStore: KeychainStoreProtocol, @unchecked Send
         lock.lock()
         defer { lock.unlock() }
         storage.removeAll()
+    }
+
+    /// Everything a namespace holds, for tests that check what was or was not kept.
+    func entries(namespace: String) -> [String: Data] {
+        lock.withLock { storage[namespace] ?? [:] }
     }
 }
 
@@ -86,6 +111,13 @@ public final class SystemKeychainStore: KeychainStoreProtocol, Sendable {
         return result as? Data
     }
 
+    public func remove(namespace: String, key: String) throws {
+        let status = SecItemDelete(baseQuery(namespace: namespace, key: key) as CFDictionary)
+        guard status == errSecSuccess || status == errSecItemNotFound else {
+            throw NSError(domain: NSOSStatusErrorDomain, code: Int(status))
+        }
+    }
+
     public func deleteNamespace(_ namespace: String) throws {
         let status = SecItemDelete(baseQuery(namespace: namespace) as CFDictionary)
         guard status == errSecSuccess || status == errSecItemNotFound else {
@@ -128,7 +160,7 @@ public enum InstallationStoreError: Error, Sendable, Equatable {
     case installationNotFound(String)
 }
 
-public struct InstallationConnection: Codable, Sendable, Equatable, Identifiable {
+public struct InstallationConnection: Codable, Sendable, Hashable, Identifiable {
     public enum Kind: String, Codable, Sendable, Equatable {
         case personalMac
         case organisation
