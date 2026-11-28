@@ -13,6 +13,7 @@ Supports both **Personal mode** (one paired Mac over direct LAN/tailnet or untru
 | `LumenBoxTransport` | Abstract `APITransport` interface with `DirectHTTPSTransport` (`Idempotency-Key`, cross-process App Group refresh lock, `401 access-removed` remote wipe) and `EncryptedRelayTransport` (direct-first candidate probing with relay fallback). |
 | `LumenBoxStorage` | Multi-installation isolation (`<= 1` personal Mac + `N` organisation connections), isolated Keychain namespaces & 256-bit database keys, top-level `Needs you` badge projection, and cold-launch reinstall Keychain wipe (`docs/110 §3.4`, `§4.5`). |
 | `LumenBoxPush` | `LumenPushToken[...]` capability wrapper validation and `UNNotificationServiceExtension` Wake-Only pull pipeline (`{ connId, seq }` -> authoritative fetch + lock-screen redaction + offline fallback, `docs/110 §5`). |
+| `LumenBoxSecurity` | Biometric step-up signing for high-risk approvals: `BiometricStepUpSigner` over a Secure Enclave P-256 key bound to `.biometryCurrentSet` (Keychain-protected fallback, rotation after a biometry change), the `(approvalId, decision, timestamp, nonce)` canonical payload shared byte-for-byte with Android, an injectable `HardwareStepUpKeyProvider`, and `StepUpApprovalSubmitter` (`docs/106 §4.2`, `docs/110 §4.4`). |
 | `App/` & `Extensions/` | SwiftUI application shell and `NotificationService` target wired via XcodeGen (`project.yml`). |
 
 ## Verification
