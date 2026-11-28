@@ -1,0 +1,408 @@
+import Foundation
+import Network
+
+public enum RelayPath: String, Sendable, Equatable {
+    /// Local network / tailnet link straight to the Mac.
+    case direct
+    /// Untrusted relay (`wss://relay.lumenbox.com`), matched by routing id.
+    case relay
+}
+
+public enum RelayConnectorError: Error, Sendable, Equatable {
+    /// The relay refused the routing handshake (`relay_error`).
+    case relayRejected(reason: String)
+    /// The relay reported that the Mac is not connected.
+    case hostOffline
+    /// The socket closed before the handshake finished. From the host, close code 4003 means the
+    /// session was refused (unknown or revoked device, bad handshake).
+    case handshakeRejected(closeCode: Int, reason: String)
+    case timeout
+    case invalidEnvelope(String)
+    case invalidHandshakePayload
+    case invalidEndpoint(String)
+    case transport(String)
+
+    /// True when the host closed the socket with its refusal code.
+    public var isHostRefusal: Bool {
+        guard case .handshakeRejected(let closeCode, _) = self else { return false }
+        return closeCode == WebSocketClient.hostRefusalCloseCode
+    }
+}
+
+public struct PairingResult: Sendable, Equatable {
+    public let deviceId: String
+    public let connId: String
+    public let scopes: [String]
+    public let path: RelayPath
+
+    public init(deviceId: String, connId: String, scopes: [String], path: RelayPath) {
+        self.deviceId = deviceId
+        self.connId = connId
+        self.scopes = scopes
+        self.path = path
+    }
+}
+
+/// Everything the phone needs to reach one paired personal Mac (`docs/110 §3.1–§3.2`).
+public struct RelayEndpoint: Sendable, Equatable {
+    public var hostPublicKey: Data
+    public var deviceKeypair: X25519Keypair
+    public var relayURL: URL
+    public var routeId: String
+    /// Cached direct / tailnet addresses, probed concurrently before falling back to the relay.
+    public var directURLs: [URL]
+
+    public init(hostPublicKey: Data, deviceKeypair: X25519Keypair, relayURL: URL, routeId: String, directURLs: [URL] = []) {
+        self.hostPublicKey = hostPublicKey
+        self.deviceKeypair = deviceKeypair
+        self.relayURL = relayURL
+        self.routeId = routeId
+        self.directURLs = directURLs
+    }
+
+    /// Builds the endpoint from a parsed `lumenbox://pair#…` offer.
+    public init(offer: ParsedPairingOffer, deviceKeypair: X25519Keypair) throws {
+        guard let relayURL = URL(string: offer.relayURL) else {
+            throw RelayConnectorError.invalidEndpoint(offer.relayURL)
+        }
+        self.init(
+            hostPublicKey: offer.hostPublicKey,
+            deviceKeypair: deviceKeypair,
+            relayURL: relayURL,
+            routeId: offer.routeId,
+            directURLs: offer.directURLs.compactMap { URL(string: $0) }
+        )
+    }
+}
+
+/// One live `Noise_IK` session with the Mac: the multiplexer plus what the app needs to route it.
+public struct RelaySession: Sendable {
+    public let mux: RelayMux
+    public let deviceId: String
+    public let scopes: [String]
+    public let path: RelayPath
+    private let socket: WebSocketClient
+    private let pump: Task<Void, Never>
+
+    init(
+        mux: RelayMux,
+        deviceId: String,
+        scopes: [String],
+        path: RelayPath,
+        socket: WebSocketClient,
+        pump: Task<Void, Never>
+    ) {
+        self.mux = mux
+        self.deviceId = deviceId
+        self.scopes = scopes
+        self.path = path
+        self.socket = socket
+        self.pump = pump
+    }
+
+    /// Closes the socket; every open call and stream then fails with `RelayMuxError.muxClosed`.
+    public func close() async {
+        socket.cancel()
+        pump.cancel()
+        await mux.close()
+    }
+}
+
+/// Phone-side connector for `Noise_NK` QR pairing and `Noise_IK` session reconnection over a real
+/// `URLSessionWebSocketTask` (`docs/110 §3.1–§3.2`). It mirrors `connectors.ts` on the host: direct
+/// candidates are probed concurrently and preferred; otherwise the client registers with the relay
+/// (`client_connect` → `client_connected`). The Noise handshake travels as text envelopes, then the
+/// encrypted binary records start to flow.
+public struct WebSocketRelayConnector: Sendable {
+    public var makeSessionConfiguration: @Sendable () -> URLSessionConfiguration
+    public var initialWindowBytes: Int
+    public var probeTimeout: TimeInterval
+    public var handshakeTimeout: TimeInterval
+    public var probeReachable: @Sendable (URL, TimeInterval) async -> Bool
+
+    public init(
+        makeSessionConfiguration: @escaping @Sendable () -> URLSessionConfiguration = { .default },
+        initialWindowBytes: Int = RelayMux.defaultInitialWindowBytes,
+        probeTimeout: TimeInterval = 0.45,
+        handshakeTimeout: TimeInterval = 10,
+        probeReachable: @escaping @Sendable (URL, TimeInterval) async -> Bool = RelayTCPProbe.isReachable
+    ) {
+        self.makeSessionConfiguration = makeSessionConfiguration
+        self.initialWindowBytes = initialWindowBytes
+        self.probeTimeout = probeTimeout
+        self.handshakeTimeout = handshakeTimeout
+        self.probeReachable = probeReachable
+    }
+
+    /// Pairs this phone with the Mac named by a `#fragment` QR offer using `Noise_NK`, registering the
+    /// phone's static public key. The one-time `pairSecret` travels only inside the encrypted channel.
+    public func pair(
+        offer: ParsedPairingOffer,
+        deviceKeypair: X25519Keypair,
+        deviceName: String,
+        platform: String = "ios"
+    ) async throws -> PairingResult {
+        let endpoint = try RelayEndpoint(offer: offer, deviceKeypair: deviceKeypair)
+        return try await withHandshakeDeadline {
+            try await self.withChannel(endpoint) { socket, path in
+                let request: [String: Any] = [
+                    "pairSecret": offer.pairSecret.base64URLEncodedString(),
+                    "deviceStaticPub": deviceKeypair.publicKey.base64URLEncodedString(),
+                    "deviceName": deviceName,
+                    "platform": platform,
+                ]
+                let (message1, state) = try NoiseHandshakes.startNKInitiator(
+                    responderStaticPublicKey: offer.hostPublicKey,
+                    payload: try JSONSerialization.data(withJSONObject: request)
+                )
+                try await socket.sendText(try Self.envelope("pair_hello", message: message1))
+                let ready = try await awaitEnvelope(socket, expecting: "pair_ready")
+                let (payload, _) = try state.completeMessage2(try Self.message(from: ready, type: "pair_ready"))
+                let reply = try Self.object(from: payload)
+                guard let deviceId = reply["deviceId"] as? String, let connId = reply["connId"] as? String else {
+                    throw RelayConnectorError.invalidHandshakePayload
+                }
+                return PairingResult(
+                    deviceId: deviceId,
+                    connId: connId,
+                    scopes: (reply["scopes"] as? [String]) ?? [],
+                    path: path
+                )
+            }
+        }
+    }
+
+    /// Reconnects a paired phone with `Noise_IK` (mutual zero-knowledge authentication) and returns the
+    /// live multiplexer. A revoked device fails here: the host refuses the handshake.
+    public func connect(
+        _ endpoint: RelayEndpoint,
+        onHostSleeping: (@Sendable (HostSleepingNotice) -> Void)? = nil
+    ) async throws -> RelaySession {
+        try await withHandshakeDeadline {
+            try await self.withChannel(endpoint, keepsSocket: true) { socket, path in
+                let (message1, state) = try NoiseHandshakes.startIKInitiator(
+                    initiatorStaticKeypair: endpoint.deviceKeypair,
+                    responderStaticPublicKey: endpoint.hostPublicKey
+                )
+                try await socket.sendText(try Self.envelope("ik_hello", message: message1))
+                let ready = try await awaitEnvelope(socket, expecting: "ik_ready")
+                let (payload, session) = try state.completeMessage2(try Self.message(from: ready, type: "ik_ready"))
+                let admission = try Self.object(from: payload)
+                guard let deviceId = admission["deviceId"] as? String else {
+                    throw RelayConnectorError.invalidHandshakePayload
+                }
+                let mux = RelayMux(
+                    role: .client,
+                    session: session,
+                    sendWire: { wire in socket.sendWire(wire) },
+                    initialWindowBytes: initialWindowBytes,
+                    onHostSleeping: onHostSleeping
+                )
+                let pump = Task { await Self.pump(socket: socket, mux: mux) }
+                return RelaySession(
+                    mux: mux,
+                    deviceId: deviceId,
+                    scopes: (admission["scopes"] as? [String]) ?? [],
+                    path: path,
+                    socket: socket,
+                    pump: pump
+                )
+            }
+        }
+    }
+
+    /// Answers within `handshakeTimeout` even when the networking stack stalls. Cancelling a stuck
+    /// `URLSessionWebSocketTask` does not complete its pending callbacks, so the deadline is raced
+    /// explicitly: on expiry the caller gets `.timeout` and the stalled attempt is abandoned.
+    private func withHandshakeDeadline<T: Sendable>(
+        _ operation: @escaping @Sendable () async throws -> T
+    ) async throws -> T {
+        let attempt = Task { try await operation() }
+        let seconds = handshakeTimeout
+        return try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<T, Error>) in
+            let once = Once()
+            let deadline = Task {
+                do {
+                    try await Task.sleep(for: .seconds(seconds))
+                } catch {
+                    return
+                }
+                if once.claim() {
+                    attempt.cancel()
+                    continuation.resume(throwing: RelayConnectorError.timeout)
+                }
+            }
+            Task {
+                let result = await attempt.result
+                if once.claim() {
+                    deadline.cancel()
+                    continuation.resume(with: result)
+                }
+            }
+        }
+    }
+
+    // MARK: - Candidate paths
+
+    /// Ordered candidates: every reachable direct URL (in the order given), then the relay.
+    func candidates(for endpoint: RelayEndpoint) async -> [(url: URL, path: RelayPath)] {
+        guard !endpoint.directURLs.isEmpty else { return [(endpoint.relayURL, .relay)] }
+        let probes = endpoint.directURLs
+        let timeout = probeTimeout
+        let probe = probeReachable
+        let reachable: [Bool] = await withTaskGroup(of: (Int, Bool).self) { group in
+            for (index, url) in probes.enumerated() {
+                group.addTask { (index, await probe(url, timeout)) }
+            }
+            var results = [Bool](repeating: false, count: probes.count)
+            for await (index, isReachable) in group where index < results.count {
+                results[index] = isReachable
+            }
+            return results
+        }
+        var ordered: [(url: URL, path: RelayPath)] = zip(probes, reachable)
+            .compactMap { $0.1 ? ($0.0, RelayPath.direct) : nil }
+        ordered.append((endpoint.relayURL, .relay))
+        return ordered
+    }
+
+    /// Opens the best candidate and runs `body` on it. A direct candidate that fails at the transport
+    /// level is skipped so the session falls back to the relay seamlessly; once a handshake has started
+    /// over the relay, a failure is final.
+    /// - Parameter keepsSocket: `connect` hands the socket to the returned session; `pair` is done
+    ///   with it once the reply arrives, so the socket is closed there.
+    private func withChannel<T>(
+        _ endpoint: RelayEndpoint,
+        keepsSocket: Bool = false,
+        _ body: (WebSocketClient, RelayPath) async throws -> T
+    ) async throws -> T {
+        let ordered = await candidates(for: endpoint)
+        var lastDirectFailure: Error?
+        for candidate in ordered {
+            let socket = WebSocketClient(url: candidate.url, configuration: makeSessionConfiguration())
+            let watchdog = Self.watchdog(socket, timeout: handshakeTimeout)
+            do {
+                if candidate.path == .relay {
+                    try await socket.sendText(try Self.json(["type": "client_connect", "routeId": endpoint.routeId]))
+                    _ = try await awaitEnvelope(socket, expecting: "client_connected")
+                }
+                let result = try await body(socket, candidate.path)
+                watchdog.cancel()
+                if !keepsSocket { socket.cancel() }
+                return result
+            } catch {
+                watchdog.cancel()
+                socket.cancel()
+                if candidate.path == .direct, Self.isTransportFailure(error) {
+                    lastDirectFailure = error
+                    continue
+                }
+                throw error
+            }
+        }
+        throw lastDirectFailure ?? RelayConnectorError.invalidEndpoint("no candidate path")
+    }
+
+    /// Reads text envelopes until `expecting` arrives. Relay and host notices are mapped to typed
+    /// errors; other text frames are skipped.
+    private func awaitEnvelope(_ socket: WebSocketClient, expecting: String) async throws -> [String: Any] {
+        while true {
+            let message: URLSessionWebSocketTask.Message
+            do {
+                message = try await socket.receive()
+            } catch {
+                throw socket.mapFailure(error)
+            }
+            guard case .string(let text) = message, let envelope = Self.dictionary(from: Data(text.utf8)),
+                let type = envelope["type"] as? String else { continue }
+            switch type {
+            case expecting:
+                return envelope
+            case "relay_error":
+                let reason = (envelope["reason"] as? String) ?? "unknown"
+                throw reason == "host_offline" ? RelayConnectorError.hostOffline : .relayRejected(reason: reason)
+            case "host_offline":
+                throw RelayConnectorError.hostOffline
+            default:
+                continue
+            }
+        }
+    }
+
+    /// Forwards binary records into the multiplexer until the socket ends.
+    static func pump(socket: WebSocketClient, mux: RelayMux) async {
+        receiveLoop: while !Task.isCancelled {
+            let message: URLSessionWebSocketTask.Message
+            do {
+                message = try await socket.receive()
+            } catch {
+                break receiveLoop
+            }
+            switch message {
+            case .data(let wire):
+                await mux.receiveWire(wire)
+            case .string(let text):
+                // The relay reports a vanished host as a text notice before closing the socket.
+                if Self.envelopeType(text) == "host_offline" { break receiveLoop }
+            @unknown default:
+                continue receiveLoop
+            }
+        }
+        socket.cancel()
+        await mux.transportClosed()
+    }
+
+    private static func envelopeType(_ text: String) -> String? {
+        Self.dictionary(from: Data(text.utf8))?["type"] as? String
+    }
+
+    private static func object(from data: Data) throws -> [String: Any] {
+        guard let object = try? JSONSerialization.jsonObject(with: data), let dictionary = object as? [String: Any] else {
+            throw RelayConnectorError.invalidHandshakePayload
+        }
+        return dictionary
+    }
+
+    private static func watchdog(_ socket: WebSocketClient, timeout: TimeInterval) -> Task<Void, Never> {
+        Task {
+            do {
+                try await Task.sleep(for: .seconds(timeout))
+            } catch {
+                return
+            }
+            socket.timedOut()
+        }
+    }
+
+    private static func isTransportFailure(_ error: Error) -> Bool {
+        switch error {
+        case RelayConnectorError.timeout, RelayConnectorError.transport:
+            return true
+        default:
+            let nsError = error as NSError
+            return nsError.domain == NSURLErrorDomain || nsError.domain == "NWErrorDomain"
+        }
+    }
+
+    private static func json(_ object: [String: Any]) throws -> String {
+        String(decoding: try JSONSerialization.data(withJSONObject: object), as: UTF8.self)
+    }
+
+    private static func envelope(_ type: String, message: Data) throws -> String {
+        try json(["type": type, "message": message.base64URLEncodedString()])
+    }
+
+    private static func message(from envelope: [String: Any], type: String) throws -> Data {
+        guard let encoded = envelope["message"] as? String,
+            let message = Data(base64URLEncoded: encoded),
+            !message.isEmpty
+        else {
+            throw RelayConnectorError.invalidEnvelope(type)
+        }
+        return message
+    }
+
+    private static func dictionary(from data: Data) -> [String: Any]? {
+        (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
+    }
+}
