@@ -11,32 +11,70 @@ enum LoopbackHostError: Error {
 // MARK: - Noise responder (the app is always the initiator; tests need the other side)
 
 enum LoopbackNoiseResponder {
-    /// Mirrors `respondNk` in `src/mobile-relay/noise.ts`.
+    struct NKHandshake {
+        let message2: Data
+        let session: NoiseTransportSession
+        let clientPayload: Data
+    }
+
+    struct IKHandshake {
+        let message2: Data
+        let session: NoiseTransportSession
+        let clientPayload: Data
+        let initiatorStaticPublicKey: Data
+    }
+
+    /// Mirrors `respondNk` in `src/mobile-relay/noise.ts` with the default prologue and a fresh ephemeral.
     static func respondNK(
         host: X25519Keypair,
         message1: Data,
         reply: (Data) throws -> Data
     ) throws -> (message2: Data, session: NoiseTransportSession) {
+        let result = try respondNK(host: host, message1: message1, prologue: NoiseHandshakes.defaultPrologue, ephemeral: nil, reply: reply)
+        return (result.message2, result.session)
+    }
+
+    /// `respondNk` with the prologue and the responder ephemeral supplied by the caller, for specification vectors.
+    static func respondNK(
+        host: X25519Keypair,
+        message1: Data,
+        prologue: Data,
+        ephemeral: X25519Keypair?,
+        reply: (Data) throws -> Data
+    ) throws -> NKHandshake {
         guard message1.count >= 48 else { throw LoopbackHostError.handshakeMalformed }
         let symmetric = try NoiseSymmetricState(protocolName: NoiseHandshakes.nkProtocolName)
-        symmetric.mixHash(NoiseHandshakes.defaultPrologue)
+        symmetric.mixHash(prologue)
         symmetric.mixHash(host.publicKey)
         let clientEphemeral = Data(message1.prefix(32))
         symmetric.mixHash(clientEphemeral)
         try symmetric.mixKey(X25519Validation.diffieHellman(privateKeySeed: host.privateKey, peerPublicKey: clientEphemeral))
         let clientPayload = try symmetric.decryptAndHash(Data(message1.dropFirst(32)))
-        return try finish(symmetric, clientEphemeral: clientEphemeral, initiatorStatic: nil, reply: try reply(clientPayload))
+        let (message2, session) = try finish(symmetric, clientEphemeral: clientEphemeral, initiatorStatic: nil, ephemeral: ephemeral, reply: try reply(clientPayload))
+        return NKHandshake(message2: message2, session: session, clientPayload: clientPayload)
     }
 
-    /// Mirrors `respondIk` in `src/mobile-relay/noise.ts`.
+    /// Mirrors `respondIk` in `src/mobile-relay/noise.ts` with the default prologue and a fresh ephemeral.
     static func respondIK(
         host: X25519Keypair,
         message1: Data,
         admit: (Data) throws -> Data
     ) throws -> (message2: Data, session: NoiseTransportSession) {
+        let result = try respondIK(host: host, message1: message1, prologue: NoiseHandshakes.defaultPrologue, ephemeral: nil, admit: admit)
+        return (result.message2, result.session)
+    }
+
+    /// `respondIk` with the prologue and the responder ephemeral supplied by the caller, for specification vectors.
+    static func respondIK(
+        host: X25519Keypair,
+        message1: Data,
+        prologue: Data,
+        ephemeral: X25519Keypair?,
+        admit: (Data) throws -> Data
+    ) throws -> IKHandshake {
         guard message1.count >= 96 else { throw LoopbackHostError.handshakeMalformed }
         let symmetric = try NoiseSymmetricState(protocolName: NoiseHandshakes.ikProtocolName)
-        symmetric.mixHash(NoiseHandshakes.defaultPrologue)
+        symmetric.mixHash(prologue)
         symmetric.mixHash(host.publicKey)
         let clientEphemeral = Data(message1.prefix(32))
         symmetric.mixHash(clientEphemeral)
@@ -44,28 +82,30 @@ enum LoopbackNoiseResponder {
         let initiatorStatic = try symmetric.decryptAndHash(Data(message1[32..<80]))
         guard X25519Validation.isCanonicalPublicKey(initiatorStatic) else { throw LoopbackHostError.handshakeMalformed }
         try symmetric.mixKey(X25519Validation.diffieHellman(privateKeySeed: host.privateKey, peerPublicKey: initiatorStatic))
-        _ = try symmetric.decryptAndHash(Data(message1.dropFirst(80)))
-        return try finish(symmetric, clientEphemeral: clientEphemeral, initiatorStatic: initiatorStatic, reply: try admit(initiatorStatic))
+        let clientPayload = try symmetric.decryptAndHash(Data(message1.dropFirst(80)))
+        let (message2, session) = try finish(symmetric, clientEphemeral: clientEphemeral, initiatorStatic: initiatorStatic, ephemeral: ephemeral, reply: try admit(initiatorStatic))
+        return IKHandshake(message2: message2, session: session, clientPayload: clientPayload, initiatorStaticPublicKey: initiatorStatic)
     }
 
     private static func finish(
         _ symmetric: NoiseSymmetricState,
         clientEphemeral: Data,
         initiatorStatic: Data?,
+        ephemeral: X25519Keypair?,
         reply: Data
     ) throws -> (message2: Data, session: NoiseTransportSession) {
-        let ephemeral = try X25519Keypair.generate()
-        symmetric.mixHash(ephemeral.publicKey)
-        try symmetric.mixKey(X25519Validation.diffieHellman(privateKeySeed: ephemeral.privateKey, peerPublicKey: clientEphemeral))
+        let ownEphemeral = try ephemeral ?? X25519Keypair.generate()
+        symmetric.mixHash(ownEphemeral.publicKey)
+        try symmetric.mixKey(X25519Validation.diffieHellman(privateKeySeed: ownEphemeral.privateKey, peerPublicKey: clientEphemeral))
         if let initiatorStatic {
-            try symmetric.mixKey(X25519Validation.diffieHellman(privateKeySeed: ephemeral.privateKey, peerPublicKey: initiatorStatic))
+            try symmetric.mixKey(X25519Validation.diffieHellman(privateKeySeed: ownEphemeral.privateKey, peerPublicKey: initiatorStatic))
         }
         let encryptedReply = try symmetric.encryptAndHash(reply)
         let initiator = try symmetric.splitInitiator()
-        var message2 = ephemeral.publicKey
+        var message2 = ownEphemeral.publicKey
         message2.append(encryptedReply)
-        // The responder sends with the initiator's receive key and vice versa.
-        return (message2, NoiseTransportSession(send: initiator.receive, receive: initiator.send))
+        // The responder sends with the initiator's receive key and vice versa; the transcript hash is shared.
+        return (message2, NoiseTransportSession(send: initiator.receive, receive: initiator.send, handshakeHash: initiator.handshakeHash))
     }
 }
 

@@ -54,6 +54,7 @@ let package = Package(
                 "LumenBoxSecurity",
             ],
             resources: [
+                .copy("Fixtures/cacophony-vectors.json"),
                 .copy("Fixtures/relay-test-vectors.json"),
             ]
         ),

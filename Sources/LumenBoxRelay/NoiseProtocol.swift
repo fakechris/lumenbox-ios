@@ -14,6 +14,9 @@ public enum NoiseRelayError: Error, Sendable, Equatable {
     case recordTooLarge(Int)
     case truncatedOrCorruptRecord
     case invalidPairingURI(String)
+    /// The cipher state was destroyed together with its session (`NoiseTransportSession.destroy()`).
+    /// Unlike a state that merely holds no key yet, a destroyed one refuses to pass data through.
+    case cipherDestroyed
 }
 
 public struct X25519Keypair: Sendable, Equatable {
@@ -110,6 +113,7 @@ public enum X25519Validation {
 public final class NoiseCipherState {
     private var key: SymmetricKey?
     private var nonceCounter: UInt64 = 0
+    private var destroyed = false
     private static let maxNonce: UInt64 = UInt64.max - 1
 
     public init(keyData: Data? = nil) throws {
@@ -119,7 +123,16 @@ public final class NoiseCipherState {
         }
     }
 
+    /// Starts the nonce counter at `nonceCounter`, so tests can reach exhaustion without 2^64 calls.
+    init(keyData: Data, nonceCounter: UInt64) throws {
+        guard keyData.count == 32 else { throw NoiseRelayError.invalidKeyLength }
+        key = SymmetricKey(data: keyData)
+        self.nonceCounter = nonceCounter
+    }
+
     public var hasKey: Bool { key != nil }
+
+    public var isDestroyed: Bool { destroyed }
 
     private func makeNonce(_ n: UInt64) throws -> ChaChaPoly.Nonce {
         var bytes = [UInt8](repeating: 0, count: 12)
@@ -131,6 +144,8 @@ public final class NoiseCipherState {
     }
 
     public func encryptWithAd(_ ad: Data, plaintext: Data) throws -> Data {
+        guard !destroyed else { throw NoiseRelayError.cipherDestroyed }
+        // No key yet is the specification's empty-key pass-through, used only before the first MixKey.
         guard let key else { return plaintext }
         guard nonceCounter <= Self.maxNonce else { throw NoiseRelayError.nonceExhausted }
         let nonce = try makeNonce(nonceCounter)
@@ -143,6 +158,7 @@ public final class NoiseCipherState {
     }
 
     public func decryptWithAd(_ ad: Data, ciphertext: Data) throws -> Data {
+        guard !destroyed else { throw NoiseRelayError.cipherDestroyed }
         guard let key else { return ciphertext }
         guard nonceCounter <= Self.maxNonce else { throw NoiseRelayError.nonceExhausted }
         guard ciphertext.count >= 16 else { throw NoiseRelayError.decryptionFailed }
@@ -157,6 +173,13 @@ public final class NoiseCipherState {
         } catch {
             throw NoiseRelayError.decryptionFailed
         }
+    }
+
+    /// Releases the key and refuses every later operation with `NoiseRelayError.cipherDestroyed`.
+    /// A state that never held a key keeps the specification's pass-through; this one never does.
+    public func destroy() {
+        destroyed = true
+        key = nil
     }
 }
 
@@ -219,11 +242,15 @@ final class NoiseSymmetricState {
         return plain
     }
 
+    /// Transcript hash so far; after the last handshake message both sides hold the same value.
+    var handshakeHash: Data { h }
+
     func splitInitiator() throws -> NoiseTransportSession {
         let (k1, k2) = hkdf2(chainingKey: ck, inputKeyMaterial: Data())
         return NoiseTransportSession(
             send: try NoiseCipherState(keyData: k1),
-            receive: try NoiseCipherState(keyData: k2)
+            receive: try NoiseCipherState(keyData: k2),
+            handshakeHash: h
         )
     }
 }
@@ -231,10 +258,24 @@ final class NoiseSymmetricState {
 public struct NoiseTransportSession {
     public let send: NoiseCipherState
     public let receive: NoiseCipherState
+    /// Noise `h` after the final handshake message. It is public on both sides and equal on both
+    /// sides, which is what lets a test (or a channel-binding check) prove the transcripts matched.
+    public let handshakeHash: Data
 
-    public init(send: NoiseCipherState, receive: NoiseCipherState) {
+    public init(send: NoiseCipherState, receive: NoiseCipherState, handshakeHash: Data = Data()) {
         self.send = send
         self.receive = receive
+        self.handshakeHash = handshakeHash
+    }
+
+    /// Releases both transport keys; any later record operation fails with `cipherDestroyed`.
+    public func destroy() {
+        send.destroy()
+        receive.destroy()
+    }
+
+    public var isDestroyed: Bool {
+        send.isDestroyed && receive.isDestroyed
     }
 }
 
