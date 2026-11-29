@@ -42,13 +42,8 @@ private struct FakeExplicitChallengePrompter: ExplicitStepUpChallengePrompting {
 
 @Suite("Three-tier Step-Up non-biometric Passcode & challenge fallback (INV-2287)")
 struct StepUpAuthPolicyCoordinatorTests {
-    private func sampleChallenge(id: String = "APR-2287", decision: String = "approve_once") throws -> StepUpChallenge {
-        try StepUpChallenge(
-            approvalId: id,
-            decision: decision,
-            timestampEpochSeconds: 1_764_290_000,
-            nonce: Data((0..<16).map { UInt8(0x20 + $0) })
-        )
+    private func sampleChallenge(id: String = "APR-2287", decision: String = "allow:once") throws -> StepUpChallenge {
+        try StepUpChallenge(deviceId: "dev_2287", itemId: id, decision: decision)
     }
 
     @Test("Face ID / Touch ID primary unlock produces hardware_biometric assurance")
@@ -62,7 +57,7 @@ struct StepUpAuthPolicyCoordinatorTests {
 
         #expect(gate.biometricCalls == 1)
         #expect(gate.passcodeCalls == 0)
-        #expect(proof.assuranceLevel == .known(.hardwareBiometric))
+        #expect(proof.assuranceLevel == .hardwareBiometric)
         #expect(proof.challengeConfirmationCode == nil)
         #expect(StepUpVerifier.verify(proof, against: challenge, publicKeySpki: try coordinator.publicKeySpki()))
     }
@@ -80,7 +75,7 @@ struct StepUpAuthPolicyCoordinatorTests {
 
         #expect(unenrolledGate.biometricCalls == 0)
         #expect(unenrolledGate.passcodeCalls == 1)
-        #expect(passcodeProof.assuranceLevel == .known(.deviceCredential))
+        #expect(passcodeProof.assuranceLevel == .deviceCredential)
         #expect(try unenrolledCoord.publicKeySpki() == spkiBefore)
         #expect(StepUpVerifier.verify(passcodeProof, against: challenge, publicKeySpki: spkiBefore))
 
@@ -92,7 +87,7 @@ struct StepUpAuthPolicyCoordinatorTests {
 
         #expect(lockoutGate.biometricCalls == 1)
         #expect(lockoutGate.passcodeCalls == 1)
-        #expect(lockoutProof.assuranceLevel == .known(.deviceCredential))
+        #expect(lockoutProof.assuranceLevel == .deviceCredential)
         #expect(StepUpVerifier.verify(lockoutProof, against: challenge, publicKeySpki: spkiBefore))
     }
 
@@ -151,7 +146,7 @@ struct StepUpAuthPolicyCoordinatorTests {
             defaultPolicy: .personalDefault
         )
         let proof = try await personalCoord.sign(challenge, localizedReason: "Personal approval")
-        #expect(proof.assuranceLevel == .known(.appExplicitChallenge))
+        #expect(proof.assuranceLevel == .appExplicitChallenge)
         #expect(proof.challengeConfirmationCode == challenge.expectedExplicitConfirmationCode)
         #expect(StepUpVerifier.verify(proof, against: challenge, publicKeySpki: try personalCoord.publicKeySpki()))
     }

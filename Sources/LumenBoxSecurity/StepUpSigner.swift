@@ -16,72 +16,89 @@ public enum StepUpError: Error, Sendable, Equatable {
     case keyMissing
     /// The produced signature failed the on-device self-check against the public key.
     case signatureInvalid
-    /// The challenge is malformed (empty fields or a weak nonce).
+    /// The challenge is malformed: an empty field, or one that would break a line of the text.
     case invalidChallenge(String)
 }
 
-/// One high-risk approval challenge (`docs/110 §4.4`): a `stepUpRequired: true` decision must be
-/// signed by a biometric-gated hardware key. The signature binds `(approvalId, decision)` plus a
-/// timestamp and a fresh nonce so a captured proof cannot be replayed against another approval.
-public struct StepUpChallenge: Sendable, Equatable {
+/// One decision with an outside effect, answered from this phone (`docs/106 §4.2`, `docs/110
+/// §4.4`): a `stepUpRequired: true` item is signed by a biometric-gated hardware key. What is signed
+/// is the server's own text (`src/web/client-api/step-up.ts`, `stepUpText`):
+///
+///     lumenbox-step-up/1\n<deviceId>\n<item id>\n<decision>\n<detail>
+///
+/// this device, this item, this answer, and — for an edited draft or a saved secret — the SHA-256
+/// of the words. An item is answered once on the server, so a proof cannot be used twice; what the
+/// text binds is the answer itself, not a clock or a nonce.
+public struct StepUpChallenge: Sendable, Equatable, Hashable {
     /// Domain separator shared by iOS and Android; neither platform may change the wire format.
-    public static let canonicalPrefix = "lumenbox-stepup/1"
-    public static let minimumNonceBytes = 16
+    public static let canonicalPrefix = "lumenbox-step-up/1"
+    /// `detail` when the answer has no words of its own to bind.
+    public static let defaultDetail = "-"
 
-    public let approvalId: String
+    /// The device credential's id: the `deviceId` the sign-in (or the pairing) answered with.
+    public let deviceId: String
+    /// The approval's id for `POST /approvals/{id}`; the inbox item's id for `POST /inbox/{id}/answer`.
+    public let itemId: String
+    /// `allow:once`, `allow:session`, `deny`; or the inbox `action` that needs a proof: `approve`, `edit`, `save`.
     public let decision: String
-    public let timestampEpochSeconds: Int64
-    public let nonce: Data
+    /// `-`, or the SHA-256 of the words an edit sends or a secret saves ([wordsDigest]).
+    public let detail: String
 
-    public init(approvalId: String, decision: String, timestampEpochSeconds: Int64, nonce: Data) throws {
-        guard !approvalId.isEmpty, !approvalId.contains(where: \.isAsciiControl) else {
-            throw StepUpError.invalidChallenge("approvalId")
+    public init(deviceId: String, itemId: String, decision: String, detail: String = StepUpChallenge.defaultDetail) throws {
+        for (name, value) in [("deviceId", deviceId), ("itemId", itemId), ("decision", decision), ("detail", detail)] {
+            // A line break would let a value pass for two lines of the server's text.
+            guard !value.isEmpty, !value.contains(where: \.isAsciiControl) else {
+                throw StepUpError.invalidChallenge(name)
+            }
         }
-        guard !decision.isEmpty, !decision.contains(where: \.isAsciiControl) else {
-            throw StepUpError.invalidChallenge("decision")
-        }
-        guard nonce.count >= Self.minimumNonceBytes else {
-            throw StepUpError.invalidChallenge("nonce")
-        }
-        self.approvalId = approvalId
+        self.deviceId = deviceId
+        self.itemId = itemId
         self.decision = decision
-        self.timestampEpochSeconds = timestampEpochSeconds
-        self.nonce = Data(nonce)
+        self.detail = detail
     }
 
-    /// Canonical signing payload, byte-identical on iOS and Android: five UTF-8 lines joined by
-    /// `\n` with no trailing newline — prefix, approvalId, decision, timestamp, unpadded
-    /// base64url nonce. Mirrors `StepUpChallenge.canonicalPayload()` in `lumenbox-android` `:core`.
+    /// Canonical signing payload, byte for byte the server's `stepUpText`: five UTF-8 lines joined
+    /// by `\n` with no trailing newline. Mirrors `StepUpChallenge.canonicalPayload()` in
+    /// `lumenbox-android` `:core`.
     public var canonicalPayload: Data {
-        let lines = [
-            Self.canonicalPrefix,
-            approvalId,
-            decision,
-            String(timestampEpochSeconds),
-            Self.base64URLNoPad(nonce),
-        ]
-        return Data(lines.joined(separator: "\n").utf8)
+        Data(Self.stepUpText(deviceId: deviceId, itemId: itemId, decision: decision, detail: detail).utf8)
     }
 
-    /// Builds a fresh challenge with `now` and a cryptographically random nonce.
-    public static func make(
-        approvalId: String,
-        decision: String,
-        now: @Sendable () -> Int64 = { Int64(Date().timeIntervalSince1970) },
-        nonceByteCount: Int = 32
-    ) throws -> StepUpChallenge {
-        try StepUpChallenge(
-            approvalId: approvalId,
-            decision: decision,
-            timestampEpochSeconds: now(),
-            nonce: randomBytes(nonceByteCount)
-        )
+    /// The server's text, as `stepUpText` in `src/web/client-api/step-up.ts` writes it.
+    public static func stepUpText(deviceId: String, itemId: String, decision: String, detail: String = defaultDetail) -> String {
+        [canonicalPrefix, deviceId, itemId, decision, detail].joined(separator: "\n")
     }
 
-    static func randomBytes(_ count: Int) -> Data {
-        var bytes = [UInt8](repeating: 0, count: max(count, 0))
-        if !bytes.isEmpty { _ = SecRandomCopyBytes(kSecRandomDefault, bytes.count, &bytes) }
-        return Data(bytes)
+    /// The SHA-256 of some words, base64url without padding: the server's `wordsDigest`, and the
+    /// `detail` of an edited draft's or a saved secret's proof.
+    public static func wordsDigest(_ words: String) -> String {
+        base64URLNoPad(Data(SHA256.hash(data: Data(words.utf8))))
+    }
+
+    /// `decision` for allowing an approval: `allow:<scope>`.
+    public static func allowDecision(_ scope: ApprovalGrantScope) -> String {
+        "allow:\(scope.rawValue)"
+    }
+
+    /// Allowing an approval at `POST /api/v1/approvals/{id}`.
+    public static func approval(deviceId: String, approvalId: String, scope: ApprovalGrantScope) throws -> StepUpChallenge {
+        try StepUpChallenge(deviceId: deviceId, itemId: approvalId, decision: allowDecision(scope))
+    }
+
+    /// Approving a draft as it stands (`InboxAnswer { action: approve }`).
+    public static func draftApproval(deviceId: String, itemId: String) throws -> StepUpChallenge {
+        try StepUpChallenge(deviceId: deviceId, itemId: itemId, decision: "approve")
+    }
+
+    /// Sending other words in a draft's place (`InboxAnswer { action: edit, body }`).
+    public static func draftEdit(deviceId: String, itemId: String, words: String) throws -> StepUpChallenge {
+        try StepUpChallenge(deviceId: deviceId, itemId: itemId, decision: "edit", detail: wordsDigest(words))
+    }
+
+    /// Saving a secret (`InboxAnswer { action: save, value }`): a planted value is an effect, so the
+    /// proof covers the value itself.
+    public static func secret(deviceId: String, itemId: String, value: String) throws -> StepUpChallenge {
+        try StepUpChallenge(deviceId: deviceId, itemId: itemId, decision: "save", detail: wordsDigest(value))
     }
 
     static func base64URLNoPad(_ data: Data) -> String {
@@ -200,12 +217,7 @@ public final class BiometricStepUpSigner: StepUpSigning, Sendable {
 
     public func sign(_ challenge: StepUpChallenge, localizedReason: String) async throws -> StepUpProof {
         let der = try await provider.sign(challenge.canonicalPayload, localizedReason: localizedReason)
-        let proof = StepUpProof(
-            keyId: provider.keyId,
-            approvalId: challenge.approvalId,
-            decision: challenge.decision,
-            signatureBase64Url: StepUpChallenge.base64URLNoPad(der)
-        )
+        let proof = StepUpProof(keyId: provider.keyId, signature: StepUpChallenge.base64URLNoPad(der))
         guard StepUpVerifier.verify(proof, against: challenge, publicKeySpki: try provider.publicKeySpki()) else {
             throw StepUpError.signatureInvalid
         }
@@ -252,17 +264,27 @@ public enum StepUpVerifier {
         return try JSONSerialization.data(withJSONObject: jwk, options: [.sortedKeys])
     }
 
-    /// True when the proof's fields match the challenge and its DER signature verifies over the
-    /// canonical payload under the SPKI public key.
+    /// True when the proof is the key's signature over the challenge's text, as the server's
+    /// `verifyStepUp` sees it, and the two-digit confirmation code is the challenge's when the key
+    /// was unlocked that way (the server is not told how; this is the app's own check).
     public static func verify(_ proof: StepUpProof, against challenge: StepUpChallenge, publicKeySpki: Data) -> Bool {
         guard !proof.keyId.isEmpty,
-            proof.approvalId == challenge.approvalId,
-            proof.decision == challenge.decision,
-            let signatureData = Data.decodingBase64URLNoPad(proof.signatureBase64Url),
+            let signatureData = Data.decodingBase64URLNoPad(proof.signature),
             let publicKey = try? publicKey(fromSpki: publicKeySpki),
-            let signature = try? P256.Signing.ECDSASignature(derRepresentation: signatureData)
+            let signature = signature(from: signatureData)
         else { return false }
+        if proof.assuranceLevel == .appExplicitChallenge,
+            proof.challengeConfirmationCode != challenge.expectedExplicitConfirmationCode
+        {
+            return false
+        }
         return publicKey.isValidSignature(signature, for: challenge.canonicalPayload)
+    }
+
+    /// DER, or raw `r||s` (64 bytes): both are what the server's `verifyStepUp` takes, by length.
+    static func signature(from data: Data) -> P256.Signing.ECDSASignature? {
+        data.count == 64 ? try? P256.Signing.ECDSASignature(rawRepresentation: data)
+            : try? P256.Signing.ECDSASignature(derRepresentation: data)
     }
 }
 

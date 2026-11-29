@@ -86,34 +86,96 @@ public enum ApprovalGrantScope: String, Codable, Sendable, Equatable {
 /// - `hardware_biometric`: Face ID / Touch ID / strong biometric unlocked hardware key.
 /// - `device_credential`: System Passcode / PIN / Pattern unlocked hardware key.
 /// - `app_explicit_challenge`: Explicit interactive anti-mis-tap challenge on devices without a screen lock.
+///
+/// How the key was unlocked on this phone. The server is not told: it checks the signature, not how
+/// the key was made (docs/110 §4.4), so this never appears in what is sent.
 public enum StepUpAssuranceLevel: String, Codable, Sendable, Equatable {
     case hardwareBiometric = "hardware_biometric"
     case deviceCredential = "device_credential"
     case appExplicitChallenge = "app_explicit_challenge"
 }
 
+/// `StepUpProof` in the contract: the key the device registered at its sign-in, and that key's
+/// signature over `StepUpChallenge.canonicalPayload` (`LumenBoxSecurity`) — the server's own
+/// `stepUpText` (`src/web/client-api/step-up.ts`). What goes on the wire is `keyId` and
+/// `signature` and nothing else; how the key was unlocked stays on the phone, and is not coded.
 public struct StepUpProof: Codable, Sendable, Equatable {
+    /// The `stepUpKeyId` the device registered.
     public let keyId: String
-    public let approvalId: String
-    public let decision: String
-    public let signatureBase64Url: String
-    public let assuranceLevel: OpenEnum<StepUpAssuranceLevel>?
-    public let challengeConfirmationCode: String?
+    /// The signature: ECDSA P-256 over SHA-256, DER, base64url without padding.
+    public let signature: String
 
-    public init(
-        keyId: String,
-        approvalId: String,
-        decision: String,
-        signatureBase64Url: String,
-        assuranceLevel: OpenEnum<StepUpAssuranceLevel>? = nil,
-        challengeConfirmationCode: String? = nil
-    ) {
+    public init(keyId: String, signature: String) {
         self.keyId = keyId
-        self.approvalId = approvalId
+        self.signature = signature
+    }
+
+    /// How the key was unlocked for this proof, for the app's own records.
+    public var assuranceLevel: StepUpAssuranceLevel?
+    /// The two digits the person typed on a phone with no screen lock, for the app's own check.
+    public var challengeConfirmationCode: String?
+
+    enum CodingKeys: String, CodingKey {
+        case keyId, signature
+    }
+}
+
+/// `decision` of `ApprovalDecision`: the server's list is open, and a phone sends one of these two.
+public enum ApprovalVerdict: String, Codable, Sendable, Equatable {
+    case allow
+    case deny
+}
+
+/// `ApprovalDecision`: the body of `POST /api/v1/approvals/{id}` (`docs/110 §4.4`). Allowing what
+/// leaves the box or touches authority (`InboxItem.stepUpRequired`) carries a proof; refusing never
+/// does, because refusing has no effect to guard.
+public struct ApprovalDecision: Codable, Sendable, Equatable {
+    public let decision: ApprovalVerdict
+    /// For `allow`: `once` (this call) or `session` (this agent's turn). `always` is refused.
+    public let scope: ApprovalGrantScope?
+    /// For `deny`: what the agent is told.
+    public let reason: String?
+    public let stepUp: StepUpProof?
+
+    public init(decision: ApprovalVerdict, scope: ApprovalGrantScope? = nil, reason: String? = nil, stepUp: StepUpProof? = nil) {
         self.decision = decision
-        self.signatureBase64Url = signatureBase64Url
-        self.assuranceLevel = assuranceLevel
-        self.challengeConfirmationCode = challengeConfirmationCode
+        self.scope = scope
+        self.reason = reason
+        self.stepUp = stepUp
+    }
+}
+
+/// `action` of `InboxAnswer`: one of the item's `actions`, as the contract names them.
+public enum InboxAction: String, Codable, Sendable, Equatable {
+    case allow, deny, approve, edit, reject, answer, save, dismiss, done, stop
+    case keepOpen = "keep-open"
+    case putOff = "put-off"
+    case openOnPage = "open-on-page"
+}
+
+/// `InboxAnswer`: the body of `POST /api/v1/inbox/{id}/answer`. Approving or editing a draft and
+/// saving a secret carry a proof (`src/web/client-api/inbox.ts`: the edit's covers the words sent
+/// instead, the save's the value). A `value` goes to the vault and nowhere else: it is never written
+/// to a transcript, a log, or a retry's memory, so an answer with one is never queued.
+public struct InboxAnswer: Codable, Sendable, Equatable {
+    public let action: InboxAction
+    /// For `answer`: the words, or one of the question's `options`.
+    public let text: String?
+    /// For `edit`: the words to send instead.
+    public let body: String?
+    /// For `reject`: what the agent is told.
+    public let reason: String?
+    /// For `save`: the secret.
+    public let value: String?
+    public let stepUp: StepUpProof?
+
+    public init(action: InboxAction, text: String? = nil, body: String? = nil, reason: String? = nil, value: String? = nil, stepUp: StepUpProof? = nil) {
+        self.action = action
+        self.text = text
+        self.body = body
+        self.reason = reason
+        self.value = value
+        self.stepUp = stepUp
     }
 }
 
