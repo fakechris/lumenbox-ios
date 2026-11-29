@@ -419,14 +419,10 @@ public final class StepUpAuthPolicyCoordinator: StepUpSigning, Sendable {
             authenticatedContext: authenticatedContext
         )
         let spki = try keyStore.publicKeySpki()
-        let proof = StepUpProof(
-            keyId: keyStore.keyId,
-            approvalId: challenge.approvalId,
-            decision: challenge.decision,
-            signatureBase64Url: StepUpChallenge.base64URLNoPad(der),
-            assuranceLevel: .known(assurance),
-            challengeConfirmationCode: confirmationCode
-        )
+        var proof = StepUpProof(keyId: keyStore.keyId, signature: StepUpChallenge.base64URLNoPad(der))
+        // How the key was unlocked stays on the phone: the server checks the signature, not this.
+        proof.assuranceLevel = assurance
+        proof.challengeConfirmationCode = confirmationCode
         guard StepUpVerifier.verify(proof, against: challenge, publicKeySpki: spki) else {
             throw StepUpError.signatureInvalid
         }
