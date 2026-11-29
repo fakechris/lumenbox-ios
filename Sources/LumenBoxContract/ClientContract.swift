@@ -158,7 +158,7 @@ public struct ApprovalDecision: Codable, Sendable, Equatable {
 }
 
 /// `action` of `InboxAnswer`: one of the item's `actions`, as the contract names them.
-public enum InboxAction: String, Codable, Sendable, Equatable {
+public enum InboxAction: String, Codable, Sendable, Equatable, CaseIterable {
     case allow, deny, approve, edit, reject, answer, save, dismiss, done, stop
     case keepOpen = "keep-open"
     case putOff = "put-off"
