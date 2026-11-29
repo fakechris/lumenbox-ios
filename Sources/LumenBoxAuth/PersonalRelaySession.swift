@@ -132,7 +132,12 @@ public actor PersonalRelaySession {
     ///   - stepUp: the device's step-up key, registered with the device as the pairing signs it in.
     @discardableResult
     public func pair(offerURI: String, displayName: String, deviceName: String, stepUp: StepUpKeyRegistration?) async throws -> Paired {
-        guard store.connection(byId: connectionId) == nil else { throw SessionError.alreadyPaired }
+        if let standing = store.connection(byId: connectionId) {
+            // A pairing whose credential is gone (the Mac replaced its pair and nothing newer was
+            // kept) is paired over; any other stands until it is unpaired.
+            guard try store.readRefreshToken(forConnectionId: connectionId) == nil else { throw SessionError.alreadyPaired }
+            try await forget(standing)
+        }
         let offer = try ParsedPairingOffer.parse(offerURI)
         let deviceKeypair = try X25519Keypair.generate()
         let pairing = try await connector.pair(
@@ -143,22 +148,33 @@ public actor PersonalRelaySession {
             stepUpPublicKey: stepUp?.stepUpPublicKey
         )
         // The installation first: a pairing that cannot be written down keeps no credential and no
-        // key that nothing would find again.
-        try store.addConnection(
-            InstallationConnection(
-                id: connectionId,
-                connId: pairing.connId,
-                kind: .personalMac,
-                displayName: displayName,
-                serverOriginOrRelayURL: offer.relayURL
-            )
+        // key that nothing would find again, and is not left half-paired for the next offer to
+        // trip over.
+        let installation = InstallationConnection(
+            id: connectionId,
+            connId: pairing.connId,
+            kind: .personalMac,
+            displayName: displayName,
+            serverOriginOrRelayURL: offer.relayURL
         )
-        try keychain.write(namespace: namespace, key: Keys.hostPublicKey, data: offer.hostPublicKey)
-        try keychain.write(namespace: namespace, key: Keys.deviceKeySeed, data: deviceKeypair.privateKey)
-        try keychain.write(namespace: namespace, key: Keys.routeId, data: Data(offer.routeId.utf8))
-        try keychain.write(namespace: namespace, key: Keys.directURLs, data: try JSONEncoder().encode(offer.directURLs))
-        if let tokens = pairing.tokens {
-            try await deviceSessionIfNeeded().adoptPairingTokens(tokens)
+        do {
+            try store.addConnection(installation)
+            try keychain.write(namespace: namespace, key: Keys.hostPublicKey, data: offer.hostPublicKey)
+            try keychain.write(namespace: namespace, key: Keys.deviceKeySeed, data: deviceKeypair.privateKey)
+            try keychain.write(namespace: namespace, key: Keys.routeId, data: Data(offer.routeId.utf8))
+            try keychain.write(namespace: namespace, key: Keys.directURLs, data: try JSONEncoder().encode(offer.directURLs))
+            if let tokens = pairing.tokens {
+                try await deviceSessionIfNeeded().adoptPairingTokens(tokens)
+            }
+        } catch {
+            await closeRelay()
+            watcher?.cancel()
+            watcher = nil
+            deviceSession = nil
+            try? keychain.deleteNamespace(namespace)
+            try? store.wipeConnection(id: connectionId)
+            state = .unpaired
+            throw error
         }
         state = .disconnected
         return Paired(deviceId: pairing.deviceId, connId: pairing.connId, path: pairing.path, signedIn: pairing.tokens != nil)
@@ -190,13 +206,11 @@ public actor PersonalRelaySession {
 
     /// Forgets the Mac on this phone: its session, credential, endpoint and encrypted cache.
     public func unpair() async throws {
-        await closeRelay()
-        watcher?.cancel()
-        watcher = nil
-        deviceSession = nil
-        try keychain.deleteNamespace(namespace)
-        try store.wipeConnection(id: connectionId)
-        state = .unpaired
+        guard let installation = store.connection(byId: connectionId) else {
+            state = .unpaired
+            return
+        }
+        try await forget(installation)
     }
 
     // MARK: - What the app uses
@@ -215,6 +229,12 @@ public actor PersonalRelaySession {
     /// Opens a stream of the session (`events`, a conversation's) with the device's bearer, as every
     /// request of it carries one: the Mac's frame answers a stream as it answers a request. The
     /// read-only desktop stream is opened without one, its ticket being its credential.
+    ///
+    /// What the stream carries is the server's HTTP/1.1 answer (`src/web/phone-relay.ts`: a stream is
+    /// a socket to the server for one request): the status line and the headers, then the body. A
+    /// refusal is the answer's status (401, with the error envelope as the body), so the reader
+    /// takes the head before the body, and a `401 access-removed` ends this session through the
+    /// sign-in's events.
     public func openStream(_ request: VirtualStreamRequest) async throws -> RelayStream {
         guard let relay else { throw SessionError.disconnected }
         var request = request
@@ -272,6 +292,17 @@ public actor PersonalRelaySession {
 
     private func deviceEnded() async {
         await closeRelay()
+        state = .unpaired
+    }
+
+    /// Ends the session, the sign-in and the installation itself.
+    private func forget(_ installation: InstallationConnection) async throws {
+        await closeRelay()
+        watcher?.cancel()
+        watcher = nil
+        deviceSession = nil
+        try keychain.deleteNamespace(namespace)
+        try store.wipeConnection(id: installation.id)
         state = .unpaired
     }
 

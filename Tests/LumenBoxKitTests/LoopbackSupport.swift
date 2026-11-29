@@ -382,7 +382,7 @@ actor LoopbackRelayHost {
 
     let hostKeypair: X25519Keypair
     let routeId: String
-    let pairSecret: Data
+    var pairSecret: Data
     var initialWindowBytes: Int
     var handlers: RelayMux.HostHandlers
     /// Set when the host is one from since the pairing is the sign-in (`docs/110 §3.2.1`): the
@@ -444,6 +444,12 @@ actor LoopbackRelayHost {
     // MARK: Test hooks
 
     func registeredDevices() -> [LoopbackRegisteredDevice] { registered }
+
+    /// Lets the host pair again, with a new secret: a new QR code.
+    func rearmPairing(secret: Data) {
+        pairSecret = secret
+        offerConsumed = false
+    }
 
     func revoke(deviceId: String) {
         for (publicKey, id) in paired where id == deviceId { revoked.insert(publicKey) }

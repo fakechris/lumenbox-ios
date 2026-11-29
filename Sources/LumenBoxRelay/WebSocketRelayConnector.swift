@@ -21,6 +21,8 @@ public enum RelayConnectorError: Error, Sendable, Equatable {
     case invalidEnvelope(String)
     case invalidHandshakePayload
     case invalidEndpoint(String)
+    /// The pairing request cannot be sent as asked (`stepUpKeyId` without `stepUpPublicKey`).
+    case invalidPairingRequest(String)
     case transport(String)
 
     /// True when the host closed the socket with its refusal code.
@@ -156,6 +158,11 @@ public struct WebSocketRelayConnector: Sendable {
         stepUpKeyId: String? = nil,
         stepUpPublicKey: String? = nil
     ) async throws -> PairingResult {
+        // The server registers the step-up key from both fields or neither: half a registration is
+        // refused here, before a socket is opened and the one-time offer spent.
+        if (stepUpKeyId == nil) != (stepUpPublicKey == nil) {
+            throw RelayConnectorError.invalidPairingRequest("stepUpKeyId and stepUpPublicKey go together")
+        }
         let endpoint = try RelayEndpoint(offer: offer, deviceKeypair: deviceKeypair)
         return try await withHandshakeDeadline {
             try await self.withChannel(endpoint) { socket, path in

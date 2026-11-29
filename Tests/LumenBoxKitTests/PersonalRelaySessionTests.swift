@@ -20,17 +20,27 @@ private final class ManualClock: @unchecked Sendable {
     }
 }
 
+private struct KeychainFailure: Error {}
+
 /// The Keychain with every write it was asked for, to show what is never written.
 private final class RecordingKeychain: KeychainStoreProtocol, @unchecked Sendable {
     private let inner = InMemoryKeychainStore()
     private let lock = NSLock()
     private var writes: [(namespace: String, key: String, data: Data)] = []
 
+    /// A key whose writes fail, as a Keychain that will not take them; nil for none.
+    var failWritesOf: String? {
+        get { lock.withLock { failingKey } }
+        set { lock.withLock { failingKey = newValue } }
+    }
+    private var failingKey: String?
+
     var allWrites: [(namespace: String, key: String, data: Data)] {
         lock.withLock { writes }
     }
 
     func write(namespace: String, key: String, data: Data) throws {
+        if lock.withLock({ failingKey == key }) { throw KeychainFailure() }
         lock.withLock { writes.append((namespace, key, data)) }
         try inner.write(namespace: namespace, key: key, data: data)
     }
@@ -119,14 +129,14 @@ struct PersonalRelaySessionTests {
 
     /// The `lumenbox://pair#…` offer the way the Mac app renders its QR code, with no direct path, so
     /// the session goes through the relay.
-    private func offerURI(_ world: World) async throws -> String {
+    private func offerURI(_ world: World, secret: Data = Data(repeating: 0x5a, count: 32)) async throws -> String {
         let relay = try #require(await world.host.relayURL)
         var fragment = URLComponents()
         fragment.queryItems = [
             .init(name: "hostPub", value: world.host.hostKeypair.publicKey.base64URLEncodedString()),
             .init(name: "relay", value: relay.absoluteString),
             .init(name: "route", value: "host_loopback"),
-            .init(name: "pairSecret", value: Data(repeating: 0x5a, count: 32).base64URLEncodedString()),
+            .init(name: "pairSecret", value: secret.base64URLEncodedString()),
         ]
         return "lumenbox://pair#" + (fragment.percentEncodedQuery ?? "")
     }
@@ -331,6 +341,67 @@ struct PersonalRelaySessionTests {
         let response = try await transport.send(TransportRequest(method: "GET", path: "/api/v1/me"))
         #expect(response.statusCode == 200)
         #expect(authorization(try #require(world.frame.allRequests.last).headers) == nil)
+    }
+
+    @Test("The step-up key goes with its id or not at all: half a registration is refused before anything is sent")
+    func halfAStepUpRegistrationIsRefused() async throws {
+        let world = try await makeWorld()
+        defer { Task { await self.tearDown(world) } }
+        let offer = try ParsedPairingOffer.parse(try await offerURI(world))
+        await #expect(throws: RelayConnectorError.invalidPairingRequest("stepUpKeyId and stepUpPublicKey go together")) {
+            _ = try await world.connector.pair(offer: offer, deviceKeypair: X25519Keypair.generate(), deviceName: "Loopback iPhone", stepUpKeyId: "iphone-15.stepup")
+        }
+        #expect(await world.host.pairAttempts == 0)
+    }
+
+    @Test("A pairing that cannot be written down is not left half-paired, and the next offer pairs")
+    func failedPairingIsRolledBack() async throws {
+        let world = try await makeWorld()
+        defer { Task { await self.tearDown(world) } }
+        let session = makeSession(world)
+
+        world.keychain.failWritesOf = "refreshToken"
+        await #expect(throws: KeychainFailure.self) {
+            try await session.pair(offerURI: try await self.offerURI(world), displayName: "Studio MacBook Pro", deviceName: "Loopback iPhone", stepUp: nil)
+        }
+        #expect(world.store.connection(byId: "personal-mac") == nil)
+        #expect(try world.keychain.read(namespace: "conn.personal-mac", key: "relay.hostPublicKey") == nil)
+        let state = await session.state
+        #expect(state == .unpaired)
+
+        // The next QR code (a fresh secret) pairs, with the Keychain taking writes again.
+        let fresh = Data(repeating: 0x6b, count: 32)
+        await world.host.rearmPairing(secret: fresh)
+        world.keychain.failWritesOf = nil
+        let paired = try await session.pair(
+            offerURI: try await offerURI(world, secret: fresh),
+            displayName: "Studio MacBook Pro",
+            deviceName: "Loopback iPhone",
+            stepUp: nil
+        )
+        #expect(paired.deviceId == "dev_2")
+        #expect(try world.store.readRefreshToken(forConnectionId: "personal-mac") == "lbxr_1")
+    }
+
+    @Test("A pairing whose credential is gone is paired over, not refused as already paired")
+    func lostCredentialIsPairedOver() async throws {
+        let world = try await makeWorld()
+        defer { Task { await self.tearDown(world) } }
+        let (session, _) = try await paired(world)
+
+        // The sign-in's credential is gone, as after a superseded refresh nothing newer was kept for.
+        try world.keychain.remove(namespace: "conn.personal-mac", key: "refreshToken")
+        let fresh = Data(repeating: 0x6b, count: 32)
+        await world.host.rearmPairing(secret: fresh)
+        let paired = try await session.pair(
+            offerURI: try await offerURI(world, secret: fresh),
+            displayName: "Studio MacBook Pro",
+            deviceName: "Loopback iPhone",
+            stepUp: StepUpKeyRegistration(signer: world.signer)
+        )
+        #expect(paired.signedIn)
+        #expect(paired.deviceId == "dev_2")
+        #expect(try world.store.readRefreshToken(forConnectionId: "personal-mac") == "lbxr_1")
     }
 
     @Test("Unpairing forgets the Mac on this phone: session, credential, endpoint and entry in the list")
