@@ -278,6 +278,18 @@ struct StepUpSignerTests {
             try await InboxStepUp.proof(for: .reject, deviceId: "dev_1", itemId: "outbox:dr-1", signer: signer, localizedReason: "No")
         }
 
+        // An edit or a save with no words is refused the same way, before the key is unlocked: a
+        // proof over the digest of "" would stand for nothing the person meant to send.
+        let unlocks = Calls()
+        let counted = BiometricStepUpSigner(provider: InMemoryStepUpKeyProvider { _ in unlocks.record("unlocked") })
+        await #expect(throws: StepUpError.invalidChallenge("words")) {
+            try await InboxStepUp.proof(for: .edit, deviceId: "dev_1", itemId: "outbox:dr-1", signer: counted, localizedReason: "Send?")
+        }
+        await #expect(throws: StepUpError.invalidChallenge("words")) {
+            try await InboxStepUp.proof(for: .save, deviceId: "dev_1", itemId: "secret:GITHUB_TOKEN", signer: counted, localizedReason: "Save?")
+        }
+        #expect(unlocks.reasons.isEmpty)
+
         // The bodies are the contract's.
         let withSecret = try JSONSerialization.jsonObject(with: JSONEncoder().encode(InboxAnswer(action: .save, value: "v", stepUp: save))) as? [String: Any]
         #expect(withSecret.map { Set($0.keys) } == ["action", "value", "stepUp"])

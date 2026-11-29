@@ -57,7 +57,8 @@ public struct StepUpApprovalSubmitter: Sendable {
 /// something outside the box, editing it sends other words, saving a secret plants a value.
 public enum InboxStepUp {
     /// - Parameters:
-    ///   - words: for `edit`, the words to send instead; for `save`, the secret's value.
+    ///   - words: for `edit`, the words to send instead; for `save`, the secret's value. Required
+    ///     for both: without them nothing is unlocked and `invalidChallenge("words")` is thrown.
     public static func proof(
         for action: InboxAction,
         deviceId: String,
@@ -71,9 +72,13 @@ public enum InboxStepUp {
         case .approve:
             challenge = try StepUpChallenge.draftApproval(deviceId: deviceId, itemId: itemId)
         case .edit:
-            challenge = try StepUpChallenge.draftEdit(deviceId: deviceId, itemId: itemId, words: words ?? "")
+            // Without the words there is nothing to stand for: a proof over the digest of "" would
+            // be refused by the server, after the person unlocked the key for it.
+            guard let words else { throw StepUpError.invalidChallenge("words") }
+            challenge = try StepUpChallenge.draftEdit(deviceId: deviceId, itemId: itemId, words: words)
         case .save:
-            challenge = try StepUpChallenge.secret(deviceId: deviceId, itemId: itemId, value: words ?? "")
+            guard let words else { throw StepUpError.invalidChallenge("words") }
+            challenge = try StepUpChallenge.secret(deviceId: deviceId, itemId: itemId, value: words)
         default:
             throw StepUpError.invalidChallenge("action")
         }
