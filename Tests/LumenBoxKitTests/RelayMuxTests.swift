@@ -102,10 +102,9 @@ struct RelayMuxTests {
         return (client, host)
     }
 
-    /// Decoded JSON of a control frame, or nil when it does not encode cleanly.
+    /// Decoded JSON of a control frame.
     private func encoded(_ frame: RelayControlFrame) -> NSDictionary? {
-        guard let data = try? frame.encode() else { return nil }
-        return json(data)
+        json(frame.encode())
     }
 
     private func expected(_ text: String) -> NSDictionary? {

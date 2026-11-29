@@ -1,0 +1,19 @@
+{
+  "deviceId": "dev_b223511aa57f35c7",
+  "tokenType": "Bearer",
+  "accessToken": "lbxd_7d3ceb71cdfc214ead66913cfa14a67a9ef129543a1833d36dc9060f75888bcc",
+  "expiresInSeconds": 900,
+  "accessTokenExpiresAt": "2026-11-28T10:15:00Z",
+  "refreshToken": "lbxr_3e34097f881690c0cc8a586e8ba39f8ea8839095ca88ad687aca6c2a8319d531",
+  "refreshTokenExpiresAt": "2026-12-28T10:00:00Z",
+  "scopes": [
+    "agents:read",
+    "work:read",
+    "work:decide",
+    "chat:read",
+    "chat:write",
+    "files:read",
+    "devices:manage",
+    "desktop:view"
+  ]
+}

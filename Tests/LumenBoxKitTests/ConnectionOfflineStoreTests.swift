@@ -73,7 +73,7 @@ struct ConnectionOfflineStoreTests {
     }
 
     private struct InboxSnapshot: Codable, Equatable {
-        let items: [InboxDecisionItem]
+        let items: [InboxItem]
     }
 
     private func makeRoot() throws -> URL {
@@ -114,9 +114,9 @@ struct ConnectionOfflineStoreTests {
     private var inbox: InboxSnapshot {
         InboxSnapshot(
             items: [
-                .toolApproval(id: "apr-1", summary: "Deploy to production", toolName: "shell", stepUpRequired: true),
-                .question(id: "q-1", summary: "Which region?", options: ["eu", "us"]),
-                .other(id: "x-9", rawKind: "future_kind", summary: "Something new"),
+                InboxItem(id: "apr-1", kind: .known(.approval), title: "Deploy to production", detail: "deploy.sh", decision: true, actions: [.known(.allow), .known(.deny)], stepUpRequired: true),
+                InboxItem(id: "q-1", kind: .known(.question), title: "Which region?", detail: "Pick one", decision: true, actions: [.known(.answer)], stepUpRequired: false, question: InboxQuestion(options: ["eu", "us"])),
+                InboxItem(id: "x-9", kind: .other("future_kind"), title: "Something new", detail: "Something new", decision: false, actions: [], stepUpRequired: false),
             ]
         )
     }

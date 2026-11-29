@@ -1,0 +1,80 @@
+{
+  "items": [
+    {
+      "seq": 9007199254740001,
+      "at": "2026-11-28T10:00:00Z",
+      "type": "added-later",
+      "id": "00000000-0000-4000-8000-000000000030",
+      "op": "added-later",
+      "fieldAddedLater": {
+        "note": "A field this version of the document does not have."
+      }
+    },
+    {
+      "seq": 9007199254740001,
+      "at": "2026-11-28T10:00:00Z",
+      "type": "added-later",
+      "id": "00000000-0000-4000-8000-00000000002c",
+      "op": "added-later",
+      "fieldAddedLater": {
+        "note": "A field this version of the document does not have."
+      }
+    },
+    {
+      "seq": 9007199254740001,
+      "at": "2026-11-28T10:00:00Z",
+      "type": "added-later",
+      "id": "question:AY1Mu8aGzG",
+      "op": "added-later",
+      "fieldAddedLater": {
+        "note": "A field this version of the document does not have."
+      }
+    },
+    {
+      "seq": 9007199254740001,
+      "at": "2026-11-28T10:00:00Z",
+      "type": "added-later",
+      "id": "close-proposal:t1",
+      "op": "added-later",
+      "fieldAddedLater": {
+        "note": "A field this version of the document does not have."
+      }
+    },
+    {
+      "seq": 9007199254740001,
+      "at": "2026-11-28T10:00:00Z",
+      "type": "added-later",
+      "id": "outbox:dr-1",
+      "op": "added-later",
+      "fieldAddedLater": {
+        "note": "A field this version of the document does not have."
+      }
+    },
+    {
+      "seq": 9007199254740001,
+      "at": "2026-11-28T10:00:00Z",
+      "type": "added-later",
+      "id": "approval:ap-reach",
+      "op": "added-later",
+      "fieldAddedLater": {
+        "note": "A field this version of the document does not have."
+      }
+    },
+    {
+      "seq": 9007199254740001,
+      "at": "2026-11-28T10:00:00Z",
+      "type": "added-later",
+      "id": "approval:ap-self",
+      "op": "added-later",
+      "fieldAddedLater": {
+        "note": "A field this version of the document does not have."
+      }
+    }
+  ],
+  "durableSeq": 9007199254740001,
+  "hasMore": false,
+  "reset": false,
+  "fieldAddedLater": {
+    "note": "A field this version of the document does not have."
+  }
+}

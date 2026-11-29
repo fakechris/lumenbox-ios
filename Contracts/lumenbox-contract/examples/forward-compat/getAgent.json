@@ -1,0 +1,17 @@
+{
+  "id": "00000000-0000-4000-8000-00000000002c",
+  "name": "Writer",
+  "title": "editor",
+  "description": "Writes the newsletter.",
+  "boxId": "box_l2SPu4ijcj1vT2b5EG9_nYIgi-ZYmw-7uC4j",
+  "boxName": "agentbox-box",
+  "teams": [
+    "media"
+  ],
+  "status": "added-later",
+  "isHome": false,
+  "hasDesktop": true,
+  "fieldAddedLater": {
+    "note": "A field this version of the document does not have."
+  }
+}
