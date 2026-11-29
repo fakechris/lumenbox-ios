@@ -102,10 +102,9 @@ struct RelayMuxTests {
         return (client, host)
     }
 
-    /// Decoded JSON of a control frame, or nil when it does not encode cleanly.
+    /// Decoded JSON of a control frame.
     private func encoded(_ frame: RelayControlFrame) -> NSDictionary? {
-        guard let data = try? frame.encode() else { return nil }
-        return json(data)
+        json(frame.encode())
     }
 
     private func expected(_ text: String) -> NSDictionary? {
@@ -127,6 +126,22 @@ struct RelayMuxTests {
 
     @Test("Control frames carry exactly the server's field names and value shapes")
     func controlFrameCodecMatchesServer() throws {
+        // To the byte, as `JSON.stringify` writes them on the server: fields in order, `/` as it is,
+        // header names sorted, and `"` `\` and the controls escaped.
+        #expect(
+            RelayControlFrame.httpRequest(streamId: 1, method: "GET", path: "/api/v1/meta", headers: ["accept": "application/json"], hasBody: false).encode()
+                == Data(#"{"type":"http_request","streamId":1,"method":"GET","path":"/api/v1/meta","headers":{"accept":"application/json"},"hasBody":false}"#.utf8)
+        )
+        #expect(
+            RelayControlFrame.httpRequest(streamId: 3, method: "POST", path: "/api/v1/x", headers: ["zeta": "1", "alpha": "2", "Beta": "3"], hasBody: true).encode()
+                == Data(#"{"type":"http_request","streamId":3,"method":"POST","path":"/api/v1/x","headers":{"Beta":"3","alpha":"2","zeta":"1"},"hasBody":true}"#.utf8)
+        )
+        #expect(
+            RelayControlFrame.streamReset(streamId: 7, error: "a \"quoted\" \\ path, a line\nbreak, a\ttab, a\u{01}control and 中文").encode()
+                == Data(#"{"type":"stream_reset","streamId":7,"error":"a \"quoted\" \\ path, a line\nbreak, a\ttab, a\u0001control and 中文"}"#.utf8)
+        )
+        #expect(RelayControlFrame.hostSleeping(at: "2026-11-28T10:00:00.000Z", reason: "suspend").encode() == Data(#"{"type":"host_sleeping","at":"2026-11-28T10:00:00.000Z","reason":"suspend"}"#.utf8))
+
         #expect(
             encoded(.httpRequest(streamId: 1, method: "POST", path: "/api/v1/conversations/c1/stop", headers: ["idempotency-key": "idem-1"], hasBody: true))
                 == expected(#"{"type":"http_request","streamId":1,"method":"POST","path":"/api/v1/conversations/c1/stop","headers":{"idempotency-key":"idem-1"},"hasBody":true}"#)

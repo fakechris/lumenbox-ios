@@ -1,5 +1,6 @@
 import CryptoKit
 import Foundation
+import LumenBoxContract
 import LumenBoxTransport
 @testable import LumenBoxAuth
 
@@ -155,7 +156,7 @@ final class FakeOrganisationServer: APITransport, @unchecked Sendable {
         }
         switch (request.method, path) {
         case ("GET", "/api/v1/me"):
-            return ok(["id": personId, "name": "Dee", "role": "driver", "homeAgentId": "a7"])
+            return ok(meJSON)
         case ("POST", "/api/v1/auth/logout"):
             deviceEnded = true
             return ok(["id": "dev_1", "endedAt": time(Date())])
@@ -270,6 +271,21 @@ final class FakeOrganisationServer: APITransport, @unchecked Sendable {
         return signIn(body)
     }
 
+    /// `Me.credential` is required by the contract; the tests read the person back as
+    /// `FakeOrganisationServer.dee`.
+    static let deeCredential = Credential(
+        id: "tok_p_dee", kind: .known(.device), label: "Dee's iPhone",
+        scopes: ["agents:read", "work:read", "work:decide", "chat:read", "chat:write"],
+        createdAt: "2026-11-01T00:00:00Z", expiresAt: "2026-12-01T00:00:00Z"
+    )
+
+    /// `GET /me`, and the `me` of a sign-in.
+    private var meJSON: [String: Any] {
+        let data = (try? JSONEncoder().encode(Self.deeCredential)) ?? Data()
+        let credential = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] ?? [:]
+        return ["id": personId, "name": "Dee", "role": "driver", "homeAgentId": "a7", "credential": credential]
+    }
+
     private func signIn(_ body: [String: Any]) -> TransportResponse {
         if let keyId = body["stepUpKeyId"] as? String, let publicKey = body["stepUpPublicKey"] as? String {
             guard (1...100).contains(keyId.count), !publicKey.isEmpty, publicKey.count <= 400,
@@ -281,7 +297,7 @@ final class FakeOrganisationServer: APITransport, @unchecked Sendable {
             return ok(["status": "asked_to_join", "message": askedToJoinMessage])
         }
         let pair = issuePair()
-        return ok(["status": "authenticated", "tokens": pair.pairJSON, "me": ["id": personId, "name": "Dee", "role": "driver", "homeAgentId": "a7"]])
+        return ok(["status": "authenticated", "tokens": pair.pairJSON, "me": meJSON])
     }
 
     // MARK: - Tokens

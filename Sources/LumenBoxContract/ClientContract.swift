@@ -30,6 +30,18 @@ where Known.RawValue == String {
     }
 }
 
+/// The contract package this client is built against: `Contracts/lumenbox-contract/`, the server's
+/// `clients/contract/` at one version (`docs/110 §6.1`), taken by `Scripts/sync-contract.sh <tag>`.
+/// Moving to a newer server is that and a pull request which changes the version here with it;
+/// `ContractPackageTests` fails when the two disagree or a file of the package was edited.
+public enum VendoredContract {
+    public static let packageName = "lumenbox-contract"
+    /// `manifest.json` `version`: the package the models in this module were written from.
+    public static let packageVersion = "1.7.2"
+    /// `manifest.json` `api`, the `/api/v1` revision the package documents (`Meta.api`).
+    public static let api = "1.7"
+}
+
 public enum InstallationMode: String, Codable, Sendable, Equatable {
     case singleMachine = "single-machine"
     case organisation = "organisation"
@@ -146,7 +158,7 @@ public struct ApprovalDecision: Codable, Sendable, Equatable {
 }
 
 /// `action` of `InboxAnswer`: one of the item's `actions`, as the contract names them.
-public enum InboxAction: String, Codable, Sendable, Equatable {
+public enum InboxAction: String, Codable, Sendable, Equatable, CaseIterable {
     case allow, deny, approve, edit, reject, answer, save, dismiss, done, stop
     case keepOpen = "keep-open"
     case putOff = "put-off"
@@ -176,136 +188,6 @@ public struct InboxAnswer: Codable, Sendable, Equatable {
         self.reason = reason
         self.value = value
         self.stepUp = stepUp
-    }
-}
-
-/// Discriminated `/api/v1/inbox` item (`docs/106 §4.2`, `docs/110 §1`):
-/// unknown future decision kinds decode into `.other` with their summary sentence so older store
-/// builds keep rendering the inbox and linking out cleanly.
-public enum InboxDecisionItem: Codable, Sendable, Equatable, Identifiable {
-    case toolApproval(id: String, summary: String, toolName: String, stepUpRequired: Bool)
-    case outboxDraft(id: String, summary: String, channel: String)
-    case question(id: String, summary: String, options: [String])
-    case secretPrompt(id: String, summary: String, secretName: String)
-    case closeProposal(id: String, summary: String, workId: String)
-    case other(id: String, rawKind: String, summary: String)
-
-    public var id: String {
-        switch self {
-        case .toolApproval(let id, _, _, _),
-             .outboxDraft(let id, _, _),
-             .question(let id, _, _),
-             .secretPrompt(let id, _, _),
-             .closeProposal(let id, _, _),
-             .other(let id, _, _):
-            return id
-        }
-    }
-
-    public var summary: String {
-        switch self {
-        case .toolApproval(_, let summary, _, _),
-             .outboxDraft(_, let summary, _),
-             .question(_, let summary, _),
-             .secretPrompt(_, let summary, _),
-             .closeProposal(_, let summary, _),
-             .other(_, _, let summary):
-            return summary
-        }
-    }
-
-    private enum CodingKeys: String, CodingKey {
-        case id
-        case kind
-        case summary
-        case toolName
-        case stepUpRequired
-        case channel
-        case options
-        case secretName
-        case workId
-    }
-
-    public init(from decoder: Decoder) throws {
-        let c = try decoder.container(keyedBy: CodingKeys.self)
-        let id = try c.decode(String.self, forKey: .id)
-        let kind = try c.decode(String.self, forKey: .kind)
-        let summary = try c.decodeIfPresent(String.self, forKey: .summary) ?? kind
-
-        switch kind {
-        case "tool_approval":
-            let toolName = try c.decodeIfPresent(String.self, forKey: .toolName) ?? "tool"
-            let stepUp = try c.decodeIfPresent(Bool.self, forKey: .stepUpRequired) ?? false
-            self = .toolApproval(id: id, summary: summary, toolName: toolName, stepUpRequired: stepUp)
-        case "outbox_draft":
-            let channel = try c.decodeIfPresent(String.self, forKey: .channel) ?? "external"
-            self = .outboxDraft(id: id, summary: summary, channel: channel)
-        case "question":
-            let options = try c.decodeIfPresent([String].self, forKey: .options) ?? []
-            self = .question(id: id, summary: summary, options: options)
-        case "secret_prompt":
-            let name = try c.decodeIfPresent(String.self, forKey: .secretName) ?? "SECRET"
-            self = .secretPrompt(id: id, summary: summary, secretName: name)
-        case "close_proposal":
-            let workId = try c.decodeIfPresent(String.self, forKey: .workId) ?? ""
-            self = .closeProposal(id: id, summary: summary, workId: workId)
-        default:
-            self = .other(id: id, rawKind: kind, summary: summary)
-        }
-    }
-
-    public func encode(to encoder: Encoder) throws {
-        var c = encoder.container(keyedBy: CodingKeys.self)
-        try c.encode(id, forKey: .id)
-        try c.encode(summary, forKey: .summary)
-        switch self {
-        case .toolApproval(_, _, let toolName, let stepUpRequired):
-            try c.encode("tool_approval", forKey: .kind)
-            try c.encode(toolName, forKey: .toolName)
-            try c.encode(stepUpRequired, forKey: .stepUpRequired)
-        case .outboxDraft(_, _, let channel):
-            try c.encode("outbox_draft", forKey: .kind)
-            try c.encode(channel, forKey: .channel)
-        case .question(_, _, let options):
-            try c.encode("question", forKey: .kind)
-            try c.encode(options, forKey: .options)
-        case .secretPrompt(_, _, let secretName):
-            try c.encode("secret_prompt", forKey: .kind)
-            try c.encode(secretName, forKey: .secretName)
-        case .closeProposal(_, _, let workId):
-            try c.encode("close_proposal", forKey: .kind)
-            try c.encode(workId, forKey: .workId)
-        case .other(_, let rawKind, _):
-            try c.encode(rawKind, forKey: .kind)
-        }
-    }
-}
-
-public struct DeviceTokenPair: Codable, Sendable, Equatable {
-    public let accessToken: String
-    public let refreshToken: String
-    public let expiresInSeconds: Int
-
-    public init(accessToken: String, refreshToken: String, expiresInSeconds: Int) {
-        self.accessToken = accessToken
-        self.refreshToken = refreshToken
-        self.expiresInSeconds = expiresInSeconds
-    }
-}
-
-public struct NotificationSummary: Codable, Sendable, Equatable {
-    public let seq: Int
-    public let kind: String
-    public let title: String
-    public let body: String
-    public let createdAt: String
-
-    public init(seq: Int, kind: String, title: String, body: String, createdAt: String) {
-        self.seq = seq
-        self.kind = kind
-        self.title = title
-        self.body = body
-        self.createdAt = createdAt
     }
 }
 

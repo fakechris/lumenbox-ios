@@ -1,8 +1,8 @@
 import Foundation
 
 /// Control frames of `src/mobile-relay/mux.ts`: JSON on stream 0 inside `kindControl` records.
-/// Field names and value shapes mirror the server exactly; unknown frame types decode to nil and
-/// are ignored, as the server ignores frame types it does not know.
+/// Field names, value shapes and the bytes of the JSON mirror the server exactly; unknown frame
+/// types decode to nil and are ignored, as the server ignores frame types it does not know.
 enum RelayControlFrame: Equatable, Sendable {
     case httpRequest(streamId: UInt32, method: String, path: String, headers: [String: String], hasBody: Bool)
     case httpResponse(streamId: UInt32, status: Int, headers: [String: String], hasBody: Bool)
@@ -59,29 +59,104 @@ enum RelayControlFrame: Equatable, Sendable {
         }
     }
 
-    func encode() throws -> Data {
-        let object: [String: Any]
+    /// The frame's JSON: the server's own bytes for the same frame (`RelayJSON`).
+    func encode() -> Data {
+        var fields: [(String, RelayJSON)]
         switch self {
         case .httpRequest(let streamId, let method, let path, let headers, let hasBody):
-            object = ["type": "http_request", "streamId": Int(streamId), "method": method, "path": path, "headers": headers, "hasBody": hasBody]
+            fields = [
+                ("type", .string("http_request")), ("streamId", .int(Int(streamId))), ("method", .string(method)),
+                ("path", .string(path)), ("headers", .headers(headers)), ("hasBody", .bool(hasBody)),
+            ]
         case .httpResponse(let streamId, let status, let headers, let hasBody):
-            object = ["type": "http_response", "streamId": Int(streamId), "status": status, "headers": headers, "hasBody": hasBody]
+            fields = [
+                ("type", .string("http_response")), ("streamId", .int(Int(streamId))), ("status", .int(status)),
+                ("headers", .headers(headers)), ("hasBody", .bool(hasBody)),
+            ]
         case .streamEnd(let streamId):
-            object = ["type": "stream_end", "streamId": Int(streamId)]
+            fields = [("type", .string("stream_end")), ("streamId", .int(Int(streamId)))]
         case .streamReset(let streamId, let error):
-            object = ["type": "stream_reset", "streamId": Int(streamId), "error": error]
+            fields = [("type", .string("stream_reset")), ("streamId", .int(Int(streamId))), ("error", .string(error))]
         case .streamOpen(let streamId, let target, let path, let headers):
-            var frame: [String: Any] = ["type": "stream_open", "streamId": Int(streamId), "target": target, "path": path]
-            if !headers.isEmpty { frame["headers"] = headers }
-            object = frame
+            fields = [
+                ("type", .string("stream_open")), ("streamId", .int(Int(streamId))), ("target", .string(target)),
+                ("path", .string(path)),
+            ]
+            // As the server's: no `headers` when there are none.
+            if !headers.isEmpty { fields.append(("headers", .headers(headers))) }
         case .streamOpened(let streamId):
-            object = ["type": "stream_opened", "streamId": Int(streamId)]
+            fields = [("type", .string("stream_opened")), ("streamId", .int(Int(streamId)))]
         case .windowUpdate(let streamId, let deltaBytes):
-            object = ["type": "window_update", "streamId": Int(streamId), "deltaBytes": deltaBytes]
+            fields = [("type", .string("window_update")), ("streamId", .int(Int(streamId))), ("deltaBytes", .int(deltaBytes))]
         case .hostSleeping(let at, let reason):
-            object = ["type": "host_sleeping", "at": at, "reason": reason]
+            fields = [("type", .string("host_sleeping")), ("at", .string(at)), ("reason", .string(reason))]
         }
-        return try JSONSerialization.data(withJSONObject: object)
+        return RelayJSON.object(fields).data()
+    }
+}
+
+/// A control frame's JSON, written in the order the server names its fields. The server's frames
+/// are `JSON.stringify` output (`src/mobile-relay/mux.ts`): a fixed field order and no escaping of
+/// `/`. `JSONSerialization` promises neither from a dictionary, so the same frame written here is
+/// the server's frame byte for byte (`vectors/mux.json` in the contract package). Header names are
+/// written in sorted order: a dictionary has no order of insertion, and neither side reads it.
+private enum RelayJSON {
+    case string(String)
+    case int(Int)
+    case bool(Bool)
+    case object([(String, RelayJSON)])
+
+    static func headers(_ headers: [String: String]) -> RelayJSON {
+        .object(headers.sorted { $0.key < $1.key }.map { ($0.key, .string($0.value)) })
+    }
+
+    func data() -> Data {
+        var out = Data()
+        write(to: &out)
+        return out
+    }
+
+    private func write(to out: inout Data) {
+        switch self {
+        case .string(let string):
+            Self.writeString(string, to: &out)
+        case .int(let int):
+            out.append(contentsOf: String(int).utf8)
+        case .bool(let bool):
+            out.append(contentsOf: (bool ? "true" : "false").utf8)
+        case .object(let fields):
+            out.append(UInt8(ascii: "{"))
+            for (index, field) in fields.enumerated() {
+                if index > 0 { out.append(UInt8(ascii: ",")) }
+                Self.writeString(field.0, to: &out)
+                out.append(UInt8(ascii: ":"))
+                field.1.write(to: &out)
+            }
+            out.append(UInt8(ascii: "}"))
+        }
+    }
+
+    /// A JSON string as `JSON.stringify` writes it: `"` and `\` escaped, the short forms for the
+    /// six controls that have one and `\u00xx` for the rest, and every other character as it is,
+    /// in UTF-8.
+    private static func writeString(_ string: String, to out: inout Data) {
+        out.append(UInt8(ascii: "\""))
+        for scalar in string.unicodeScalars {
+            switch scalar {
+            case "\"": out.append(contentsOf: Array("\\\"".utf8))
+            case "\\": out.append(contentsOf: Array("\\\\".utf8))
+            case "\u{08}": out.append(contentsOf: Array("\\b".utf8))
+            case "\u{0C}": out.append(contentsOf: Array("\\f".utf8))
+            case "\n": out.append(contentsOf: Array("\\n".utf8))
+            case "\r": out.append(contentsOf: Array("\\r".utf8))
+            case "\t": out.append(contentsOf: Array("\\t".utf8))
+            case let other where other.value < 0x20:
+                out.append(contentsOf: Array(String(format: "\\u%04x", other.value).utf8))
+            default:
+                out.append(contentsOf: scalar.utf8)
+            }
+        }
+        out.append(UInt8(ascii: "\""))
     }
 }
 

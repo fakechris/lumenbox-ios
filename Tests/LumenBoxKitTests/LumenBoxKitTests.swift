@@ -133,20 +133,30 @@ struct LumenBoxKitTests {
         }
     }
 
-    @Test("Forward-compatible decoders preserve unknown enum and discriminated inbox kinds as .other")
+    @Test("Forward-compatible decoders keep unknown enum values and inbox kinds as .other")
     func forwardCompatibleDecoding() throws {
         let json = Data(
             """
             [
-              {"id":"inb_1","kind":"tool_approval","summary":"Run deploy.sh","toolName":"bash","stepUpRequired":true,"futureField":123},
-              {"id":"inb_2","kind":"quantum_review_2027","summary":"Approve quantum circuit","extra":{"nested":true}}
+              {"id":"approval:inb_1","kind":"approval","title":"Run deploy.sh","detail":"deploy.sh","decision":true,"actions":["allow","deny","quantum"],"stepUpRequired":true,"futureField":123,
+               "approval":{"id":"inb_1","description":"Run deploy.sh","tier":"reach","scopes":["once","session"],"requestedAt":"2026-11-28T10:00:00Z"}},
+              {"id":"inb_2","kind":"quantum_review_2027","title":"Approve quantum circuit","detail":"Say yes","decision":false,"actions":["added-later"],"stepUpRequired":false,"extra":{"nested":true},
+               "draft":{"kind":"added-later","target":"the list","body":"words","why":"why"}}
             ]
             """.utf8
         )
-        let items = try JSONDecoder().decode([InboxDecisionItem].self, from: json)
+        let items = try JSONDecoder().decode([InboxItem].self, from: json)
         #expect(items.count == 2)
-        #expect(items[0] == .toolApproval(id: "inb_1", summary: "Run deploy.sh", toolName: "bash", stepUpRequired: true))
-        #expect(items[1] == .other(id: "inb_2", rawKind: "quantum_review_2027", summary: "Approve quantum circuit"))
+        #expect(items[0].kind == .known(.approval))
+        #expect(items[0].allows(.deny))
+        // A value this client was not built with is never a failure, and never one of the known ones.
+        #expect(items[0].actions.map(\.rawValue) == ["allow", "deny", "quantum"])
+        #expect(items[0].allows(.approve) == false)
+        #expect(items[0].approval?.tier == .known(.reach))
+        #expect(items[1].kind == .other("quantum_review_2027"))
+        #expect(items[1].title == "Approve quantum circuit")
+        #expect(items[1].actions == [.other("added-later")])
+        #expect(items[1].draft?.kind == .other("added-later"))
     }
 
     @Test("Multi-installation isolation, reinstall Keychain purge, 401 access-removed wipe, and Wake-Only pull")
@@ -217,10 +227,11 @@ struct LumenBoxKitTests {
                 let payload = try JSONEncoder().encode(
                     NotificationSummary(
                         seq: 42,
-                        kind: "inbox",
+                        itemId: "outbox:dr-1",
+                        kind: .known(.outbox),
                         title: "Confidential Deal Approval",
                         body: "Approve wire transfer",
-                        createdAt: "2026-11-27T12:00:00Z"
+                        at: "2026-11-27T12:00:00Z"
                     )
                 )
                 let http = HTTPURLResponse(url: req.url!, statusCode: 200, httpVersion: nil, headerFields: nil)!

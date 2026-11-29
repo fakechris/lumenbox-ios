@@ -1,0 +1,56 @@
+{
+  "status": "added-later",
+  "tokens": {
+    "deviceId": "dev_f7ca0607939319f3",
+    "tokenType": "added-later",
+    "accessToken": "lbxd_ea9c78ec4073129a741e095f13e1e1a2a0a9606c209468ce2ac8331bfc34ac96",
+    "expiresInSeconds": 900,
+    "accessTokenExpiresAt": "2026-11-28T10:15:00Z",
+    "refreshToken": "lbxr_e07582205ab768ab40e454eb5be04eb43c1d7b77392e1bab979203a15c3c2e61",
+    "refreshTokenExpiresAt": "2026-12-28T10:00:00Z",
+    "scopes": [
+      "added-later",
+      "added-later",
+      "added-later",
+      "added-later",
+      "added-later",
+      "added-later",
+      "added-later",
+      "added-later"
+    ],
+    "fieldAddedLater": {
+      "note": "A field this version of the document does not have."
+    }
+  },
+  "me": {
+    "id": "dee",
+    "name": "Dee",
+    "role": "added-later",
+    "credential": {
+      "id": "dev_f7ca0607939319f3",
+      "kind": "added-later",
+      "label": "Dee's phone",
+      "scopes": [
+        "added-later",
+        "added-later",
+        "added-later",
+        "added-later",
+        "added-later",
+        "added-later",
+        "added-later",
+        "added-later"
+      ],
+      "createdAt": "2026-11-28T10:00:00Z",
+      "expiresAt": "2026-11-28T10:15:00Z",
+      "fieldAddedLater": {
+        "note": "A field this version of the document does not have."
+      }
+    },
+    "fieldAddedLater": {
+      "note": "A field this version of the document does not have."
+    }
+  },
+  "fieldAddedLater": {
+    "note": "A field this version of the document does not have."
+  }
+}

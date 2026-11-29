@@ -156,7 +156,7 @@ struct OrganisationSignInFlowTests {
         await flow.signIn(through: dingtalk)
 
         let connectionId = OrganisationInstallation.identity(of: URL(string: "https://org.example.test")!)
-        #expect(flow.phase == .signedIn(connectionId: connectionId, me: Me(id: "p_dee", name: "Dee", role: .known(.driver), homeAgentId: "a7")))
+        #expect(flow.phase == .signedIn(connectionId: connectionId, me: Me(id: "p_dee", name: "Dee", role: .known(.driver), homeAgentId: "a7", credential: FakeOrganisationServer.deeCredential)))
         let opening = try #require(browser.openings.first)
         #expect(opening.url.absoluteString.hasPrefix("https://org.example.test/auth/dingtalk?device="))
         #expect(opening.callback == .customScheme("lumenbox"))
@@ -271,7 +271,7 @@ struct OrganisationSignInFlowTests {
 
         await flow.signIn(with: offer)
 
-        #expect(flow.phase == .signedIn(connectionId: OrganisationInstallation.identity(of: URL(string: "https://org.example.test")!), me: Me(id: "p_dee", name: "Dee", role: .known(.driver), homeAgentId: "a7")))
+        #expect(flow.phase == .signedIn(connectionId: OrganisationInstallation.identity(of: URL(string: "https://org.example.test")!), me: Me(id: "p_dee", name: "Dee", role: .known(.driver), homeAgentId: "a7", credential: FakeOrganisationServer.deeCredential)))
         #expect(browser.openings.isEmpty)
         #expect(world.server.calls("POST", "/api/v1/auth/pair").count == 1)
 
