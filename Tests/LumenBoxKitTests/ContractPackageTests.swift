@@ -296,6 +296,10 @@ struct ContractPackageTests {
             let kept = try reader.writtenBack(data)
             #expect(mismatches(kept, schema, in: contract, at: schemaName).isEmpty, "\(file.path)")
         }
+        // 32 answers, 37 errors, 4 stream events and 37 as a newer server sends them.
+        var byRole: [String: Int] = [:]
+        for file in manifest.files { byRole[file.role, default: 0] += 1 }
+        #expect(byRole == ["openapi": 1, "response": 32, "error": 37, "event": 4, "forward-compat": 37, "vectors": 4])
         #expect(count == 110, "the package grew or shrank: \(count) examples")
     }
 
