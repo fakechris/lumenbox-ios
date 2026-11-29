@@ -385,6 +385,10 @@ actor LoopbackRelayHost {
     let pairSecret: Data
     var initialWindowBytes: Int
     var handlers: RelayMux.HostHandlers
+    /// Set when the host is one from since the pairing is the sign-in (`docs/110 §3.2.1`): the
+    /// pairing answer then carries the device's first token pair, as `register` in
+    /// `src/web/phone-relay.ts` has it.
+    var signsInWith: LoopbackClientApiFrame?
 
     private var relayServer: LoopbackWebSocketServer?
     private var directServer: LoopbackWebSocketServer?
@@ -405,12 +409,14 @@ actor LoopbackRelayHost {
         routeId: String = "host_loopback",
         pairSecret: Data = Data(repeating: 0x5a, count: 32),
         initialWindowBytes: Int = RelayMux.defaultInitialWindowBytes,
+        signsInWith: LoopbackClientApiFrame? = nil,
         handlers: RelayMux.HostHandlers
     ) throws {
         self.hostKeypair = try hostKeypair ?? X25519Keypair.generate()
         self.routeId = routeId
         self.pairSecret = pairSecret
         self.initialWindowBytes = initialWindowBytes
+        self.signsInWith = signsInWith
         self.handlers = handlers
     }
 
@@ -521,9 +527,12 @@ actor LoopbackRelayHost {
                         platform: (request["platform"] as? String) ?? "other"
                     )
                 )
-                return try JSONSerialization.data(
-                    withJSONObject: ["deviceId": deviceId, "connId": "conn_\(deviceId)", "scopes": ["agents:read", "work:decide"]]
-                )
+                var reply: [String: Any] = ["deviceId": deviceId, "connId": "conn_\(deviceId)", "scopes": ["agents:read", "work:decide"]]
+                if let frame = signsInWith {
+                    frame.recordPairing(request)
+                    reply["tokens"] = frame.tokens()
+                }
+                return try JSONSerialization.data(withJSONObject: reply)
             }
             socket.send(.text(try Self.envelope("pair_ready", message: message2)))
             socket.close(code: 1000, reason: "Pairing finished")
@@ -606,6 +615,171 @@ actor LoopbackRelayHost {
             decoding: try JSONSerialization.data(withJSONObject: ["type": type, "message": message.base64URLEncodedString()]),
             as: UTF8.self
         )
+    }
+}
+
+// MARK: - The client API's frame behind the phone relay
+
+/// The client API's frame behind a personal installation's phone relay (`src/web/phone-relay.ts`),
+/// for tests: a bearer on every request and stream, one rotation per refresh token with the same
+/// answer again under the same `Idempotency-Key`, `409 refresh-superseded` for a token spent under
+/// another key, and `401 access-removed` once the person removed the phone. Made without
+/// `signsIn`, it is the server from before INV-2327, which asked for none of it.
+final class LoopbackClientApiFrame: @unchecked Sendable {
+    struct Request: Sendable {
+        let method: String
+        let path: String
+        let headers: [String: String]
+        let body: Data?
+    }
+
+    private let lock = NSLock()
+    private let signsIn: Bool
+    private let now: @Sendable () -> Date
+    private var pairings: [[String: Any]] = []
+    private var requests: [Request] = []
+    private var streamOpens: [VirtualStreamRequest] = []
+    private var access = "lbxd_1"
+    private var refresh = "lbxr_1"
+    private var generation = 1
+    private var spentRefreshTokens: Set<String> = []
+    private var answeredAttempts: [String: [String: Any]] = [:]
+    private var accessExpired = false
+    private var deviceRemoved = false
+
+    /// - Parameter now: the clock the token times are written against, so a test can let them pass.
+    init(signsIn: Bool = true, now: @escaping @Sendable () -> Date = Date.init) {
+        self.signsIn = signsIn
+        self.now = now
+    }
+
+    /// What `pair_hello` asked for, in order.
+    var pairRequests: [[String: Any]] {
+        lock.withLock { pairings }
+    }
+
+    /// Every `/api/v1` request of every session, in order.
+    var allRequests: [Request] {
+        lock.withLock { requests }
+    }
+
+    /// Every stream a session opened, in order.
+    var streamRequests: [VirtualStreamRequest] {
+        lock.withLock { streamOpens }
+    }
+
+    /// The Mac expired the access token, as after its fifteen minutes.
+    func expireAccessToken() {
+        lock.withLock { accessExpired = true }
+    }
+
+    /// The person removed this phone: every credential of it is refused.
+    func removeDevice() {
+        lock.withLock { deviceRemoved = true }
+    }
+
+    func recordPairing(_ request: [String: Any]) {
+        lock.withLock { pairings.append(request) }
+    }
+
+    /// `tokensOf(tokens, now)`: the pair the device currently holds.
+    func tokens() -> [String: Any] {
+        lock.withLock { tokensLocked() }
+    }
+
+    /// The host's handlers: every request and stream of a session goes through the frame.
+    var handlers: RelayMux.HostHandlers {
+        RelayMux.HostHandlers(
+            onHttpRequest: { request, _ in
+                let (status, body) = self.answer(request)
+                return HostHttpResponse(status: status, headers: ["content-type": "application/json"], body: .buffered(body))
+            },
+            onOpenStream: { request, stream, _ in
+                let (status, contentType, body) = self.answer(request)
+                // A stream is a socket to the server for one request: the phone reads the HTTP/1.1 answer off it.
+                let reason = status == 200 ? "OK" : "Refused"
+                let head = "HTTP/1.1 \(status) \(reason)\r\ncontent-type: \(contentType)\r\nconnection: close\r\n\r\n"
+                try? await stream.send(Data(head.utf8) + body)
+                await stream.close()
+            }
+        )
+    }
+
+    private func tokensLocked() -> [String: Any] {
+        let formatter = ISO8601DateFormatter()
+        let at = now()
+        return [
+            "deviceId": "dev_1", "tokenType": "Bearer", "accessToken": access, "expiresInSeconds": 900,
+            "accessTokenExpiresAt": formatter.string(from: at.addingTimeInterval(900)),
+            "refreshToken": refresh, "refreshTokenExpiresAt": formatter.string(from: at.addingTimeInterval(30 * 24 * 3600)),
+            "scopes": ["agents:read", "work:decide"],
+        ]
+    }
+
+    private func errorBody(_ code: String) -> Data {
+        Data(#"{"code":"\#(code)","error":"Refused.","requestId":"00000000-0000-4000-8000-000000000001"}"#.utf8)
+    }
+
+    private func admit(_ headers: [String: String]) -> (Int, Data)? {
+        func header(_ name: String) -> String? {
+            headers.first { $0.key.lowercased() == name }?.value
+        }
+        guard let bearer = header("authorization") else { return (401, errorBody("api-credential-needed")) }
+        if accessExpired || bearer != "Bearer \(access)" { return (401, errorBody("api-credential-expired")) }
+        return nil
+    }
+
+    private func answer(_ request: VirtualHttpRequest) -> (Int, Data) {
+        lock.lock()
+        defer { lock.unlock() }
+        requests.append(Request(method: request.method, path: request.path, headers: request.headers, body: request.body))
+        if request.method == "POST", request.path == "/api/v1/auth/refresh" {
+            return refresh(request)
+        }
+        guard signsIn else { return (200, Data(#"{"ok":true}"#.utf8)) }
+        if deviceRemoved { return (401, errorBody("access-removed")) }
+        if let refusal = admit(request.headers) { return refusal }
+        return (200, Data(#"{"ok":true,"deviceId":"dev_1"}"#.utf8))
+    }
+
+    /// `POST /api/v1/auth/refresh`: one rotation per refresh token, answered again as the attempt
+    /// that spent it was.
+    private func refresh(_ request: VirtualHttpRequest) -> (Int, Data) {
+        if deviceRemoved { return (401, errorBody("access-removed")) }
+        let body = request.body.flatMap { try? JSONSerialization.jsonObject(with: $0) } as? [String: Any] ?? [:]
+        guard let presented = body["refreshToken"] as? String,
+              let key = request.headers.first(where: { $0.key.lowercased() == "idempotency-key" })?.value
+        else { return (400, errorBody("api-param-invalid")) }
+        func ok(_ pair: [String: Any]) -> (Int, Data) {
+            (200, (try? JSONSerialization.data(withJSONObject: pair)) ?? Data())
+        }
+        if presented == refresh {
+            if let answered = answeredAttempts[key] { return ok(answered) }
+            spentRefreshTokens.insert(refresh)
+            generation += 1
+            access = "lbxd_\(generation)"
+            refresh = "lbxr_\(generation)"
+            accessExpired = false
+            let pair = tokensLocked()
+            answeredAttempts[key] = pair
+            return ok(pair)
+        }
+        if let answered = answeredAttempts[key] { return ok(answered) }
+        return spentRefreshTokens.contains(presented) ? (409, errorBody("refresh-superseded")) : (401, errorBody("api-credential-invalid"))
+    }
+
+    private func answer(_ request: VirtualStreamRequest) -> (Int, String, Data) {
+        lock.lock()
+        defer { lock.unlock() }
+        streamOpens.append(request)
+        if !signsIn { return (200, "text/event-stream", sseBody) }
+        if deviceRemoved { return (401, "application/json", errorBody("access-removed")) }
+        if let refusal = admit(request.headers) { return (refusal.0, "application/json", refusal.1) }
+        return (200, "text/event-stream", sseBody)
+    }
+
+    private var sseBody: Data {
+        Data("id: 7\nevent: change\ndata: {\"seq\":7}\n\n".utf8)
     }
 }
 

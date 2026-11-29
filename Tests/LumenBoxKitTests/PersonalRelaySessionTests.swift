@@ -1,0 +1,351 @@
+import Foundation
+import Testing
+@testable import LumenBoxAuth
+@testable import LumenBoxContract
+@testable import LumenBoxRelay
+@testable import LumenBoxSecurity
+@testable import LumenBoxStorage
+@testable import LumenBoxTransport
+
+private final class ManualClock: @unchecked Sendable {
+    private let lock = NSLock()
+    private var instant = Date(timeIntervalSince1970: 1_795_800_000)
+
+    var now: Date {
+        lock.withLock { instant }
+    }
+
+    func advance(_ interval: TimeInterval) {
+        lock.withLock { instant = instant.addingTimeInterval(interval) }
+    }
+}
+
+/// The Keychain with every write it was asked for, to show what is never written.
+private final class RecordingKeychain: KeychainStoreProtocol, @unchecked Sendable {
+    private let inner = InMemoryKeychainStore()
+    private let lock = NSLock()
+    private var writes: [(namespace: String, key: String, data: Data)] = []
+
+    var allWrites: [(namespace: String, key: String, data: Data)] {
+        lock.withLock { writes }
+    }
+
+    func write(namespace: String, key: String, data: Data) throws {
+        lock.withLock { writes.append((namespace, key, data)) }
+        try inner.write(namespace: namespace, key: key, data: data)
+    }
+
+    func read(namespace: String, key: String) throws -> Data? {
+        try inner.read(namespace: namespace, key: key)
+    }
+
+    func deleteNamespace(_ namespace: String) throws {
+        try inner.deleteNamespace(namespace)
+    }
+
+    func deleteAll() throws {
+        try inner.deleteAll()
+    }
+}
+
+/// Pairing is the sign-in (`docs/110 §3.2.1`, INV-2362), over a real loopback relay and a host whose
+/// frame is `src/web/phone-relay.ts`'s: it signs the device in by the pairing, answers nothing in a
+/// session without the bearer, rotates the pair, and ends the device on removal.
+@Suite("A personal installation's phone session: the pairing is the sign-in", .timeLimit(.minutes(2)))
+struct PersonalRelaySessionTests {
+    private struct World {
+        let store: InstallationStore
+        let keychain: RecordingKeychain
+        let root: URL
+        let clock: ManualClock
+        let host: LoopbackRelayHost
+        let frame: LoopbackClientApiFrame
+        let connector: WebSocketRelayConnector
+        let signer: BiometricStepUpSigner
+    }
+
+    /// Session for loopback sockets: proxies are disabled so the tests never wait on the host
+    /// machine's system proxy configuration.
+    private static func loopbackSessionConfiguration() -> URLSessionConfiguration {
+        let configuration = URLSessionConfiguration.default
+        configuration.connectionProxyDictionary = [:]
+        return configuration
+    }
+
+    private func makeWorld(signsIn: Bool = true) async throws -> World {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        let keychain = RecordingKeychain()
+        let store = try InstallationStore(keychain: keychain, rootDirectory: root)
+        let clock = ManualClock()
+        let frame = LoopbackClientApiFrame(signsIn: signsIn, now: { clock.now })
+        let host = try LoopbackRelayHost(
+            initialWindowBytes: 16 * 1024,
+            signsInWith: signsIn ? frame : nil,
+            handlers: frame.handlers
+        )
+        try await host.start()
+        let connector = WebSocketRelayConnector(
+            makeSessionConfiguration: Self.loopbackSessionConfiguration,
+            initialWindowBytes: 16 * 1024,
+            probeTimeout: 1,
+            handshakeTimeout: 10
+        )
+        return World(
+            store: store,
+            keychain: keychain,
+            root: root,
+            clock: clock,
+            host: host,
+            frame: frame,
+            connector: connector,
+            signer: BiometricStepUpSigner(provider: InMemoryStepUpKeyProvider(keyId: "iphone-15.stepup"))
+        )
+    }
+
+    private func tearDown(_ world: World) async {
+        await world.host.stop()
+        try? FileManager.default.removeItem(at: world.root)
+    }
+
+    private func makeSession(_ world: World) -> PersonalRelaySession {
+        PersonalRelaySession(
+            store: world.store,
+            keychain: world.keychain,
+            connector: world.connector,
+            lockFileURL: world.root.appendingPathComponent("refresh.lock"),
+            now: { world.clock.now }
+        )
+    }
+
+    /// The `lumenbox://pair#…` offer the way the Mac app renders its QR code, with no direct path, so
+    /// the session goes through the relay.
+    private func offerURI(_ world: World) async throws -> String {
+        let relay = try #require(await world.host.relayURL)
+        var fragment = URLComponents()
+        fragment.queryItems = [
+            .init(name: "hostPub", value: world.host.hostKeypair.publicKey.base64URLEncodedString()),
+            .init(name: "relay", value: relay.absoluteString),
+            .init(name: "route", value: "host_loopback"),
+            .init(name: "pairSecret", value: Data(repeating: 0x5a, count: 32).base64URLEncodedString()),
+        ]
+        return "lumenbox://pair#" + (fragment.percentEncodedQuery ?? "")
+    }
+
+    private func paired(_ world: World) async throws -> (session: PersonalRelaySession, paired: PersonalRelaySession.Paired) {
+        let session = makeSession(world)
+        let paired = try await session.pair(
+            offerURI: try await offerURI(world),
+            displayName: "Studio MacBook Pro",
+            deviceName: "Loopback iPhone",
+            stepUp: StepUpKeyRegistration(signer: world.signer)
+        )
+        try await session.connect()
+        return (session, paired)
+    }
+
+    private func authorization(_ headers: [String: String]) -> String? {
+        headers.first { $0.key.lowercased() == "authorization" }?.value
+    }
+
+    private func header(_ name: String, _ headers: [String: String]) -> String? {
+        headers.first { $0.key.lowercased() == name }?.value
+    }
+
+    /// Waits, briefly, until `condition` holds; the test fails on its own where it does not.
+    private func waitUntil(_ condition: @escaping @Sendable () async -> Bool) async throws {
+        for _ in 0..<500 {
+            if await condition() { return }
+            try await Task.sleep(for: .milliseconds(10))
+        }
+    }
+
+    /// The paths of the requests `frame` saw after `from`, in order.
+    private func paths(after from: Int, _ frame: LoopbackClientApiFrame) -> [String] {
+        frame.allRequests.dropFirst(from).map(\.path)
+    }
+
+    private func json(_ data: Data?) throws -> [String: Any] {
+        let data = try #require(data)
+        return try #require(try JSONSerialization.jsonObject(with: data) as? [String: Any])
+    }
+
+    @Test("The pairing is the sign-in: the answer's token pair is kept, the step-up key registered, and requests carry the bearer")
+    func pairingIsTheSignIn() async throws {
+        let world = try await makeWorld()
+        defer { Task { await self.tearDown(world) } }
+        let (session, paired) = try await paired(world)
+
+        // What the Mac signed in is what the phone keeps: the refresh token in the installation's own
+        // namespace, the access token in memory and nowhere else.
+        #expect(paired == PersonalRelaySession.Paired(deviceId: "dev_1", connId: "conn_dev_1", path: .relay, signedIn: true))
+        let pairRequest = try #require(world.frame.pairRequests.first)
+        #expect(pairRequest["stepUpKeyId"] as? String == "iphone-15.stepup")
+        let spki = try world.signer.publicKeySpki()
+        #expect(pairRequest["stepUpPublicKey"] as? String == PKCECode.base64URL(spki))
+        #expect(try world.store.readRefreshToken(forConnectionId: "personal-mac") == "lbxr_1")
+        #expect(world.keychain.allWrites.allSatisfy { !$0.data.contains(Data("lbxd_1".utf8)) }, "the access token is never written to the Keychain")
+        let deviceId = await session.deviceId
+        #expect(deviceId == "dev_1")
+        let state = await session.state
+        #expect(state == .online(.relay))
+
+        // Every request of the session carries it, and the Mac's frame answers.
+        let transport = try await session.transport()
+        let response = try await transport.send(TransportRequest(method: "GET", path: "/api/v1/me"))
+        #expect(response.statusCode == 200)
+        let seen = try #require(world.frame.allRequests.last)
+        #expect(seen.path == "/api/v1/me")
+        #expect(authorization(seen.headers) == "Bearer lbxd_1")
+
+        // A second Mac is not paired while this one stands.
+        await #expect(throws: PersonalRelaySession.SessionError.alreadyPaired) {
+            try await session.pair(offerURI: try await self.offerURI(world), displayName: "Second Mac", deviceName: "Loopback iPhone", stepUp: nil)
+        }
+    }
+
+    @Test("A stopped access token is refreshed through the session itself, and the request retried once")
+    func stoppedTokenRefreshedThroughTheSession() async throws {
+        let world = try await makeWorld()
+        defer { Task { await self.tearDown(world) } }
+        let (session, _) = try await paired(world)
+        let transport = try await session.transport()
+
+        world.frame.expireAccessToken()
+        let before = world.frame.allRequests.count
+        let response = try await transport.send(TransportRequest(method: "GET", path: "/api/v1/changes"))
+        #expect(response.statusCode == 200)
+
+        let after = Array(world.frame.allRequests.dropFirst(before))
+        // The refresh is the credential: it carries no bearer, and a persisted `Idempotency-Key`.
+        let refresh = try #require(after.first { $0.path == "/api/v1/auth/refresh" })
+        #expect(refresh.method == "POST")
+        #expect(try json(refresh.body)["refreshToken"] as? String == "lbxr_1")
+        #expect(header("idempotency-key", refresh.headers)?.isEmpty == false)
+        #expect(authorization(refresh.headers) == nil)
+        // The request that was refused went again, with what the refresh was answered.
+        let retried = try #require(after.last { $0.path == "/api/v1/changes" })
+        #expect(authorization(retried.headers) == "Bearer lbxd_2")
+        // And the pair turned over where it is kept.
+        #expect(try world.store.readRefreshToken(forConnectionId: "personal-mac") == "lbxr_2")
+    }
+
+    @Test("The clock passing the access token's life refreshes before the first request, not after a refusal")
+    func clockRefreshesFirst() async throws {
+        let world = try await makeWorld()
+        defer { Task { await self.tearDown(world) } }
+        let (session, _) = try await paired(world)
+
+        world.clock.advance(16 * 60)
+        let before = world.frame.allRequests.count
+        let transport = try await session.transport()
+        _ = try await transport.send(TransportRequest(method: "GET", path: "/api/v1/conversations"))
+        #expect(paths(after: before, world.frame) == ["/api/v1/auth/refresh", "/api/v1/conversations"])
+        #expect(authorization(try #require(world.frame.allRequests.last).headers) == "Bearer lbxd_2")
+    }
+
+    @Test("A relaunch finds the credential where it was kept, and refreshes over the session it opens")
+    func relaunchRestoresTheCredential() async throws {
+        let world = try await makeWorld()
+        defer { Task { await self.tearDown(world) } }
+        let (first, _) = try await paired(world)
+        await first.disconnect()
+
+        // The app's process is gone, and with it the access token; the refresh token is in the Keychain.
+        let relaunched = makeSession(world)
+        let before = await relaunched.state
+        #expect(before == .disconnected)
+        try await relaunched.connect()
+        let count = world.frame.allRequests.count
+        let transport = try await relaunched.transport()
+        let response = try await transport.send(TransportRequest(method: "GET", path: "/api/v1/inbox"))
+        #expect(response.statusCode == 200)
+        #expect(paths(after: count, world.frame) == ["/api/v1/auth/refresh", "/api/v1/inbox"])
+        #expect(authorization(try #require(world.frame.allRequests.last).headers) == "Bearer lbxd_2")
+        await relaunched.disconnect()
+    }
+
+    @Test("The events and conversation streams open with the bearer, as the requests do")
+    func streamsCarryTheBearer() async throws {
+        let world = try await makeWorld()
+        defer { Task { await self.tearDown(world) } }
+        let (session, _) = try await paired(world)
+
+        let stream = try await session.openStream(
+            VirtualStreamRequest(target: .events, path: "/api/v1/events", headers: ["accept": "text/event-stream", "last-event-id": "6"])
+        )
+        let opened = try #require(world.frame.streamRequests.first)
+        #expect(opened.target == .events)
+        #expect(authorization(opened.headers) == "Bearer lbxd_1")
+        #expect(header("last-event-id", opened.headers) == "6")
+
+        // The stream is a socket to the server for one request: the HTTP/1.1 answer comes off it.
+        try await waitUntil { stream.closeOutcome != nil }
+        #expect(stream.closeOutcome == .peerEnd)
+        let answer = await stream.next()
+        let chunk = try #require(answer)
+        #expect(
+            chunk.data
+                == Data("HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\nconnection: close\r\n\r\nid: 7\nevent: change\ndata: {\"seq\":7}\n\n".utf8)
+        )
+        let nothingLeft = await stream.next()
+        #expect(nothingLeft == nil)
+    }
+
+    @Test("access-removed ends the pairing: the installation is wiped, and the session with it")
+    func accessRemovedEndsThePairing() async throws {
+        let world = try await makeWorld()
+        defer { Task { await self.tearDown(world) } }
+        let (session, _) = try await paired(world)
+        let transport = try await session.transport()
+
+        world.frame.removeDevice()
+        await #expect(throws: ApiErrorEnvelope.self) {
+            _ = try await transport.send(TransportRequest(method: "GET", path: "/api/v1/me"))
+        }
+        #expect(world.store.connection(byId: "personal-mac") == nil)
+        #expect(try world.store.readRefreshToken(forConnectionId: "personal-mac") == nil)
+        #expect(try world.keychain.read(namespace: "conn.personal-mac", key: "relay.hostPublicKey") == nil)
+        try await waitUntil { await session.state == .unpaired }
+        let state = await session.state
+        #expect(state == .unpaired)
+        await #expect(throws: PersonalRelaySession.SessionError.disconnected) {
+            _ = try await session.transport()
+        }
+
+        // The screens are told, the same way an organisation's are.
+        let events = await session.deviceEvents()
+        var iterator = try #require(events).makeAsyncIterator()
+        let event = await iterator.next()
+        #expect(event == .ended(reason: .accessRemoved, wipeComplete: true))
+    }
+
+    @Test("A Mac from before the pairing was a sign-in, which answers no token pair, is talked to without a bearer")
+    func olderMacIsTalkedToWithoutABearer() async throws {
+        let world = try await makeWorld(signsIn: false)
+        defer { Task { await self.tearDown(world) } }
+        let (session, paired) = try await paired(world)
+
+        #expect(paired.signedIn == false)
+        #expect(try world.store.readRefreshToken(forConnectionId: "personal-mac") == nil)
+        let transport = try await session.transport()
+        let response = try await transport.send(TransportRequest(method: "GET", path: "/api/v1/me"))
+        #expect(response.statusCode == 200)
+        #expect(authorization(try #require(world.frame.allRequests.last).headers) == nil)
+    }
+
+    @Test("Unpairing forgets the Mac on this phone: session, credential, endpoint and entry in the list")
+    func unpairForgetsEverything() async throws {
+        let world = try await makeWorld()
+        defer { Task { await self.tearDown(world) } }
+        let (session, _) = try await paired(world)
+
+        try await session.unpair()
+        let state = await session.state
+        #expect(state == .unpaired)
+        #expect(world.store.connection(byId: "personal-mac") == nil)
+        #expect(world.store.topLevelNeedsYouProjection().isEmpty)
+        #expect(try world.keychain.read(namespace: "conn.personal-mac", key: "relay.deviceKeySeed") == nil)
+        #expect(try world.store.readRefreshToken(forConnectionId: "personal-mac") == nil)
+        #expect(FileManager.default.fileExists(atPath: world.root.appendingPathComponent("personal-mac").path) == false)
+    }
+}

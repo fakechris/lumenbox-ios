@@ -441,6 +441,12 @@ public actor DeviceSession {
         return signIn
     }
 
+    /// The device was signed in by the pairing of a personal installation (`docs/110 §3.2.1`): the
+    /// pairing answer's token pair is its credential, kept as any sign-in's is.
+    public func adoptPairingTokens(_ tokens: DeviceTokens) throws {
+        try adopt(tokens)
+    }
+
     /// Stores the new pair: the refresh token in the keychain, the access token in memory only.
     private func adopt(_ tokens: DeviceTokens) throws {
         try ensureLive()
