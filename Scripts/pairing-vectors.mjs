@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // Pairing links as the server mints them, for this client's tests.
 //
-//   node Scripts/pairing-vectors.mjs <dir with pairing.ts and noise.ts> <server commit>
+//   node --experimental-strip-types Scripts/pairing-vectors.mjs <dir with pairing.ts and noise.ts> <server commit>
 //
 // Writes the vectors to stdout. Each link is minted by the server's own PairingOfferManager.mintOffer
 // and parsed by its own parsePairingOfferUri (src/mobile-relay/pairing.ts). sync-pairing-vectors.sh
