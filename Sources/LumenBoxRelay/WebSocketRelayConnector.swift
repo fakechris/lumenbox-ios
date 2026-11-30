@@ -1,4 +1,5 @@
 import Foundation
+import LumenBoxContract
 import Network
 
 public enum RelayPath: String, Sendable, Equatable {
@@ -20,6 +21,8 @@ public enum RelayConnectorError: Error, Sendable, Equatable {
     case invalidEnvelope(String)
     case invalidHandshakePayload
     case invalidEndpoint(String)
+    /// The pairing request cannot be sent as asked (`stepUpKeyId` without `stepUpPublicKey`).
+    case invalidPairingRequest(String)
     case transport(String)
 
     /// True when the host closed the socket with its refusal code.
@@ -34,12 +37,18 @@ public struct PairingResult: Sendable, Equatable {
     public let connId: String
     public let scopes: [String]
     public let path: RelayPath
+    /// The device's first token pair, as the pairing answer carries it (`src/web/phone-relay.ts`,
+    /// `reply.tokens`; `docs/110 §3.2.1`): the pairing is the sign-in, and every request in the
+    /// sessions that follow carries its access token as a bearer. Nil from a server before
+    /// INV-2327, which asked for none.
+    public let tokens: DeviceTokens?
 
-    public init(deviceId: String, connId: String, scopes: [String], path: RelayPath) {
+    public init(deviceId: String, connId: String, scopes: [String], path: RelayPath, tokens: DeviceTokens? = nil) {
         self.deviceId = deviceId
         self.connId = connId
         self.scopes = scopes
         self.path = path
+        self.tokens = tokens
     }
 }
 
@@ -136,21 +145,37 @@ public struct WebSocketRelayConnector: Sendable {
 
     /// Pairs this phone with the Mac named by a `#fragment` QR offer using `Noise_NK`, registering the
     /// phone's static public key. The one-time `pairSecret` travels only inside the encrypted channel.
+    ///
+    /// - Parameters:
+    ///   - stepUpKeyId: with `stepUpPublicKey`, the phone's step-up signing key, registered with the
+    ///     device as the pairing signs it in (`deviceOf` in `src/web/phone-relay.ts`).
+    ///   - stepUpPublicKey: P-256 `SubjectPublicKeyInfo` DER, base64url without padding.
     public func pair(
         offer: ParsedPairingOffer,
         deviceKeypair: X25519Keypair,
         deviceName: String,
-        platform: String = "ios"
+        platform: String = "ios",
+        stepUpKeyId: String? = nil,
+        stepUpPublicKey: String? = nil
     ) async throws -> PairingResult {
+        // The server registers the step-up key from both fields or neither: half a registration is
+        // refused here, before a socket is opened and the one-time offer spent.
+        if (stepUpKeyId == nil) != (stepUpPublicKey == nil) {
+            throw RelayConnectorError.invalidPairingRequest("stepUpKeyId and stepUpPublicKey go together")
+        }
         let endpoint = try RelayEndpoint(offer: offer, deviceKeypair: deviceKeypair)
         return try await withHandshakeDeadline {
             try await self.withChannel(endpoint) { socket, path in
-                let request: [String: Any] = [
+                var request: [String: Any] = [
                     "pairSecret": offer.pairSecret.base64URLEncodedString(),
                     "deviceStaticPub": deviceKeypair.publicKey.base64URLEncodedString(),
                     "deviceName": deviceName,
                     "platform": platform,
                 ]
+                if let stepUpKeyId, let stepUpPublicKey {
+                    request["stepUpKeyId"] = stepUpKeyId
+                    request["stepUpPublicKey"] = stepUpPublicKey
+                }
                 let (message1, state) = try NoiseHandshakes.startNKInitiator(
                     responderStaticPublicKey: offer.hostPublicKey,
                     payload: try JSONSerialization.data(withJSONObject: request)
@@ -162,11 +187,20 @@ public struct WebSocketRelayConnector: Sendable {
                 guard let deviceId = reply["deviceId"] as? String, let connId = reply["connId"] as? String else {
                     throw RelayConnectorError.invalidHandshakePayload
                 }
+                // The pairing answer is where the device's first token pair comes from. A malformed one
+                // is a failed pairing, never a device signed in with no tokens to show.
+                let tokens = try reply["tokens"].map { value -> DeviceTokens in
+                    // `null` or anything but an object is a failed pairing, never an exception the
+                    // serializer raises that nothing here could catch.
+                    guard let object = value as? [String: Any] else { throw RelayConnectorError.invalidHandshakePayload }
+                    return try JSONDecoder().decode(DeviceTokens.self, from: JSONSerialization.data(withJSONObject: object))
+                }
                 return PairingResult(
                     deviceId: deviceId,
                     connId: connId,
                     scopes: (reply["scopes"] as? [String]) ?? [],
-                    path: path
+                    path: path,
+                    tokens: tokens
                 )
             }
         }

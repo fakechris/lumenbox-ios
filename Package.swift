@@ -26,7 +26,8 @@ let package = Package(
             name: "LumenBoxContract"
         ),
         .target(
-            name: "LumenBoxRelay"
+            name: "LumenBoxRelay",
+            dependencies: ["LumenBoxContract"]
         ),
         .target(
             name: "LumenBoxStorage",
@@ -46,7 +47,7 @@ let package = Package(
         ),
         .target(
             name: "LumenBoxAuth",
-            dependencies: ["LumenBoxContract", "LumenBoxStorage", "LumenBoxTransport", "LumenBoxSecurity"]
+            dependencies: ["LumenBoxContract", "LumenBoxRelay", "LumenBoxStorage", "LumenBoxTransport", "LumenBoxSecurity"]
         ),
         .testTarget(
             name: "LumenBoxKitTests",
