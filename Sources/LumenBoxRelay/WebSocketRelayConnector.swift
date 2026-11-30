@@ -189,8 +189,11 @@ public struct WebSocketRelayConnector: Sendable {
                 }
                 // The pairing answer is where the device's first token pair comes from. A malformed one
                 // is a failed pairing, never a device signed in with no tokens to show.
-                let tokens = try reply["tokens"].map { value in
-                    try JSONDecoder().decode(DeviceTokens.self, from: JSONSerialization.data(withJSONObject: value))
+                let tokens = try reply["tokens"].map { value -> DeviceTokens in
+                    // `null` or anything but an object is a failed pairing, never an exception the
+                    // serializer raises that nothing here could catch.
+                    guard let object = value as? [String: Any] else { throw RelayConnectorError.invalidHandshakePayload }
+                    return try JSONDecoder().decode(DeviceTokens.self, from: JSONSerialization.data(withJSONObject: object))
                 }
                 return PairingResult(
                     deviceId: deviceId,

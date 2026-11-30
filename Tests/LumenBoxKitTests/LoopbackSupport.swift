@@ -536,7 +536,7 @@ actor LoopbackRelayHost {
                 var reply: [String: Any] = ["deviceId": deviceId, "connId": "conn_\(deviceId)", "scopes": ["agents:read", "work:decide"]]
                 if let frame = signsInWith {
                     frame.recordPairing(request)
-                    reply["tokens"] = frame.tokens()
+                    reply["tokens"] = frame.nullTokens ? NSNull() : frame.tokens(deviceId: deviceId)
                 }
                 return try JSONSerialization.data(withJSONObject: reply)
             }
@@ -649,9 +649,13 @@ final class LoopbackClientApiFrame: @unchecked Sendable {
     private var refresh = "lbxr_1"
     private var generation = 1
     private var spentRefreshTokens: Set<String> = []
-    private var answeredAttempts: [String: [String: Any]] = [:]
+    /// What an attempt was answered, by its `Idempotency-Key` and the refresh token it presented.
+    private var answeredAttempts: [String: (token: String, pair: [String: Any])] = [:]
     private var accessExpired = false
     private var deviceRemoved = false
+
+    /// Whether the pairing answer says `"tokens": null`, as a Mac with nothing to show would.
+    var nullTokens = false
 
     /// - Parameter now: the clock the token times are written against, so a test can let them pass.
     init(signsIn: Bool = true, now: @escaping @Sendable () -> Date = Date.init) {
@@ -684,13 +688,22 @@ final class LoopbackClientApiFrame: @unchecked Sendable {
         lock.withLock { deviceRemoved = true }
     }
 
+    /// The person paired the phone again: its credentials are admitted once more.
+    func readmitDevice() {
+        lock.withLock { deviceRemoved = false }
+    }
+
     func recordPairing(_ request: [String: Any]) {
         lock.withLock { pairings.append(request) }
     }
 
     /// `tokensOf(tokens, now)`: the pair the device currently holds.
-    func tokens() -> [String: Any] {
-        lock.withLock { tokensLocked() }
+    func tokens(deviceId: String = "dev_1") -> [String: Any] {
+        lock.withLock {
+            var pair = tokensLocked()
+            pair["deviceId"] = deviceId
+            return pair
+        }
     }
 
     /// The host's handlers: every request and stream of a session goes through the frame.
@@ -760,17 +773,18 @@ final class LoopbackClientApiFrame: @unchecked Sendable {
             (200, (try? JSONSerialization.data(withJSONObject: pair)) ?? Data())
         }
         if presented == refresh {
-            if let answered = answeredAttempts[key] { return ok(answered) }
+            if let answered = answeredAttempts[key], answered.token == presented { return ok(answered.pair) }
             spentRefreshTokens.insert(refresh)
             generation += 1
             access = "lbxd_\(generation)"
             refresh = "lbxr_\(generation)"
             accessExpired = false
             let pair = tokensLocked()
-            answeredAttempts[key] = pair
+            answeredAttempts[key] = (presented, pair)
             return ok(pair)
         }
-        if let answered = answeredAttempts[key] { return ok(answered) }
+        // Spent under some other key: answered again only as the attempt, key and token, that spent it was.
+        if let answered = answeredAttempts[key], answered.token == presented { return ok(answered.pair) }
         return spentRefreshTokens.contains(presented) ? (409, errorBody("refresh-superseded")) : (401, errorBody("api-credential-invalid"))
     }
 

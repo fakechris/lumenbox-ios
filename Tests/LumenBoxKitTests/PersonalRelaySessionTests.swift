@@ -226,15 +226,15 @@ struct PersonalRelaySessionTests {
         #expect(response.statusCode == 200)
 
         let after = Array(world.frame.allRequests.dropFirst(before))
+        // The request once with the stopped bearer, the refresh, and the request once more with the
+        // new one: nothing else.
+        #expect(after.map { "\($0.method) \($0.path) \(authorization($0.headers) ?? "-")" } == [
+            "GET /api/v1/changes Bearer lbxd_1", "POST /api/v1/auth/refresh -", "GET /api/v1/changes Bearer lbxd_2",
+        ])
         // The refresh is the credential: it carries no bearer, and a persisted `Idempotency-Key`.
         let refresh = try #require(after.first { $0.path == "/api/v1/auth/refresh" })
-        #expect(refresh.method == "POST")
         #expect(try json(refresh.body)["refreshToken"] as? String == "lbxr_1")
         #expect(header("idempotency-key", refresh.headers)?.isEmpty == false)
-        #expect(authorization(refresh.headers) == nil)
-        // The request that was refused went again, with what the refresh was answered.
-        let retried = try #require(after.last { $0.path == "/api/v1/changes" })
-        #expect(authorization(retried.headers) == "Bearer lbxd_2")
         // And the pair turned over where it is kept.
         #expect(try world.store.readRefreshToken(forConnectionId: "personal-mac") == "lbxr_2")
     }
@@ -283,6 +283,8 @@ struct PersonalRelaySessionTests {
         let stream = try await session.openStream(
             VirtualStreamRequest(target: .events, path: "/api/v1/events", headers: ["accept": "text/event-stream", "last-event-id": "6"])
         )
+        // The host acknowledges the stream before its handler records it.
+        try await waitUntil { !world.frame.streamRequests.isEmpty }
         let opened = try #require(world.frame.streamRequests.first)
         #expect(opened.target == .events)
         #expect(authorization(opened.headers) == "Bearer lbxd_1")
@@ -381,6 +383,8 @@ struct PersonalRelaySessionTests {
         )
         #expect(paired.deviceId == "dev_2")
         #expect(try world.store.readRefreshToken(forConnectionId: "personal-mac") == "lbxr_1")
+        let deviceId = await session.deviceId
+        #expect(deviceId == "dev_2", "the credential is the one the Mac issued for the device that paired")
     }
 
     @Test("A pairing whose credential is gone is paired over, not refused as already paired")
@@ -402,6 +406,100 @@ struct PersonalRelaySessionTests {
         #expect(paired.signedIn)
         #expect(paired.deviceId == "dev_2")
         #expect(try world.store.readRefreshToken(forConnectionId: "personal-mac") == "lbxr_1")
+        let deviceId = await session.deviceId
+        #expect(deviceId == "dev_2")
+    }
+
+    @Test("A Mac that signed this device in, and holds one with no credential left, is paired again rather than talked to without a bearer")
+    func lostCredentialIsNotTalkedToWithoutABearer() async throws {
+        let world = try await makeWorld()
+        defer { Task { await self.tearDown(world) } }
+        let (session, _) = try await paired(world)
+
+        // The sign-in's credential is gone while the session is open.
+        try world.keychain.remove(namespace: "conn.personal-mac", key: "refreshToken")
+        await #expect(throws: PersonalRelaySession.SessionError.credentialLost) { _ = try await session.transport() }
+        await #expect(throws: PersonalRelaySession.SessionError.credentialLost) {
+            _ = try await session.openStream(VirtualStreamRequest(target: .events, path: "/api/v1/events", headers: [:]))
+        }
+
+        // And a session cannot be opened for it until it is paired again: the pairing is forgotten.
+        await session.disconnect()
+        await #expect(throws: PersonalRelaySession.SessionError.credentialLost) { try await session.connect() }
+        let state = await session.state
+        #expect(state == .unpaired)
+        #expect(world.store.connection(byId: "personal-mac") == nil)
+    }
+
+    @Test("After the Mac removed this device, pairing again gets a sign-in of its own")
+    func pairingAfterRemovalWorks() async throws {
+        let world = try await makeWorld()
+        defer { Task { await self.tearDown(world) } }
+        let (session, _) = try await paired(world)
+        let transport = try await session.transport()
+
+        world.frame.removeDevice()
+        await #expect(throws: ApiErrorEnvelope.self) { _ = try await transport.send(TransportRequest(method: "GET", path: "/api/v1/me")) }
+        for _ in 0..<500 where await session.state != .unpaired {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+
+        // The old sign-in is over for good, and says so; the new pairing is not adopted into it.
+        let events = await session.deviceEvents()
+        var iterator = try #require(events).makeAsyncIterator()
+        let event = await iterator.next()
+        #expect(event == .ended(reason: .accessRemoved, wipeComplete: true))
+
+        world.frame.readmitDevice()
+        let fresh = Data(repeating: 0x7c, count: 32)
+        await world.host.rearmPairing(secret: fresh)
+        let paired = try await session.pair(
+            offerURI: try await offerURI(world, secret: fresh),
+            displayName: "Studio MacBook Pro",
+            deviceName: "Loopback iPhone",
+            stepUp: nil
+        )
+        #expect(paired.deviceId == "dev_2")
+        try await session.connect()
+        let deviceId = await session.deviceId
+        #expect(deviceId == "dev_2")
+        let again = try await session.transport()
+        let response = try await again.send(TransportRequest(method: "GET", path: "/api/v1/me"))
+        #expect(response.statusCode == 200)
+        #expect(authorization(try #require(world.frame.allRequests.last).headers) == "Bearer lbxd_1")
+    }
+
+    @Test("Two pairings begun at once do not both spend their offer for this one installation")
+    func concurrentPairingsAreSerialized() async throws {
+        let world = try await makeWorld()
+        defer { Task { await self.tearDown(world) } }
+        let session = makeSession(world)
+        let uri = try await offerURI(world)
+        let first = Task { try await session.pair(offerURI: uri, displayName: "Studio MacBook Pro", deviceName: "Loopback iPhone", stepUp: nil) }
+        let second = Task { try await session.pair(offerURI: uri, displayName: "Studio MacBook Pro", deviceName: "Loopback iPhone", stepUp: nil) }
+        var outcomes: [Result<PersonalRelaySession.Paired, Error>] = []
+        for task in [first, second] { outcomes.append(await task.result) }
+        let successes = outcomes.filter { if case .success = $0 { return true } else { return false } }
+        #expect(successes.count == 1, "one pairing stands")
+        let refused = outcomes.compactMap { result -> PersonalRelaySession.SessionError? in
+            if case .failure(let error) = result { return error as? PersonalRelaySession.SessionError } else { return nil }
+        }
+        #expect(refused == [.pairingInProgress] || refused == [.alreadyPaired])
+        #expect(world.frame.pairRequests.count == 1, "one offer spent")
+    }
+
+    @Test("A pairing answer whose tokens are null fails the pairing, and crashes nothing")
+    func nullTokensFailThePairing() async throws {
+        let world = try await makeWorld()
+        defer { Task { await self.tearDown(world) } }
+        world.frame.nullTokens = true
+        let session = makeSession(world)
+        await #expect(throws: RelayConnectorError.invalidHandshakePayload) {
+            try await session.pair(offerURI: try await self.offerURI(world), displayName: "Studio MacBook Pro", deviceName: "Loopback iPhone", stepUp: nil)
+        }
+        #expect(world.store.connection(byId: "personal-mac") == nil)
+        let state = await session.state
+        #expect(state == .unpaired)
     }
 
     @Test("Unpairing forgets the Mac on this phone: session, credential, endpoint and entry in the list")
