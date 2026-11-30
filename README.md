@@ -29,6 +29,16 @@ Scripts/sync-contract.sh <tag-or-commit> [path-to-lumenbox-checkout]
 
 then change `packageVersion` with it, add what the package grew, and run the tests. `ContractVectorsTests` replays the package's Noise handshakes, record framing and one whole multiplexer exchange through this client's own code, byte for byte against what the server's implementation produced.
 
+## The pairing link
+
+`Tests/LumenBoxKitTests/Fixtures/pairing-offer-vectors.json` holds pairing links (`lumenbox://pair#…`) minted by the server's own `PairingOfferManager.mintOffer` and read by its own `parsePairingOfferUri` (`src/mobile-relay/pairing.ts`); `PairingOfferVectorTests` reads each one with this client and expects what the server read. The link is not part of the contract package, and the hand-written links in `PairingOfferTests` only show what this client makes of each part; these show it makes the same thing out of what the server writes. `serverCommit` in the file is the pin. To follow a newer server:
+
+```bash
+Scripts/sync-pairing-vectors.sh <tag-or-commit> [path-to-lumenbox-checkout]
+```
+
+It needs Node 22.18 or later and nothing else: the two server files use Node's built-ins only and are exported with `git archive`, so the server is not built. The Mac's randomness is replaced by a fixed stream, so the same commit gives the same file; when the server changes the link, the difference in the file is what `ParsedPairingOffer.parse` has to follow.
+
 ## Verification
 
 ```bash

@@ -1,0 +1,160 @@
+{
+  "serverCommit": "46f78027b584653c1d88d1734f16bea97fa28384",
+  "source": [
+    "src/mobile-relay/pairing.ts",
+    "src/mobile-relay/noise.ts"
+  ],
+  "regeneratedBy": "sync-pairing-vectors.sh",
+  "vectors": [
+    {
+      "name": "no direct address, as the Mac's web pairing mints it",
+      "mint": {
+        "hostPublicKey": "B6N8vBQgk8i3VdwbEOhstCY3StFqqFPtC9_AsrhtHHw",
+        "relayUrl": "wss://relay.example.net/v1",
+        "routeId": "host_kCam1q7QxAab12Cd"
+      },
+      "uri": "lumenbox://pair#hostPub=B6N8vBQgk8i3VdwbEOhstCY3StFqqFPtC9_AsrhtHHw&relay=wss%3A%2F%2Frelay.example.net%2Fv1&route=host_kCam1q7QxAab12Cd&pairSecret=NmthUENDaGVyTk06Q8syrxJzCt48wU2VTr9d96wX8F1PAA__qFqz05aIEWU",
+      "expected": {
+        "hostPublicKey": "B6N8vBQgk8i3VdwbEOhstCY3StFqqFPtC9_AsrhtHHw",
+        "relayUrl": "wss://relay.example.net/v1",
+        "routeId": "host_kCam1q7QxAab12Cd",
+        "pairSecret": "NmthUENDaGVyTk06Q8syrxJzCt48wU2VTr9d96wX8F1PAA__qFqz05aIEWU",
+        "directUrls": []
+      }
+    },
+    {
+      "name": "one LAN address",
+      "mint": {
+        "hostPublicKey": "WGmv9FBUlzLLqu1eXfmzCm2jHLDldCutWtShp2jxpns",
+        "relayUrl": "wss://relay.example.net/v1",
+        "routeId": "host_Lx0Pz9QwErTyUi34",
+        "directUrls": [
+          "ws://studio-mac.local:8412/direct"
+        ]
+      },
+      "uri": "lumenbox://pair#hostPub=WGmv9FBUlzLLqu1eXfmzCm2jHLDldCutWtShp2jxpns&relay=wss%3A%2F%2Frelay.example.net%2Fv1&route=host_Lx0Pz9QwErTyUi34&pairSecret=aFc5dDZ2cmxKam86Tv4tYN8Nkyu3VIhaQsmnqGlKTXcrFwX5Xp-t393_UOQ&direct=ws%3A%2F%2Fstudio-mac.local%3A8412%2Fdirect",
+      "expected": {
+        "hostPublicKey": "WGmv9FBUlzLLqu1eXfmzCm2jHLDldCutWtShp2jxpns",
+        "relayUrl": "wss://relay.example.net/v1",
+        "routeId": "host_Lx0Pz9QwErTyUi34",
+        "pairSecret": "aFc5dDZ2cmxKam86Tv4tYN8Nkyu3VIhaQsmnqGlKTXcrFwX5Xp-t393_UOQ",
+        "directUrls": [
+          "ws://studio-mac.local:8412/direct"
+        ]
+      }
+    },
+    {
+      "name": "a LAN address and a tailnet address",
+      "mint": {
+        "hostPublicKey": "ZLEBsdC-WocEvQePmJUAH8A-jp-VIvGI3RKNmEbUhGY",
+        "relayUrl": "wss://relay.example.net/v1",
+        "routeId": "host_MnBvCxZAsdfGh567",
+        "directUrls": [
+          "ws://studio-mac.local:8412/direct",
+          "wss://mac.example.net/direct"
+        ]
+      },
+      "uri": "lumenbox://pair#hostPub=ZLEBsdC-WocEvQePmJUAH8A-jp-VIvGI3RKNmEbUhGY&relay=wss%3A%2F%2Frelay.example.net%2Fv1&route=host_MnBvCxZAsdfGh567&pairSecret=bVBnYlg5UWkzZ2863DH-_ZQlgt8-K4oNu6TtbWXKntf7EzVYweeU1B6-AFE&direct=ws%3A%2F%2Fstudio-mac.local%3A8412%2Fdirect%2Cwss%3A%2F%2Fmac.example.net%2Fdirect",
+      "expected": {
+        "hostPublicKey": "ZLEBsdC-WocEvQePmJUAH8A-jp-VIvGI3RKNmEbUhGY",
+        "relayUrl": "wss://relay.example.net/v1",
+        "routeId": "host_MnBvCxZAsdfGh567",
+        "pairSecret": "bVBnYlg5UWkzZ2863DH-_ZQlgt8-K4oNu6TtbWXKntf7EzVYweeU1B6-AFE",
+        "directUrls": [
+          "ws://studio-mac.local:8412/direct",
+          "wss://mac.example.net/direct"
+        ]
+      }
+    },
+    {
+      "name": "an address the phone is to drop, and an empty one, among the rest",
+      "mint": {
+        "hostPublicKey": "JE_juWPomd0pW6_84kjTUw86mnR5ugYwAmgOv-etrUk",
+        "relayUrl": "wss://relay.example.net/v1",
+        "routeId": "host_QwErTyUiOpAsDf78",
+        "directUrls": [
+          "ws://studio-mac.local:8412/direct",
+          "https://mac.example.net/",
+          "",
+          "wss://mac.example.net/direct"
+        ]
+      },
+      "uri": "lumenbox://pair#hostPub=JE_juWPomd0pW6_84kjTUw86mnR5ugYwAmgOv-etrUk&relay=wss%3A%2F%2Frelay.example.net%2Fv1&route=host_QwErTyUiOpAsDf78&pairSecret=bWlNU0xzc3hZLUU62kZZZAX67X0tZS4_3MGs55L4FLkMJb2n9OI6MmLql3k&direct=ws%3A%2F%2Fstudio-mac.local%3A8412%2Fdirect%2Chttps%3A%2F%2Fmac.example.net%2F%2C%2Cwss%3A%2F%2Fmac.example.net%2Fdirect",
+      "expected": {
+        "hostPublicKey": "JE_juWPomd0pW6_84kjTUw86mnR5ugYwAmgOv-etrUk",
+        "relayUrl": "wss://relay.example.net/v1",
+        "routeId": "host_QwErTyUiOpAsDf78",
+        "pairSecret": "bWlNU0xzc3hZLUU62kZZZAX67X0tZS4_3MGs55L4FLkMJb2n9OI6MmLql3k",
+        "directUrls": [
+          "ws://studio-mac.local:8412/direct",
+          "wss://mac.example.net/direct"
+        ]
+      }
+    },
+    {
+      "name": "a relay with a port and a path, and a tailnet address with a port",
+      "mint": {
+        "hostPublicKey": "iDGGuAC0HVzwQpaV2ps8xPMo680YSm5IL6V4wQPwbHc",
+        "relayUrl": "wss://relay.example.net:8443/lumenbox-relay/v1",
+        "routeId": "host_ZxCv-Bn_Mqwertyu",
+        "directUrls": [
+          "wss://mac.example.net:8443/direct"
+        ]
+      },
+      "uri": "lumenbox://pair#hostPub=iDGGuAC0HVzwQpaV2ps8xPMo680YSm5IL6V4wQPwbHc&relay=wss%3A%2F%2Frelay.example.net%3A8443%2Flumenbox-relay%2Fv1&route=host_ZxCv-Bn_Mqwertyu&pairSecret=NkZJb3VIZ1QxcU069z0hiD-oc44lJRBQWlNTJpiGd2SapYSZqWKT1BCO--M&direct=wss%3A%2F%2Fmac.example.net%3A8443%2Fdirect",
+      "expected": {
+        "hostPublicKey": "iDGGuAC0HVzwQpaV2ps8xPMo680YSm5IL6V4wQPwbHc",
+        "relayUrl": "wss://relay.example.net:8443/lumenbox-relay/v1",
+        "routeId": "host_ZxCv-Bn_Mqwertyu",
+        "pairSecret": "NkZJb3VIZ1QxcU069z0hiD-oc44lJRBQWlNTJpiGd2SapYSZqWKT1BCO--M",
+        "directUrls": [
+          "wss://mac.example.net:8443/direct"
+        ]
+      }
+    },
+    {
+      "name": "an address with spaces around it, which the server trims",
+      "mint": {
+        "hostPublicKey": "rUOL-uMfbAk9YdQzklXqeYCSyfrdB7l4J_Swrp3ufBw",
+        "relayUrl": "wss://relay.example.net/v1",
+        "routeId": "host_PlMnKoijBvCxZ987",
+        "directUrls": [
+          "ws://studio-mac.local:8412/direct",
+          " wss://mac.example.net/direct "
+        ]
+      },
+      "uri": "lumenbox://pair#hostPub=rUOL-uMfbAk9YdQzklXqeYCSyfrdB7l4J_Swrp3ufBw&relay=wss%3A%2F%2Frelay.example.net%2Fv1&route=host_PlMnKoijBvCxZ987&pairSecret=VTBBSEoxTXVUSG86rRnzECtKcu9tSFiTDX5q2E5iRh74guB0jZduThejJ-Q&direct=ws%3A%2F%2Fstudio-mac.local%3A8412%2Fdirect%2C+wss%3A%2F%2Fmac.example.net%2Fdirect+",
+      "expected": {
+        "hostPublicKey": "rUOL-uMfbAk9YdQzklXqeYCSyfrdB7l4J_Swrp3ufBw",
+        "relayUrl": "wss://relay.example.net/v1",
+        "routeId": "host_PlMnKoijBvCxZ987",
+        "pairSecret": "VTBBSEoxTXVUSG86rRnzECtKcu9tSFiTDX5q2E5iRh74guB0jZduThejJ-Q",
+        "directUrls": [
+          "ws://studio-mac.local:8412/direct",
+          "wss://mac.example.net/direct"
+        ]
+      }
+    },
+    {
+      "name": "an address with a query string of its own",
+      "mint": {
+        "hostPublicKey": "OlU9dHktcn76m5pM3j2hrZPxotDAnLY5saPA_aFMviQ",
+        "relayUrl": "wss://relay.example.net/v1",
+        "routeId": "host_QaZxSwCdEfVgBg654",
+        "directUrls": [
+          "wss://mac.example.net/direct?token=a%2Bb&v=1"
+        ]
+      },
+      "uri": "lumenbox://pair#hostPub=OlU9dHktcn76m5pM3j2hrZPxotDAnLY5saPA_aFMviQ&relay=wss%3A%2F%2Frelay.example.net%2Fv1&route=host_QaZxSwCdEfVgBg654&pairSecret=eUxpZW95MUE2ZW86Pz6g7t_Od8P33Kb7J6iB32YW0vhW478Scx-FOPTH_Rk&direct=wss%3A%2F%2Fmac.example.net%2Fdirect%3Ftoken%3Da%252Bb%26v%3D1",
+      "expected": {
+        "hostPublicKey": "OlU9dHktcn76m5pM3j2hrZPxotDAnLY5saPA_aFMviQ",
+        "relayUrl": "wss://relay.example.net/v1",
+        "routeId": "host_QaZxSwCdEfVgBg654",
+        "pairSecret": "eUxpZW95MUE2ZW86Pz6g7t_Od8P33Kb7J6iB32YW0vhW478Scx-FOPTH_Rk",
+        "directUrls": [
+          "wss://mac.example.net/direct?token=a%2Bb&v=1"
+        ]
+      }
+    }
+  ]
+}
