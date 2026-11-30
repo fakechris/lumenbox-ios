@@ -108,7 +108,7 @@ public final class PersonalMacFlow {
     }
 
     /// A second, two, four, eight… up to a minute, then a minute between attempts.
-    public static func backoff(attempt: Int) -> TimeInterval {
+    public nonisolated static func backoff(attempt: Int) -> TimeInterval {
         min(60, pow(2, Double(max(0, min(attempt, 7) - 1))))
     }
 
