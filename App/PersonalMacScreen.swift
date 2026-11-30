@@ -1,0 +1,257 @@
+import LumenBoxAuth
+import LumenBoxContract
+import LumenBoxRelay
+import SwiftUI
+import UIKit
+
+/// Pairing a personal Mac by the QR code it shows (`docs/110 §3.1`, `§3.2`): the camera reads it,
+/// the `Noise_NK` pairing signs this phone in, and the first `Noise_IK` session follows. Everything
+/// it shows is `flow.phase`.
+struct PersonalMacPairingScreen: View {
+    @Bindable var flow: PersonalMacFlow
+    let onPaired: () -> Void
+
+    @Environment(\.dismiss) private var dismiss
+    /// Why the camera is not reading, when it is not.
+    @State private var camera: PairingCamera.Event?
+    @State private var manualLink = ""
+    @FocusState private var manualLinkFocused: Bool
+
+    var body: some View {
+        content
+            .navigationTitle("Pair a personal Mac")
+        .navigationBarTitleDisplayMode(.inline)
+        .toolbar {
+            ToolbarItem(placement: .cancellationAction) {
+                Button("Cancel") { dismiss() }
+            }
+        }
+        .onChange(of: flow.phase) { _, phase in
+            switch phase {
+            case .reconnecting, .online, .sleeping:
+                // The Mac is in the list; the sheet has nothing more to show.
+                onPaired()
+                dismiss()
+            case .scanning, .pairing:
+                break
+            }
+        }
+            .onDisappear {
+                // The problem was for this sheet; the next one starts clean.
+                flow.retry()
+            }
+    }
+
+    @ViewBuilder
+    private var content: some View {
+        switch flow.phase {
+        case .scanning(let problem):
+            scanning(problem)
+        case .pairing:
+            VStack(spacing: 8) {
+                ProgressView("Pairing with the Mac…")
+                Text("The code is spent on this pairing; it takes a moment.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+        case .reconnecting, .online, .sleeping:
+            ContentUnavailableView(
+                "Paired",
+                systemImage: "checkmark.circle",
+                description: Text("The Mac is in your list.")
+            )
+        }
+    }
+
+    // MARK: - Scanning
+
+    private func scanning(_ problem: PersonalMacFlow.Problem?) -> some View {
+        List {
+            Section {
+                cameraView
+                    .frame(height: 280)
+                    .listRowInsets(EdgeInsets())
+            } footer: {
+                Text("On the Mac, choose “Connect a phone” and show its QR code here. The code works once, for two minutes.")
+            }
+            if let problem {
+                Section {
+                    Label(problem.message, systemImage: "exclamationmark.triangle")
+                        .foregroundStyle(.secondary)
+                    Button("Try again") { flow.retry() }
+                }
+            }
+            Section {
+                DisclosureGroup("No camera? Enter the link") {
+                    TextField("lumenbox://pair#…", text: $manualLink)
+                        .textInputAutocapitalization(.never)
+                        .autocorrectionDisabled()
+                        .keyboardType(.URL)
+                        .focused($manualLinkFocused)
+                    Button("Pair") {
+                        manualLinkFocused = false
+                        Task { await flow.scan(manualLink) }
+                    }
+                    .disabled(manualLink.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                }
+            }
+        }
+    }
+
+    @ViewBuilder
+    private var cameraView: some View {
+        switch camera {
+        case nil:
+            PairingCamera { event in
+                switch event {
+                case .code(let code):
+                    Task { await flow.scan(code) }
+                case .unavailable, .denied:
+                    camera = event
+                }
+            }
+        case .denied:
+            ContentUnavailableView {
+                Label("The camera is off for LumenBox", systemImage: "video.slash")
+            } description: {
+                Text("Allow it in Settings, or enter the link below.")
+            } actions: {
+                Button("Open Settings") {
+                    if let url = URL(string: UIApplication.openSettingsURLString) {
+                        UIApplication.shared.open(url)
+                    }
+                }
+            }
+        case .unavailable(let message):
+            ContentUnavailableView(
+                "No camera",
+                systemImage: "video.slash",
+                description: Text(message + " Enter the link below.")
+            )
+        case .code:
+            EmptyView()
+        }
+    }
+}
+
+/// The personal Mac on this phone (`docs/110 §3`): whether it is awake, with when it was last seen
+/// if it is not; what it has waiting — read from the encrypted cache while it sleeps (`§3.3`) —
+/// and forgetting it. Only the count of what waits ever reaches the list of installations.
+struct PersonalMacScreen: View {
+    @Environment(AppModel.self) private var model
+    @Environment(\.dismiss) private var dismiss
+    @State private var confirmingForget = false
+
+    private var flow: PersonalMacFlow { model.personal }
+
+    var body: some View {
+        List {
+            Section {
+                status
+            }
+            Section {
+                let items = flow.cachedInbox()
+                if items.isEmpty {
+                    Text(flow.isAsleepOrAway ? "Nothing was waiting when the Mac was last seen." : "Nothing is waiting.")
+                        .foregroundStyle(.secondary)
+                }
+                ForEach(items) { item in
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(item.title)
+                        Text(item.detail)
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                    .accessibilityValue(item.decision ? "Needs your decision" : "To know")
+                }
+            } header: {
+                Text(flow.needsYouCount == 1 ? "Needs you · 1" : "Needs you · \(flow.needsYouCount)")
+            } footer: {
+                Text(flow.isAsleepOrAway
+                    ? "What was waiting when the Mac was last seen, from this phone's own encrypted copy."
+                    : "Approving and answering from here is not built yet; open the Mac for those.")
+            }
+            Section {
+                Button("Forget this Mac", role: .destructive) {
+                    confirmingForget = true
+                }
+            } footer: {
+                Text("The Mac stays as it is; this phone pairs again to reach it.")
+            }
+        }
+        .navigationTitle(flow.displayName ?? "Personal Mac")
+        .navigationBarTitleDisplayMode(.inline)
+        .task { await flow.refresh() }
+        .refreshable { await flow.refresh() }
+        .onChange(of: model.installations, initial: false) { _, installations in
+            if !installations.contains(where: { $0.kind == .personalMac }) { dismiss() }
+        }
+        .confirmationDialog(
+            "Forget this Mac?",
+            isPresented: Binding(get: { confirmingForget }, set: { if !$0 { confirmingForget = false } }),
+            titleVisibility: .visible
+        ) {
+            Button("Forget", role: .destructive) {
+                Task {
+                    await flow.unpair()
+                    model.reload()
+                }
+            }
+            Button("Cancel", role: .cancel) { confirmingForget = false }
+        } message: {
+            Text("Its session, credential and encrypted cache are removed from this phone.")
+        }
+    }
+
+    /// The banner (`docs/110 §3.3`): asleep since it was last seen, reaching it again, or connected.
+    @ViewBuilder
+    private var status: some View {
+        switch flow.phase {
+        case .sleeping(let lastSeenAt, _):
+            Label {
+                LabeledContent("The Mac is asleep") {
+                    Text("last seen " + Self.when(lastSeenAt))
+                }
+            } icon: {
+                Image(systemName: "moon.zzz")
+            }
+        case .reconnecting(let lastSeenAt):
+            Label {
+                LabeledContent("Reaching the Mac…") {
+                    if let lastSeenAt {
+                        Text("last seen " + Self.when(lastSeenAt))
+                    }
+                }
+            } icon: {
+                Image(systemName: "arrow.triangle.2.circlepath")
+            }
+        case .online(let path):
+            Label {
+                LabeledContent("Connected") {
+                    Text(path == .direct ? "on its network" : "through the relay")
+                }
+            } icon: {
+                Image(systemName: "checkmark.circle")
+            }
+        case .scanning(let problem):
+            Label(problem?.message ?? "Not paired", systemImage: "questionmark.circle")
+        case .pairing:
+            Label("Pairing…", systemImage: "person.crop.rectangle.badge.plus")
+        }
+    }
+
+    private static func when(_ iso: String) -> String {
+        guard let date = APITime.parse(iso) else { return iso }
+        return date.formatted(.relative(presentation: .named))
+    }
+}
+
+extension PersonalMacFlow {
+    /// Nothing can be asked of the Mac right now, so what it had is read from the cache.
+    var isAsleepOrAway: Bool {
+        switch phase {
+        case .sleeping, .reconnecting: true
+        case .scanning, .pairing, .online: false
+        }
+    }
+}

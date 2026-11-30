@@ -31,7 +31,12 @@ struct LumenBoxApp: App {
 struct InstallationsRootView: View {
     @Environment(AppModel.self) private var model
     @State private var signInSheet: SignInSheet?
+    @State private var pairingMac = false
     @State private var removing: InstallationConnection?
+
+    private var hasPersonalMac: Bool {
+        model.installations.contains { $0.kind == .personalMac }
+    }
 
     var body: some View {
         NavigationStack {
@@ -39,21 +44,23 @@ struct InstallationsRootView: View {
                 Section {
                     ForEach(model.installations) { installation in
                         NavigationLink(value: installation) {
-                            VStack(alignment: .leading, spacing: 2) {
-                                Text(installation.displayName)
-                                Text(installation.kind == .personalMac ? "Personal Mac" : installation.serverOriginOrRelayURL)
-                                    .font(.caption)
-                                    .foregroundStyle(.secondary)
-                            }
+                            row(installation)
                         }
                     }
                     .onDelete { offsets in
                         removing = offsets.first.map { model.installations[$0] }
                     }
                 } footer: {
-                    Text("Swipe left to remove an installation.")
+                    Text("The number is what waits on you there; swipe left to remove an installation.")
                 }
                 Section {
+                    if !hasPersonalMac {
+                        Button {
+                            pairingMac = true
+                        } label: {
+                            Label("Pair a personal Mac", systemImage: "desktopcomputer")
+                        }
+                    }
                     Button {
                         signInSheet = SignInSheet(flow: model.makeFlow())
                     } label: {
@@ -74,7 +81,20 @@ struct InstallationsRootView: View {
             }
             .navigationTitle("LumenBox")
             .navigationDestination(for: InstallationConnection.self) { installation in
-                InstallationScreen(installation: installation)
+                switch installation.kind {
+                case .personalMac:
+                    PersonalMacScreen()
+                case .organisation:
+                    InstallationScreen(installation: installation)
+                }
+            }
+            .sheet(isPresented: $pairingMac) {
+                NavigationStack {
+                    PersonalMacPairingScreen(flow: model.personal) {
+                        model.reload()
+                    }
+                }
+                .onDisappear { model.reload() }
             }
             .sheet(item: $signInSheet) { sheet in
                 NavigationStack {
@@ -98,10 +118,58 @@ struct InstallationsRootView: View {
             .onAppear {
                 model.reload()
             }
+            // The Mac is paired, or gone: the list follows.
+            .onChange(of: model.personal.phase) { _, _ in
+                model.reload()
+            }
             .onOpenURL { url in
                 // `lumenbox://pair#…`: the QR code a signed-in page showed for this phone.
                 signInSheet = model.open(url)
             }
         }
+    }
+
+    /// An installation as the list shows it (`docs/95 §4`, `docs/110 §0.2`): its name, how it is
+    /// reached, and only the number of what waits there — never what.
+    private func row(_ installation: InstallationConnection) -> some View {
+        HStack(spacing: 10) {
+            VStack(alignment: .leading, spacing: 2) {
+                Text(installation.displayName)
+                Text(status(installation))
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+            Spacer(minLength: 0)
+            if installation.needsYouCount > 0 {
+                Text(installation.needsYouCount.formatted())
+                    .font(.caption.weight(.semibold))
+                    .monospacedDigit()
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 3)
+                    .background(.fill.tertiary, in: Capsule())
+                    .accessibilityLabel("\(installation.needsYouCount) waiting")
+            }
+        }
+    }
+
+    private func status(_ installation: InstallationConnection) -> String {
+        if installation.kind == .organisation {
+            return installation.serverOriginOrRelayURL
+        }
+        switch model.personal.phase {
+        case .online(let path):
+            return path == .direct ? "Personal Mac · connected on its network" : "Personal Mac · connected through the relay"
+        case .sleeping(let lastSeenAt, _):
+            return "Personal Mac · asleep, last seen " + relative(lastSeenAt)
+        case .reconnecting(let lastSeenAt):
+            return "Personal Mac · reaching it again" + (lastSeenAt.map { ", last seen " + relative($0) } ?? "")
+        case .scanning, .pairing:
+            return "Personal Mac"
+        }
+    }
+
+    private func relative(_ iso: String) -> String {
+        guard let date = APITime.parse(iso) else { return iso }
+        return date.formatted(.relative(presentation: .named))
     }
 }
