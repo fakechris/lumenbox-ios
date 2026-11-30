@@ -75,7 +75,8 @@ struct PersonalMacFlowTests {
     }
 
     /// A flow over a fresh session of this phone's store: what the app makes at launch, or after.
-    private func makeFlow(_ world: World) throws -> PersonalMacFlow {
+    /// - Parameter reconnectDelay: how long a closed session stays closed before one is opened again.
+    private func makeFlow(_ world: World, reconnectDelay: TimeInterval = 0) throws -> PersonalMacFlow {
         PersonalMacFlow(
             session: PersonalRelaySession(
                 store: world.store,
@@ -86,7 +87,7 @@ struct PersonalMacFlowTests {
             store: world.store,
             deviceName: "Loopback iPhone",
             stepUp: try StepUpKeyRegistration(signer: world.signer),
-            reconnectDelay: { _ in 0 }
+            reconnectDelay: { _ in reconnectDelay }
         )
     }
 
@@ -99,6 +100,12 @@ struct PersonalMacFlowTests {
 
     private func online(_ flow: PersonalMacFlow) async throws {
         try await waitUntil { flow.phase == .online(path: .relay) && flow.needsYouCount == 2 }
+    }
+
+    /// With when the Mac was last seen, which the flow reads from what the session wrote down.
+    private func isReconnecting(_ flow: PersonalMacFlow) -> Bool {
+        if case .reconnecting = flow.phase { return true }
+        return false
     }
 
     private func waitUntil(_ condition: @escaping @MainActor () -> Bool) async throws {
@@ -206,6 +213,7 @@ struct PersonalMacFlowTests {
 
         await world.host.broadcastHostSleeping(reason: "lid-close", at: "2026-11-27T20:15:30Z")
         try await waitUntil { flow.phase == .sleeping(lastSeenAt: "2026-11-27T20:15:30Z", reason: "lid-close") }
+        #expect(flow.phase == .sleeping(lastSeenAt: "2026-11-27T20:15:30Z", reason: "lid-close"))
         #expect(flow.needsYouCount == 2)
         #expect(flow.cachedInbox().map(\.id) == ["outbox:dr-1", "question:AY1Mu8aGzG"])
         // Written down, so the app finds it after a relaunch.
@@ -218,20 +226,25 @@ struct PersonalMacFlowTests {
     func sessionsAreKeptOpen() async throws {
         let world = try await makeWorld()
         defer { Task { await self.tearDown(world) } }
-        let flow = try makeFlow(world)
+        // Long enough to see the Mac as reconnecting before it is back.
+        let flow = try makeFlow(world, reconnectDelay: 0.2)
         try await paired(world, flow: flow)
 
         // The socket closes under the session.
         await world.host.abortAllClients()
-        try await waitUntil { flow.phase == .reconnecting(lastSeenAt: nil) }
+        try await waitUntil { self.isReconnecting(flow) }
+        #expect(isReconnecting(flow))
         try await online(flow)
+        #expect(flow.phase == .online(path: .relay))
         let response = try await flow.transport().send(TransportRequest(method: "GET", path: "/api/v1/me"))
         #expect(response.statusCode == 200)
 
         // The relay loses the Mac, and has it back.
         await world.host.tellClientsHostOffline()
-        try await waitUntil { flow.phase == .reconnecting(lastSeenAt: nil) }
+        try await waitUntil { self.isReconnecting(flow) }
+        #expect(isReconnecting(flow))
         try await online(flow)
+        #expect(flow.phase == .online(path: .relay))
 
         // The reconnects wait longer each time, up to a minute.
         #expect(PersonalMacFlow.backoff(attempt: 1) == 1)
@@ -249,6 +262,7 @@ struct PersonalMacFlowTests {
         try await paired(world, flow: first)
         await world.host.broadcastHostSleeping(reason: "suspend", at: "2026-11-27T21:00:00Z")
         try await waitUntil { first.phase == .sleeping(lastSeenAt: "2026-11-27T21:00:00Z", reason: "suspend") }
+        #expect(first.phase == .sleeping(lastSeenAt: "2026-11-27T21:00:00Z", reason: "suspend"))
 
         // The app's process is gone, and with it the session; the list, the count and the status stay.
         let relaunched = try makeFlow(world)
@@ -282,6 +296,7 @@ struct PersonalMacFlowTests {
         )
         await flow.scan(next)
         try await waitUntil { flow.phase == .online(path: .relay) }
+        #expect(flow.phase == .online(path: .relay))
         // What the new pairing has waiting is read once its session is open.
         try await waitUntil { flow.needsYouCount == 2 }
     }
@@ -296,6 +311,7 @@ struct PersonalMacFlowTests {
         world.frame.removeDevice()
         await flow.refresh()
         try await waitUntil { flow.phase == .scanning(problem: nil) }
+        #expect(flow.phase == .scanning(problem: nil))
         #expect(flow.needsYouCount == 0)
         #expect(world.store.connection(byId: "personal-mac") == nil)
         #expect(try world.store.readRefreshToken(forConnectionId: "personal-mac") == nil)
