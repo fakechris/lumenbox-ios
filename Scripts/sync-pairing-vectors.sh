@@ -6,8 +6,8 @@ set -euo pipefail
 #
 #   Scripts/sync-pairing-vectors.sh <tag-or-commit> [path-to-lumenbox-checkout]
 #
-# Needs Node 22.18 or later, which runs the server's TypeScript as it is; the two files use only
-# Node's built-ins, so the server is neither built nor installed. The Mac's randomness is a fixed
+# Needs Node 22.18 or later and Git. Node runs the server's TypeScript as it is; the two files use
+# only Node's built-ins, so the server is neither built nor installed. The Mac's randomness is a fixed
 # stream, so the same commit gives the same file: `serverCommit` in it is the pin, and moving to a
 # newer server is a pull request that rewrites the file. When the server changes the link, the diff
 # in the file is what ParsedPairingOffer.parse has to follow.
@@ -36,6 +36,7 @@ EXPORT="$(mktemp -d)"
 trap 'rm -rf "${EXPORT}"' EXIT
 git -C "${LUMENBOX_ROOT}" archive "${COMMIT}" "${FILES[@]}" | tar -x -C "${EXPORT}"
 
-node --no-warnings "$(dirname "$0")/pairing-vectors.mjs" "${EXPORT}/src/mobile-relay" "${COMMIT}" > "${DEST}.tmp"
+# The flag is on by default from 22.18 and 23.6; 23.0 to 23.5 take it only when asked.
+node --no-warnings --experimental-strip-types "$(dirname "$0")/pairing-vectors.mjs" "${EXPORT}/src/mobile-relay" "${COMMIT}" > "${DEST}.tmp"
 mv "${DEST}.tmp" "${DEST}"
-echo "Minted $(python3 -c 'import json, sys; print(len(json.load(open(sys.argv[1]))["vectors"]))' "${DEST}") pairing links with fakechris/lumenbox ${COMMIT:0:7} into ${DEST}"
+echo "Minted $(node -p 'JSON.parse(require("node:fs").readFileSync(process.argv[1], "utf8")).vectors.length' "${DEST}") pairing links with fakechris/lumenbox ${COMMIT:0:7} into ${DEST}"
