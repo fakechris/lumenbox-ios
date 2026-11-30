@@ -86,12 +86,35 @@ public struct RelayEndpoint: Sendable, Equatable {
 
 /// One live `Noise_IK` session with the Mac: the multiplexer plus what the app needs to route it.
 public struct RelaySession: Sendable {
+    /// How a session ended by itself.
+    public enum End: Sendable, Equatable {
+        /// The relay said the Mac is gone — it went to sleep or quit — and closed the socket.
+        case hostOffline
+        /// The socket closed under the session, or it was closed from here.
+        case transport
+    }
+
     public let mux: RelayMux
     public let deviceId: String
     public let scopes: [String]
     public let path: RelayPath
     private let socket: WebSocketClient
     private let pump: Task<Void, Never>
+    private let ended: SessionEnd
+
+    /// How the session ended, set once by its pump.
+    final class SessionEnd: @unchecked Sendable {
+        private let lock = NSLock()
+        private var value: End?
+
+        func set(_ end: End) {
+            lock.withLock { if value == nil { value = end } }
+        }
+
+        var current: End {
+            lock.withLock { value ?? .transport }
+        }
+    }
 
     init(
         mux: RelayMux,
@@ -99,7 +122,8 @@ public struct RelaySession: Sendable {
         scopes: [String],
         path: RelayPath,
         socket: WebSocketClient,
-        pump: Task<Void, Never>
+        pump: Task<Void, Never>,
+        ended: SessionEnd
     ) {
         self.mux = mux
         self.deviceId = deviceId
@@ -107,6 +131,7 @@ public struct RelaySession: Sendable {
         self.path = path
         self.socket = socket
         self.pump = pump
+        self.ended = ended
     }
 
     /// Closes the socket; every open call and stream then fails with `RelayMuxError.muxClosed`.
@@ -114,6 +139,13 @@ public struct RelaySession: Sendable {
         socket.cancel()
         pump.cancel()
         await mux.close()
+    }
+
+    /// Suspends until the session is over — the socket closed, the relay lost the Mac, or `close()`
+    /// was called — and says how.
+    public func closed() async -> End {
+        await pump.value
+        return ended.current
     }
 }
 
@@ -232,14 +264,16 @@ public struct WebSocketRelayConnector: Sendable {
                     initialWindowBytes: initialWindowBytes,
                     onHostSleeping: onHostSleeping
                 )
-                let pump = Task { await Self.pump(socket: socket, mux: mux) }
+                let ended = RelaySession.SessionEnd()
+                let pump = Task { await Self.pump(socket: socket, mux: mux, ended: ended) }
                 return RelaySession(
                     mux: mux,
                     deviceId: deviceId,
                     scopes: (admission["scopes"] as? [String]) ?? [],
                     path: path,
                     socket: socket,
-                    pump: pump
+                    pump: pump,
+                    ended: ended
                 )
             }
         }
@@ -364,7 +398,7 @@ public struct WebSocketRelayConnector: Sendable {
     }
 
     /// Forwards binary records into the multiplexer until the socket ends.
-    static func pump(socket: WebSocketClient, mux: RelayMux) async {
+    static func pump(socket: WebSocketClient, mux: RelayMux, ended: RelaySession.SessionEnd) async {
         receiveLoop: while !Task.isCancelled {
             let message: URLSessionWebSocketTask.Message
             do {
@@ -377,7 +411,10 @@ public struct WebSocketRelayConnector: Sendable {
                 await mux.receiveWire(wire)
             case .string(let text):
                 // The relay reports a vanished host as a text notice before closing the socket.
-                if Self.envelopeType(text) == "host_offline" { break receiveLoop }
+                if Self.envelopeType(text) == "host_offline" {
+                    ended.set(.hostOffline)
+                    break receiveLoop
+                }
             @unknown default:
                 continue receiveLoop
             }

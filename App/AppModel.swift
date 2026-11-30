@@ -8,8 +8,9 @@ import LumenBoxTransport
 import Observation
 import UIKit
 
-/// What the app keeps between its screens: the installations on this phone, and each one's device
-/// credential. One is made when the app starts and handed to the views as the environment.
+/// What the app keeps between its screens: the installations on this phone, each organisation's
+/// device credential, and the personal Mac. One is made when the app starts and handed to the
+/// views as the environment.
 @MainActor
 @Observable
 final class AppModel {
@@ -26,6 +27,9 @@ final class AppModel {
     /// The installations on this phone, as the screens show them: one leaves the list when its
     /// session ends, which is how every screen learns of it.
     private(set) var installations: [InstallationConnection] = []
+    /// The one personal Mac this phone may have (`docs/110 §3`): paired by its QR code, with a
+    /// session kept open from here on for as long as it stands.
+    let personal: PersonalMacFlow
 
     /// - Parameters:
     ///   - container: the App Group the app and its notification extension share; the refresh
@@ -44,6 +48,15 @@ final class AppModel {
             keychain: keychain,
             rootDirectory: self.container.appendingPathComponent("installations", isDirectory: true)
         )
+        personal = PersonalMacFlow(
+            session: PersonalRelaySession(store: store, keychain: keychain, lockFileURL: lockFileURL),
+            store: store,
+            deviceName: UIDevice.current.name,
+            stepUp: Self.stepUpRegistration(keychain: keychain)
+        )
+        // With a Mac paired, a session is kept open with it from here on; with none, it waits for
+        // the camera.
+        Task { await personal.start() }
     }
 
     /// The window the sign-in browser is shown from.
@@ -113,6 +126,14 @@ final class AppModel {
 
     /// `POST /api/v1/auth/logout`, then everything stored for the installation is removed.
     func signOut(_ connection: InstallationConnection) {
+        if connection.kind == .personalMac {
+            // There is no organisation to sign out of: the Mac is forgotten here, and nothing else.
+            Task {
+                await personal.unpair()
+                reload()
+            }
+            return
+        }
         let session = self.session(for: connection)
         Task {
             try? await session.signOut()
@@ -130,7 +151,7 @@ final class AppModel {
     func makeFlow() -> OrganisationSignInFlow {
         let store = store
         let webAuth = webAuth
-        let stepUp = stepUpRegistration()
+        let stepUp = Self.stepUpRegistration(keychain: keychain)
         return OrganisationSignInFlow(
             transport: { origin in
                 DirectHTTPSTransport(
@@ -150,7 +171,7 @@ final class AppModel {
 
     /// The device's step-up key, registered with the credential so a high-risk approval can be
     /// signed later (`docs/110 §4.4`). Without one the sign-in still works; those approvals are refused.
-    private func stepUpRegistration() -> StepUpKeyRegistration? {
+    private static func stepUpRegistration(keychain: KeychainStoreProtocol) -> StepUpKeyRegistration? {
         let signer = BiometricStepUpSigner(provider: BiometricStepUpKeyProvider.bestAvailable(keychain: keychain))
         return try? StepUpKeyRegistration(signer: signer)
     }

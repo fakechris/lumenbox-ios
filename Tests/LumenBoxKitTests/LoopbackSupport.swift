@@ -404,6 +404,7 @@ actor LoopbackRelayHost {
     private var sockets: [LoopbackSocket] = []
     private(set) var pairAttempts = 0
     private var pairHold: (reached: Gate, release: Gate)?
+    private var sessionHold: (reached: Gate, release: Gate)?
 
     init(
         hostKeypair: X25519Keypair? = nil,
@@ -464,6 +465,11 @@ actor LoopbackRelayHost {
         pairHold = (reached, release)
     }
 
+    /// The same for the next session (`ik_hello`), before it is admitted.
+    func holdNextSession(reached: Gate, release: Gate) {
+        sessionHold = (reached, release)
+    }
+
     func activeSessionCount() -> Int { muxes.count }
 
     func broadcastHostSleeping(reason: String, at: String = "2026-11-27T12:00:00Z") async {
@@ -473,6 +479,14 @@ actor LoopbackRelayHost {
     /// Unauthenticated EOF for every client: open streams are truncated.
     func abortAllClients() {
         sockets.forEach { $0.abort() }
+    }
+
+    /// The relay loses the Mac: every client is told `host_offline`, then its socket closes.
+    func tellClientsHostOffline() {
+        sockets.forEach { socket in
+            socket.send(.text(#"{"type":"host_offline"}"#))
+            socket.close(code: 4004, reason: "Host offline")
+        }
     }
 
     // MARK: Serving
@@ -566,6 +580,11 @@ actor LoopbackRelayHost {
     }
 
     private func session(_ socket: LoopbackSocket, message1: Data) async throws {
+        if let hold = sessionHold {
+            sessionHold = nil
+            hold.reached.open()
+            await hold.release.wait()
+        }
         let admitted: AdmittedSession
         do {
             admitted = try Self.admitIK(
@@ -669,6 +688,14 @@ final class LoopbackClientApiFrame: @unchecked Sendable {
     /// Whether the pairing answer says `"tokens": null`, as a Mac with nothing to show would.
     var nullTokens = false
 
+    /// Holds the next inbox answer where it was admitted and before it is written, so a test can
+    /// act while the answer is in flight.
+    func holdNextInboxAnswer(reached: Gate, release: Gate) {
+        lock.withLock { inboxHold = (reached, release) }
+    }
+
+    private var inboxHold: (Gate, Gate)?
+
     /// How a stream is answered besides the frame's own decision.
     enum StreamScript: Sendable {
         case answer
@@ -712,6 +739,14 @@ final class LoopbackClientApiFrame: @unchecked Sendable {
         lock.withLock { accessExpired = true }
     }
 
+    private func takeInboxHold() -> (reached: Gate, release: Gate)? {
+        lock.withLock {
+            let hold = inboxHold
+            inboxHold = nil
+            return hold
+        }
+    }
+
     /// The person removed this phone: every credential of it is refused.
     func removeDevice() {
         lock.withLock { deviceRemoved = true }
@@ -739,6 +774,10 @@ final class LoopbackClientApiFrame: @unchecked Sendable {
     var handlers: RelayMux.HostHandlers {
         RelayMux.HostHandlers(
             onHttpRequest: { request, _ in
+                if request.path == "/api/v1/inbox", let hold = self.takeInboxHold() {
+                    hold.reached.open()
+                    await hold.release.wait()
+                }
                 let (status, body) = self.answer(request)
                 return HostHttpResponse(status: status, headers: ["content-type": "application/json"], body: .buffered(body))
             },
@@ -799,8 +838,20 @@ final class LoopbackClientApiFrame: @unchecked Sendable {
         guard signsIn else { return (200, Data(#"{"ok":true}"#.utf8)) }
         if deviceRemoved { return (401, errorBody("access-removed")) }
         if let refusal = admit(request.headers) { return refusal }
+        // `GET /api/v1/inbox`: the contract's own `listInbox` answer, shortened to two items.
+        if request.path == "/api/v1/inbox" { return (200, inboxPage) }
         return (200, Data(#"{"ok":true,"deviceId":"dev_1"}"#.utf8))
     }
+
+    /// Two things waiting on the person (`examples/responses/listInbox.json` of the contract package).
+    private let inboxPage = Data(
+        #"""
+        {"items": [
+          {"kind": "outbox", "title": "Writer: message to the newsletter list", "detail": "The December issue is out.", "decision": true, "agentName": "Writer", "id": "outbox:dr-1", "actions": ["approve", "edit", "reject"], "stepUpRequired": true, "agentId": "00000000-0000-4000-8000-00000000002c", "draft": {"kind": "message", "target": "the newsletter list", "body": "The December issue is out.", "why": "The issue is ready"}},
+          {"kind": "question", "title": "Target staging or production?", "detail": "The release is ready; say where it goes.", "decision": true, "agentName": "Writer", "id": "question:AY1Mu8aGzG", "actions": ["answer"], "stepUpRequired": false, "deadline": "2026-11-28T11:00:00Z", "question": {"conversation": "main"}}
+        ]}
+        """#.utf8
+    )
 
     /// `POST /api/v1/auth/refresh`: one rotation per refresh token, answered again as the attempt
     /// that spent it was.

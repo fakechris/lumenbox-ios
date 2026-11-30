@@ -180,6 +180,15 @@ public actor PersonalRelaySession {
     /// How the sign-in ended, once it did: told to whoever asks for its events after the fact.
     private var signEndedBy: DeviceSessionEvent?
     private var watcher: Task<Void, Never>?
+    /// Readers of the Mac's `host_sleeping` notices, each with a stream of their own.
+    private var sleepingReaders: [UUID: AsyncStream<HostSleepingNotice>.Continuation] = [:]
+    /// Which session is being opened, and which is open: a sleep notice is kept only when it
+    /// comes from one of them, so a notice of a replaced session says nothing about the Mac now.
+    /// Internal for a test to say which session a notice came from.
+    var connecting: UUID?
+    var connection: UUID?
+    /// The Mac said it was going to sleep while its session was still being opened.
+    private var sleptWhileConnecting: HostSleepingNotice?
     /// A pairing under way: one at a time, so two offers are not both spent for this one installation.
     private var pairing = false
     /// Which pairing stands: changed by every pairing and unpairing, so work begun for one is never
@@ -239,6 +248,62 @@ public actor PersonalRelaySession {
             continuation.yield(signEndedBy)
             continuation.finish()
         }
+    }
+
+    /// How the Mac last was, written down with the pairing so a relaunch finds it (`docs/110 §3.3`):
+    /// seen awake at `lastSeenAt`, or asleep since then.
+    public struct HostStatus: Codable, Sendable, Equatable {
+        public let sleeping: Bool
+        public let lastSeenAt: String
+        public let reason: String
+
+        public init(sleeping: Bool, lastSeenAt: String, reason: String) {
+            self.sleeping = sleeping
+            self.lastSeenAt = lastSeenAt
+            self.reason = reason
+        }
+    }
+
+    private static let hostStatusTable = "hostStatus"
+    private static let hostStatusKey = "latest"
+
+    /// The Mac's status as it was last written down; nil with nothing written.
+    public func recordedHostStatus() -> HostStatus? {
+        guard let offline = try? store.offlineStore(forConnectionId: connectionId) else { return nil }
+        return try? offline.value(HostStatus.self, table: Self.hostStatusTable, key: Self.hostStatusKey)
+    }
+
+    /// Every `host_sleeping` notice from the Mac (`docs/110 §3.3`), as the sessions bring them. Each
+    /// call gives a stream of its own, so every reader is told, and one reader stopping ends nothing.
+    public func hostSleeping() -> AsyncStream<HostSleepingNotice> {
+        AsyncStream { continuation in
+            let id = UUID()
+            sleepingReaders[id] = continuation
+            continuation.onTermination = { _ in
+                Task { await self.stopReadingSleep(id) }
+            }
+        }
+    }
+
+    private func stopReadingSleep(_ id: UUID) {
+        sleepingReaders[id] = nil
+    }
+
+    func macWentToSleep(_ notice: HostSleepingNotice, from session: UUID) {
+        for reader in sleepingReaders.values {
+            reader.yield(notice)
+        }
+        if session == connection {
+            recordHostStatus(HostStatus(sleeping: true, lastSeenAt: notice.at, reason: notice.reason))
+        } else if session == connecting {
+            // Written down once the session is published, in place of the awake status.
+            sleptWhileConnecting = notice
+        }
+    }
+
+    private func recordHostStatus(_ status: HostStatus) {
+        guard let offline = try? store.offlineStore(forConnectionId: connectionId) else { return }
+        try? offline.put(status, table: Self.hostStatusTable, key: Self.hostStatusKey)
     }
 
     // MARK: - Pairing
@@ -321,7 +386,18 @@ public actor PersonalRelaySession {
         }
         let startedFor = generation
         let endpoint = try endpoint(for: installation)
-        let session = try await connector.connect(endpoint)
+        let opening = UUID()
+        connecting = opening
+        sleptWhileConnecting = nil
+        let session: RelaySession
+        do {
+            session = try await connector.connect(endpoint) { [weak self] notice in
+                Task { await self?.macWentToSleep(notice, from: opening) }
+            }
+        } catch {
+            connecting = nil
+            throw error
+        }
         do {
             // Unpaired or replaced while the handshake ran: this session is nobody's.
             guard generation == startedFor, store.connection(byId: connectionId) != nil else {
@@ -333,13 +409,24 @@ public actor PersonalRelaySession {
                 _ = try await deviceSessionIfNeeded().restore()
             }
         } catch {
+            connecting = nil
             await session.close()
             throw error
         }
         await closeRelay()
         relay = session
+        connecting = nil
+        connection = opening
         sessionTransport.attach(session.mux)
         state = .online(session.path)
+        // Seen awake now, whatever was written before — unless the Mac said it was going to sleep
+        // while the session was being opened: then that stands.
+        let seen = ISO8601DateFormatter()
+        let status = sleptWhileConnecting.map {
+            HostStatus(sleeping: true, lastSeenAt: $0.at, reason: $0.reason)
+        } ?? HostStatus(sleeping: false, lastSeenAt: seen.string(from: now()), reason: "online")
+        sleptWhileConnecting = nil
+        recordHostStatus(status)
         return session
     }
 
@@ -685,7 +772,9 @@ public actor PersonalRelaySession {
 
     private func closeRelay() async {
         // Taken out of the actor's state first: a session opened while this one closes is not
-        // dropped with it.
+        // dropped with it. A sleep notice that comes after this is not the Mac's word on the
+        // session that stands.
+        connection = nil
         guard let closing = relay else { return }
         relay = nil
         sessionTransport.detach(closing.mux)

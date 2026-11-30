@@ -1,0 +1,337 @@
+import Foundation
+import LumenBoxContract
+import LumenBoxRelay
+import LumenBoxStorage
+import LumenBoxTransport
+import Observation
+
+/// A personal Mac on this phone as the screens see it (`docs/110 §3`): pairing it by the QR code it
+/// shows, the sessions kept open with it from then on, when it sleeps, and what it has waiting. The
+/// views read `phase` and call the methods; nothing here touches SwiftUI, so the whole flow runs in
+/// `swift test`.
+@MainActor
+@Observable
+public final class PersonalMacFlow {
+    public enum Phase: Equatable, Sendable {
+        /// No personal Mac on this phone, and the camera is looking for its QR code; `problem` says
+        /// what was wrong with the last one it read.
+        case scanning(problem: Problem?)
+        /// A QR code was read, and the `Noise_NK` pairing is under way.
+        case pairing
+        /// Paired, with no session open: one is opened again from here on, each time it closes.
+        case reconnecting(lastSeenAt: String?)
+        /// A session is open, over the direct path or the relay.
+        case online(path: RelayPath)
+        /// The Mac said it is going to sleep (`docs/110 §3.3`): nothing can be asked of it until it
+        /// is back, and what it had waiting is read from the cache.
+        case sleeping(lastSeenAt: String, reason: String)
+    }
+
+    public enum Problem: Equatable, Sendable {
+        /// What the camera read is not a Mac's pairing link.
+        case notAPairingCode
+        /// The link carried its pairing secret in the query string, where it would reach logs.
+        case leakedInQuery
+        /// The link says its code is over; the Mac shows a new one.
+        case expiredCode
+        /// This phone already has a personal Mac; it is forgotten from its screen first.
+        case alreadyPaired
+        /// The Mac refused the code: spent before, or out of its two minutes.
+        case macRefused
+        /// No Mac answered: not on this network, asleep, or its relay is not set up.
+        case couldNotReach
+        case unexpected
+
+        /// A sentence for the person.
+        public var message: String {
+            switch self {
+            case .notAPairingCode:
+                "That is not a Mac's pairing QR code. Show it on the Mac and try again."
+            case .leakedInQuery:
+                "That link carries its pairing secret where it does not belong. Use the Mac's QR code."
+            case .expiredCode:
+                "This pairing code is over. The Mac shows a new one."
+            case .alreadyPaired:
+                "This phone already has a personal Mac. Forget it first to pair another."
+            case .macRefused:
+                "The Mac refused this code: it was used, or its two minutes are over. Show a new QR code."
+            case .couldNotReach:
+                "The Mac could not be reached. Check that it is awake, on this network or that its relay is set up."
+            case .unexpected:
+                "The pairing could not be finished. Try again."
+            }
+        }
+    }
+
+    public private(set) var phase: Phase
+    /// What the Mac has waiting, as the list shows it (`docs/95 §4`): only the count crosses to the
+    /// list, never what it is.
+    public private(set) var needsYouCount: Int
+    /// What was wrong with the last code the camera read while a Mac stands paired: the session is
+    /// left as it was, and the scanning sheet reads this.
+    public private(set) var lastScanProblem: Problem?
+
+    /// What was wrong with the last code the camera read, wherever it was kept.
+    public var scanProblem: Problem? {
+        if case .scanning(let problem) = phase, let problem { return problem }
+        return lastScanProblem
+    }
+
+    /// The pairing and its sessions, for the screens under this one.
+    public let session: PersonalRelaySession
+    private let store: InstallationStore
+    private let deviceName: String
+    private let stepUp: StepUpKeyRegistration?
+    private let reconnectDelay: @Sendable (Int) -> TimeInterval
+    /// Which keeper stands: a new one starts with every pairing, and none with an unpairing, so a
+    /// keeper of a pairing that is gone stops at its next step. Also what tells an answer that came
+    /// late that the pairing it asked about is gone.
+    private var run = 0
+    /// A scan under way from the camera to the first session: one at a time.
+    private var scanning = false
+    private var keeper: Task<Void, Never>?
+    private var sleepReader: Task<Void, Never>?
+
+    /// - Parameters:
+    ///   - reconnectDelay: how long to wait before the `attempt`th reconnect in a row (from 1).
+    ///   - stepUp: the phone's step-up key, registered with the Mac as the pairing signs it in.
+    public init(
+        session: PersonalRelaySession,
+        store: InstallationStore,
+        deviceName: String,
+        stepUp: StepUpKeyRegistration?,
+        reconnectDelay: @escaping @Sendable (Int) -> TimeInterval = PersonalMacFlow.backoff
+    ) {
+        self.session = session
+        self.store = store
+        self.deviceName = deviceName
+        self.stepUp = stepUp
+        self.reconnectDelay = reconnectDelay
+        phase = .scanning(problem: nil)
+        needsYouCount = 0
+    }
+
+    /// A second, two, four, eight… up to a minute, then a minute between attempts.
+    public nonisolated static func backoff(attempt: Int) -> TimeInterval {
+        min(60, pow(2, Double(max(0, min(attempt, 7) - 1))))
+    }
+
+    public var isBusy: Bool {
+        if case .pairing = phase { return true }
+        return false
+    }
+
+    /// The Mac's name as the list shows it, when it is paired.
+    public var displayName: String? {
+        store.connection(byId: PersonalRelaySession.installationId)?.displayName
+    }
+
+    /// The session's `/api/v1` transport, for the screens under this one.
+    public func transport() async throws -> any APITransport {
+        try await session.transport()
+    }
+
+    /// What the Mac had waiting when it was last read, from the encrypted cache: what there is to
+    /// browse while it sleeps or is away.
+    public func cachedInbox() -> [InboxItem] {
+        guard let offline = try? store.offlineStore(forConnectionId: PersonalRelaySession.installationId) else { return [] }
+        return (try? InboxCache.items(in: offline)) ?? []
+    }
+
+    // MARK: - From launch
+
+    /// With a Mac paired, takes up its written-down status and keeps a session open with it from
+    /// here on; with none, waits for its QR code.
+    public func start() async {
+        switch await session.state {
+        case .unpaired:
+            needsYouCount = 0
+            phase = .scanning(problem: nil)
+        case .disconnected, .online:
+            needsYouCount = store.connection(byId: PersonalRelaySession.installationId)?.needsYouCount ?? 0
+            startReadingSleep()
+            if let status = await session.recordedHostStatus(), status.sleeping {
+                // Until a session says otherwise: the banner stays from where the app left off.
+                phase = .sleeping(lastSeenAt: status.lastSeenAt, reason: status.reason)
+            } else {
+                phase = .reconnecting(lastSeenAt: await session.recordedHostStatus()?.lastSeenAt)
+            }
+            keepConnected()
+        }
+    }
+
+    // MARK: - Pairing
+
+    /// From the camera: what it read.
+    public func scan(_ text: String, now: Date = Date()) async {
+        // From the camera to the first session, one scan at a time: a second code read while the
+        // first is pairing would find no Mac yet and start pairing it too.
+        guard !scanning else { return }
+        scanning = true
+        defer { scanning = false }
+        let link = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        do {
+            _ = try ParsedPairingOffer.parse(link, now: now)
+        } catch NoiseRelayError.expiredPairingOffer {
+            report(.expiredCode)
+            return
+        } catch NoiseRelayError.invalidPairingURI(let message) {
+            report(message.contains("query string") ? .leakedInQuery : .notAPairingCode)
+            return
+        } catch {
+            report(.notAPairingCode)
+            return
+        }
+        guard await session.state == .unpaired else {
+            report(.alreadyPaired)
+            return
+        }
+        phase = .pairing
+        do {
+            try await session.pair(offerURI: link, displayName: "Personal Mac", deviceName: deviceName, stepUp: stepUp)
+        } catch {
+            // Nothing is left half-paired (`PersonalRelaySession.pair`), so the camera looks again.
+            phase = .scanning(problem: Self.problem(from: error))
+            return
+        }
+        needsYouCount = 0
+        // Paired; the first session is opened from here, and again whenever one closes.
+        phase = .reconnecting(lastSeenAt: nil)
+        startReadingSleep()
+        keepConnected()
+    }
+
+    /// From a problem with the last code: the camera looks again.
+    public func retry() {
+        lastScanProblem = nil
+        if case .scanning = phase {
+            phase = .scanning(problem: nil)
+        }
+    }
+
+    /// With no Mac paired a problem with a code is the scanning screen's; with one paired the Mac's
+    /// session stands as it was, and the problem is kept for the sheet that asked.
+    private func report(_ problem: Problem) {
+        if case .scanning = phase {
+            phase = .scanning(problem: problem)
+        } else {
+            lastScanProblem = problem
+        }
+    }
+
+    /// Stops keeping a session with the Mac and reading its notices; the pairing stays, and `start()`
+    /// takes it up again.
+    public func stop() {
+        run += 1
+        keeper?.cancel()
+        keeper = nil
+        sleepReader?.cancel()
+        sleepReader = nil
+    }
+
+    /// Forgets the Mac on this phone, and stops keeping a session with it.
+    public func unpair() async {
+        stop()
+        try? await session.unpair()
+        needsYouCount = 0
+        phase = .scanning(problem: nil)
+    }
+
+    // MARK: - Sessions
+
+    /// Reads what the Mac has waiting now, and writes it down with the count the list shows.
+    public func refresh() async {
+        // The pairing this asks about: an answer that comes back after it was unpaired or replaced
+        // is about a Mac that no longer stands here, and writes nothing.
+        let pairing = run
+        guard let transport = try? await session.transport() else { return }
+        do {
+            let response = try await transport.send(TransportRequest(method: "GET", path: "/api/v1/inbox"))
+            guard response.statusCode == 200 else { return }
+            let page = try JSONDecoder().decode(InboxPage.self, from: response.body)
+            guard pairing == run else { return }
+            if let offline = try? store.offlineStore(forConnectionId: PersonalRelaySession.installationId) {
+                try InboxCache.write(page.items, to: offline)
+            }
+            try store.setNeedsYouCount(page.items.count, forConnectionId: PersonalRelaySession.installationId)
+            needsYouCount = page.items.count
+        } catch is CancellationError {
+            // The screen went away; the count stands as it was.
+        } catch {
+            // The count stays as it was: a refusal or a lost session says nothing about what waits.
+        }
+    }
+
+    /// Opens a session whenever none is open, for as long as the pairing stands.
+    private func keepSessions(of number: Int) async {
+        var attempts = 0
+        while number == run, !Task.isCancelled {
+            do {
+                let relay = try await session.connect()
+                guard number == run else { return }
+                attempts = 0
+                phase = .online(path: relay.path)
+                await refresh()
+                _ = await relay.closed()
+                guard number == run else { return }
+                attempts += 1
+                if case .sleeping = phase {
+                    // The Mac said it was going to sleep: the better account of why the session
+                    // ended stands.
+                } else {
+                    phase = .reconnecting(lastSeenAt: await session.recordedHostStatus()?.lastSeenAt)
+                }
+            } catch {
+                guard number == run else { return }
+                attempts += 1
+                // The Mac removed this phone, or its credential is gone: nothing is left to keep.
+                if await session.state == .unpaired {
+                    needsYouCount = 0
+                    phase = .scanning(problem: nil)
+                    return
+                }
+                if case .online = phase {
+                    phase = .reconnecting(lastSeenAt: await session.recordedHostStatus()?.lastSeenAt)
+                }
+            }
+            let delay = reconnectDelay(attempts)
+            if delay > 0 {
+                try? await Task.sleep(for: .seconds(delay))
+            }
+        }
+    }
+
+    private func keepConnected() {
+        run += 1
+        keeper?.cancel()
+        let number = run
+        keeper = Task { await self.keepSessions(of: number) }
+    }
+
+    private func startReadingSleep() {
+        sleepReader?.cancel()
+        sleepReader = Task {
+            // The stream is this flow's own, and ends with the task.
+            for await notice in await session.hostSleeping() {
+                if case .online = phase {
+                    phase = .sleeping(lastSeenAt: notice.at, reason: notice.reason)
+                }
+            }
+        }
+    }
+
+    // MARK: - Failures
+
+    private static func problem(from error: Error) -> Problem {
+        if let refused = error as? RelayConnectorError {
+            return refused.isHostRefusal ? .macRefused : .couldNotReach
+        }
+        if let lost = error as? PersonalRelaySession.SessionError, lost == .alreadyPaired {
+            return .alreadyPaired
+        }
+        if error is URLError {
+            return .couldNotReach
+        }
+        return .unexpected
+    }
+}
