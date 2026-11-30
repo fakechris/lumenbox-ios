@@ -24,6 +24,87 @@ private final class SessionTransport: APITransport, @unchecked Sendable {
     }
 }
 
+/// A stream `PersonalRelaySession.openStream` opened, with the server's answer head already read off
+/// it: what `next()` yields is the body.
+public protocol RelayAnswerStream: Sendable {
+    /// The answer's status.
+    var status: Int { get }
+    /// The answer's headers, by lowercased name.
+    var headers: [String: String] { get }
+    /// Next chunk of the body, or nil once the stream ended and its buffered chunks are drained.
+    func next() async -> RelayChunk?
+    /// How the stream ended, once it did.
+    var closeOutcome: StreamCloseOutcome? { get }
+    /// Closes the stream.
+    func close() async
+    /// Suspends until the stream ends and reports how.
+    func onClose() async -> StreamCloseOutcome
+}
+
+private final class AnsweredRelayStream: RelayAnswerStream, @unchecked Sendable {
+    let status: Int
+    let headers: [String: String]
+    private let stream: RelayStream
+    private let lock = NSLock()
+    private var buffered: [RelayChunk]
+
+    init(stream: RelayStream, status: Int, headers: [String: String], buffered: [RelayChunk]) {
+        self.stream = stream
+        self.status = status
+        self.headers = headers
+        self.buffered = buffered
+    }
+
+    func next() async -> RelayChunk? {
+        let first: RelayChunk? = lock.withLock { buffered.isEmpty ? nil : buffered.removeFirst() }
+        if let first { return first }
+        return await stream.next()
+    }
+
+    var closeOutcome: StreamCloseOutcome? {
+        stream.closeOutcome
+    }
+
+    func close() async {
+        await stream.close()
+    }
+
+    func onClose() async -> StreamCloseOutcome {
+        await stream.onClose()
+    }
+}
+
+/// One value, set once, that any number of waiters can take.
+private final class Once<Value: Sendable>: @unchecked Sendable {
+    private let lock = NSLock()
+    private var value: Value?
+    private var waiter: CheckedContinuation<Value, Never>?
+
+    func set(_ value: Value) {
+        let resume: CheckedContinuation<Value, Never>? = lock.withLock {
+            guard self.value == nil else { return nil }
+            self.value = value
+            let waiter = self.waiter
+            self.waiter = nil
+            return waiter
+        }
+        resume?.resume(returning: value)
+    }
+
+    func get() async -> Value {
+        let ready: Value? = lock.withLock { value }
+        if let ready { return ready }
+        return await withCheckedContinuation { continuation in
+            let ready: Value? = lock.withLock {
+                if let value { return value }
+                waiter = continuation
+                return nil
+            }
+            if let ready { continuation.resume(returning: ready) }
+        }
+    }
+}
+
 /// One personal installation on this phone (`docs/110 §3.2.1`, INV-2362): the `Noise_NK` pairing,
 /// which is also this device's sign-in, the `Noise_IK` sessions after it, and the device credential
 /// that every request and stream of those sessions carries.
@@ -56,6 +137,11 @@ public actor PersonalRelaySession {
         /// The Mac signed this device in, and its credential is gone: nothing can be asked of it
         /// until it is paired again.
         case credentialLost
+        /// The phone was unpaired while the pairing's handshake ran: the offer was spent, and
+        /// nothing was written for a pairing nobody asked to keep.
+        case pairingSuperseded
+        /// The Mac refused the stream (`status`, and the refusal's `code` when it sent one).
+        case streamRefused(status: Int, code: String?)
     }
 
     public enum State: Sendable, Equatable {
@@ -175,6 +261,7 @@ public actor PersonalRelaySession {
             try await forget(standing)
         }
         let deviceKeypair = try X25519Keypair.generate()
+        let startedFor = generation
         let pairing = try await connector.pair(
             offer: offer,
             deviceKeypair: deviceKeypair,
@@ -182,6 +269,8 @@ public actor PersonalRelaySession {
             stepUpKeyId: stepUp?.stepUpKeyId,
             stepUpPublicKey: stepUp?.stepUpPublicKey
         )
+        // Unpaired while the handshake ran: nothing is written for it.
+        guard generation == startedFor else { throw SessionError.pairingSuperseded }
         // The installation first: a pairing that cannot be written down keeps no credential and no
         // key that nothing would find again, and is not left half-paired for the next offer to
         // trip over.
@@ -304,27 +393,68 @@ public actor PersonalRelaySession {
     }
 
     /// Opens a stream of the session (`events`, a conversation's) with the device's bearer, as every
-    /// request of it carries one: the Mac's frame answers a stream as it answers a request. The
-    /// read-only desktop stream is opened without one, its ticket being its credential.
+    /// request of it carries one: the Mac's frame answers a stream as it answers a request.
     ///
-    /// What the stream carries is the server's HTTP/1.1 answer (`src/web/phone-relay.ts`: a stream is
-    /// a socket to the server for one request): the status line and the headers, then the body. A
-    /// refusal is the answer's status (401, with the error envelope as the body), so the reader
-    /// takes the head before the body, and a `401 access-removed` ends this session through the
-    /// sign-in's events.
-    public func openStream(_ request: VirtualStreamRequest) async throws -> RelayStream {
+    /// A stream is a socket to the server for one request (`src/web/phone-relay.ts`): it carries the
+    /// server's HTTP/1.1 answer, whose head is read here before the stream is handed over, so what
+    /// `next()` yields is the body. A refusal is answered as a request's is: a bearer that stopped
+    /// working is refreshed once and the stream opened again, the device's removal ends the pairing
+    /// (through the sign-in, as a request's refusal does), and anything else is `streamRefused`. A
+    /// head that does not end (16 KiB) or a refusal that does not end (64 KiB, five seconds) is given
+    /// up. The read-only desktop stream is opened without a bearer, its ticket being its credential.
+    public func openStream(_ request: VirtualStreamRequest) async throws -> any RelayAnswerStream {
         guard let relay else { throw SessionError.disconnected }
         guard let installation = store.connection(byId: connectionId) else { throw SessionError.notPaired }
-        var request = request
-        switch try credential(for: installation) {
-        case .none:
-            break
-        case .bearer:
-            request.headers["authorization"] = "Bearer \(try await deviceSessionIfNeeded().accessToken())"
-        case .lost:
-            throw SessionError.credentialLost
+        let signIn = try deviceSession(for: installation)
+        var refreshed = false
+        while true {
+            var request = request
+            if let signIn {
+                request.headers["authorization"] = "Bearer \(try await signIn.accessToken())"
+            }
+            let stream = try await relay.mux.openStream(request)
+            let answer: StreamAnswer
+            do {
+                answer = try await Self.readAnswerHead(of: stream)
+            } catch {
+                await stream.close()
+                throw error
+            }
+            if (200..<300).contains(answer.status) {
+                return AnsweredRelayStream(stream: stream, status: answer.status, headers: answer.headers, buffered: answer.body)
+            }
+            // A refusal: the rest of the stream is its body.
+            let body: [RelayChunk]
+            do {
+                body = try await Self.readRefusalBody(of: stream, after: answer.body)
+            } catch {
+                await stream.close()
+                throw error
+            }
+            await stream.close()
+            let data = body.reduce(into: Data()) { $0.append($1.data) }
+            let envelope = try? JSONDecoder().decode(ApiErrorEnvelope.self, from: data)
+            if let signIn, let envelope, envelope.isAccessRemoved {
+                await signIn.handleAccessRemoved()
+                throw envelope
+            }
+            if let signIn, !refreshed, let envelope, Self.deadAccessTokenCodes.contains(envelope.code) {
+                _ = try await signIn.forceRefresh()
+                refreshed = true
+                continue
+            }
+            throw SessionError.streamRefused(status: answer.status, code: envelope?.code)
         }
-        return try await relay.mux.openStream(request)
+    }
+
+    // MARK: - For tests
+
+    /// The sign-in that stands, for a test to end by hand.
+    var currentDeviceSession: DeviceSession? { deviceSession }
+
+    /// What the watcher reports when the sign-in ends.
+    func reportSignEnded(_ event: DeviceSessionEvent, of session: DeviceSession) async {
+        await signEnded(event, of: session)
     }
 
     // MARK: - Internals
@@ -359,6 +489,125 @@ public actor PersonalRelaySession {
         )
     }
 
+    /// The sign-in to carry on `installation`'s sessions: nil for a Mac that asks for no bearer, and
+    /// `credentialLost` for one that signed this device in and holds no credential for it.
+    private func deviceSession(for installation: InstallationConnection) throws -> DeviceSession? {
+        switch try credential(for: installation) {
+        case .none: return nil
+        case .bearer: return try deviceSessionIfNeeded()
+        case .lost: throw SessionError.credentialLost
+        }
+    }
+
+    private static let deadAccessTokenCodes: Set<String> = ["api-credential-expired", "api-credential-invalid", "api-credential-needed"]
+    private static let headLimitBytes = 16 * 1024
+    private static let refusalBodyLimitBytes = 64 * 1024
+    /// How long an answer's head, or a refusal's body, may take to arrive.
+    private static let answerWaitSeconds: TimeInterval = 10
+
+    /// The HTTP/1.1 answer a relay stream begins with, and what of the body came with its head.
+    private struct StreamAnswer {
+        var status: Int
+        var headers: [String: String]
+        var body: [RelayChunk]
+    }
+
+    /// Reads the answer off a relay stream: its status, its headers by lowercased name, and the body
+    /// that came after the head. A stream that begins with anything but an answer line carries a bare
+    /// body, as from an older host, and is read as a 200. A head that does not end within its bound is
+    /// given up, as is one that does not arrive.
+    private static func readAnswerHead(of stream: RelayStream) async throws -> StreamAnswer {
+        let read: @Sendable () async throws -> StreamAnswer = {
+            var received = Data()
+            var chunks: [RelayChunk] = []
+            while let chunk = await stream.next() {
+                chunks.append(chunk)
+                received.append(chunk.data)
+                let look = String(decoding: received.prefix(9), as: UTF8.self)
+                let couldBeAnAnswer = "HTTP/1.1 ".hasPrefix(look) || "HTTP/1.0 ".hasPrefix(look)
+                if couldBeAnAnswer && received.count < 9 {
+                    // Too little to tell by yet.
+                    continue
+                }
+                guard couldBeAnAnswer else {
+                    return StreamAnswer(status: 200, headers: [:], body: chunks)
+                }
+                guard let headEnd = received.range(of: Data("\r\n\r\n".utf8)) else {
+                    if received.count > headLimitBytes {
+                        throw SessionError.streamRefused(status: 0, code: "the answer's head exceeds \(headLimitBytes) bytes")
+                    }
+                    continue
+                }
+                let headText = String(decoding: received[received.startIndex..<headEnd.lowerBound], as: UTF8.self)
+                let afterHead = Data(received[headEnd.upperBound...])
+                let body: [RelayChunk] = afterHead.isEmpty ? [] : [RelayChunk(data: afterHead, binary: true)]
+                return StreamAnswer(status: statusLine(of: headText), headers: headerLines(of: headText), body: body)
+            }
+            // The stream ended before saying what it is: what came is the body.
+            return StreamAnswer(status: 200, headers: [:], body: chunks)
+        }
+        return try await within(answerWaitSeconds, read)
+    }
+
+    /// The status of an answer's first line, `HTTP/1.1 200 OK`.
+    private static func statusLine(of head: String) -> Int {
+        guard let first = head.split(separator: "\r\n", omittingEmptySubsequences: false).first else { return 0 }
+        let fields = first.split(separator: " ")
+        guard fields.count >= 2 else { return 0 }
+        let digits = fields[1].prefix(while: \.isNumber)
+        return Int(digits) ?? 0
+    }
+
+    /// The headers of an answer's head, by lowercased name.
+    private static func headerLines(of head: String) -> [String: String] {
+        var headers: [String: String] = [:]
+        for line in head.split(separator: "\r\n", omittingEmptySubsequences: false).dropFirst() {
+            guard let colon = line.firstIndex(of: ":") else { continue }
+            let name = line[..<colon].lowercased()
+            headers[name] = line[line.index(after: colon)...].trimmingCharacters(in: .whitespaces)
+        }
+        return headers
+    }
+
+    /// The rest of a refusal: bounded, and soon ended, or the stream is given up.
+    private static func readRefusalBody(of stream: RelayStream, after buffered: [RelayChunk]) async throws -> [RelayChunk] {
+        // What came with the head counts towards the bound too (a record is at most 32 KiB, so it
+        // alone never reaches it).
+        let bufferedBytes = buffered.reduce(0) { $0 + $1.data.count }
+        let read: @Sendable () async throws -> [RelayChunk] = {
+            var rest: [RelayChunk] = []
+            var count = bufferedBytes
+            while let chunk = await stream.next() {
+                count += chunk.data.count
+                if count > refusalBodyLimitBytes {
+                    throw SessionError.streamRefused(status: 0, code: "the refusal's body exceeds \(refusalBodyLimitBytes) bytes")
+                }
+                rest.append(chunk)
+            }
+            return rest
+        }
+        return buffered + (try await within(answerWaitSeconds, read))
+    }
+
+    /// `work`'s answer, or a refusal naming the wait once `seconds` pass: work that is late is not
+    /// waited for.
+    private static func within<T: Sendable>(_ seconds: TimeInterval, _ work: @escaping @Sendable () async throws -> T) async throws -> T {
+        let slot = Once<Result<T, Error>>()
+        let worker = Task {
+            do {
+                slot.set(.success(try await work()))
+            } catch {
+                slot.set(.failure(error))
+            }
+        }
+        Task {
+            try? await Task.sleep(for: .seconds(seconds))
+            slot.set(.failure(SessionError.streamRefused(status: 0, code: "the answer did not arrive within \(Int(seconds)) seconds")))
+            worker.cancel()
+        }
+        return try await slot.get().get()
+    }
+
     /// This device's sign-in over the sessions, made once the pairing gives it something to hold.
     private func deviceSessionIfNeeded() throws -> DeviceSession {
         if let deviceSession { return deviceSession }
@@ -386,15 +635,19 @@ public actor PersonalRelaySession {
     }
 
     private func signEnded(_ event: DeviceSessionEvent, of session: DeviceSession) async {
-        if deviceSession === session {
-            deviceSession = nil
-            watcher?.cancel()
-            watcher = nil
-        }
+        // Only the sign-in that stands ends anything: a callback of one replaced meanwhile is not
+        // its place to say the pairing is over.
+        guard deviceSession === session else { return }
+        deviceSession = nil
         signEndedBy = event
+        watcher?.cancel()
+        watcher = nil
         await closeRelay()
-        generation += 1
-        state = .unpaired
+        // A pairing may have begun while the session closed; this ending does not undo it.
+        if signEndedBy == event {
+            generation += 1
+            state = .unpaired
+        }
     }
 
     /// Ends the session, the sign-in and the installation itself; a pairing that no longer stands.

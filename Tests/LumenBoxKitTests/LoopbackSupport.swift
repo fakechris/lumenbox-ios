@@ -403,6 +403,7 @@ actor LoopbackRelayHost {
     private var muxes: [RelayMux] = []
     private var sockets: [LoopbackSocket] = []
     private(set) var pairAttempts = 0
+    private var pairHold: (reached: Gate, release: Gate)?
 
     init(
         hostKeypair: X25519Keypair? = nil,
@@ -456,6 +457,12 @@ actor LoopbackRelayHost {
     }
 
     func setRelayHostRegistered(_ registered: Bool) { hostRegisteredOnRelay = registered }
+
+    /// Holds the next pairing where it has read the offer and before it answers, so a test can act
+    /// while the handshake is in flight.
+    func holdNextPairing(reached: Gate, release: Gate) {
+        pairHold = (reached, release)
+    }
 
     func activeSessionCount() -> Int { muxes.count }
 
@@ -514,6 +521,11 @@ actor LoopbackRelayHost {
 
     private func pair(_ socket: LoopbackSocket, message1: Data) async throws {
         pairAttempts += 1
+        if let hold = pairHold {
+            pairHold = nil
+            hold.reached.open()
+            await hold.release.wait()
+        }
         do {
             let (message2, _) = try LoopbackNoiseResponder.respondNK(host: hostKeypair, message1: message1) { payload in
                 guard let request = Self.json(String(decoding: payload, as: UTF8.self)),
@@ -657,6 +669,23 @@ final class LoopbackClientApiFrame: @unchecked Sendable {
     /// Whether the pairing answer says `"tokens": null`, as a Mac with nothing to show would.
     var nullTokens = false
 
+    /// How a stream is answered besides the frame's own decision.
+    enum StreamScript: Sendable {
+        case answer
+        /// A head that never ends.
+        case endlessHead
+        /// A refusal whose body runs on.
+        case hugeRefusal
+    }
+
+    private let lockForScripts = NSLock()
+    private var script: StreamScript = .answer
+
+    var streamScript: StreamScript {
+        get { lockForScripts.withLock { script } }
+        set { lockForScripts.withLock { script = newValue } }
+    }
+
     /// - Parameter now: the clock the token times are written against, so a test can let them pass.
     init(signsIn: Bool = true, now: @escaping @Sendable () -> Date = Date.init) {
         self.signsIn = signsIn
@@ -714,6 +743,18 @@ final class LoopbackClientApiFrame: @unchecked Sendable {
                 return HostHttpResponse(status: status, headers: ["content-type": "application/json"], body: .buffered(body))
             },
             onOpenStream: { request, stream, _ in
+                switch self.streamScript {
+                case .endlessHead:
+                    try? await stream.send(Data(("HTTP/1.1 200 OK\r\n" + String(repeating: "x", count: 20 * 1024)).utf8))
+                    await stream.close()
+                    return
+                case .hugeRefusal:
+                    try? await stream.send(Data(("HTTP/1.1 401 X\r\ncontent-type: application/json\r\n\r\n" + String(repeating: "x", count: 70 * 1024)).utf8))
+                    await stream.close()
+                    return
+                case .answer:
+                    break
+                }
                 let (status, contentType, body) = self.answer(request)
                 // A stream is a socket to the server for one request: the phone reads the HTTP/1.1 answer off it.
                 let reason = status == 200 ? "OK" : "Refused"

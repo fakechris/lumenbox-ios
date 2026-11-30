@@ -22,6 +22,9 @@ private final class ManualClock: @unchecked Sendable {
 
 private struct KeychainFailure: Error {}
 
+/// A stream that should have been given up came back instead.
+private struct NotGivenUp: Error {}
+
 /// The Keychain with every write it was asked for, to show what is never written.
 private final class RecordingKeychain: KeychainStoreProtocol, @unchecked Sendable {
     private let inner = InMemoryKeychainStore()
@@ -290,15 +293,15 @@ struct PersonalRelaySessionTests {
         #expect(authorization(opened.headers) == "Bearer lbxd_1")
         #expect(header("last-event-id", opened.headers) == "6")
 
-        // The stream is a socket to the server for one request: the HTTP/1.1 answer comes off it.
-        try await waitUntil { stream.closeOutcome != nil }
-        #expect(stream.closeOutcome == .peerEnd)
+        // A stream is a socket to the server for one request: its HTTP/1.1 answer's head is read off
+        // it before the stream is handed over, and what comes next is the body.
+        #expect(stream.status == 200)
+        #expect(stream.headers["content-type"] == "text/event-stream")
         let answer = await stream.next()
         let chunk = try #require(answer)
-        #expect(
-            chunk.data
-                == Data("HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\nconnection: close\r\n\r\nid: 7\nevent: change\ndata: {\"seq\":7}\n\n".utf8)
-        )
+        #expect(chunk.data == Data("id: 7\nevent: change\ndata: {\"seq\":7}\n\n".utf8))
+        try await waitUntil { stream.closeOutcome != nil }
+        #expect(stream.closeOutcome == .peerEnd)
         let nothingLeft = await stream.next()
         #expect(nothingLeft == nil)
     }
@@ -500,6 +503,123 @@ struct PersonalRelaySessionTests {
         #expect(world.store.connection(byId: "personal-mac") == nil)
         let state = await session.state
         #expect(state == .unpaired)
+    }
+
+    @Test("A stream refused for a stopped bearer is opened once more with a refreshed one, from the same event")
+    func streamRefusedForAStoppedBearerIsReopened() async throws {
+        let world = try await makeWorld()
+        defer { Task { await self.tearDown(world) } }
+        let (session, _) = try await paired(world)
+        world.frame.expireAccessToken()
+
+        let stream = try await session.openStream(
+            VirtualStreamRequest(target: .events, path: "/api/v1/events", headers: ["last-event-id": "6"])
+        )
+        #expect(stream.status == 200)
+        let opens = world.frame.streamRequests
+        #expect(opens.map { authorization($0.headers) } == ["Bearer lbxd_1", "Bearer lbxd_2"])
+        #expect(opens.map { header("last-event-id", $0.headers) } == ["6", "6"])
+    }
+
+    @Test("A stream refused with access-removed ends the pairing, as a request's refusal does")
+    func streamRefusedWithAccessRemovedEndsThePairing() async throws {
+        let world = try await makeWorld()
+        defer { Task { await self.tearDown(world) } }
+        let (session, _) = try await paired(world)
+        world.frame.removeDevice()
+
+        await #expect(throws: ApiErrorEnvelope.self) {
+            _ = try await session.openStream(VirtualStreamRequest(target: .events, path: "/api/v1/events", headers: [:]))
+        }
+        try await waitUntil { await session.state == .unpaired }
+        #expect(world.store.connection(byId: "personal-mac") == nil)
+        #expect(try world.store.readRefreshToken(forConnectionId: "personal-mac") == nil)
+        await #expect(throws: PersonalRelaySession.SessionError.disconnected) { _ = try await session.transport() }
+    }
+
+    @Test("A stream whose answer head never ends, or whose refusal body runs on, is given up rather than waited on")
+    func endlessStreamAnswersAreGivenUp() async throws {
+        let world = try await makeWorld()
+        defer { Task { await self.tearDown(world) } }
+        let (session, _) = try await paired(world)
+
+        func refusal(_ script: LoopbackClientApiFrame.StreamScript) async throws -> PersonalRelaySession.SessionError {
+            world.frame.streamScript = script
+            do {
+                _ = try await session.openStream(VirtualStreamRequest(target: .events, path: "/api/v1/events", headers: [:]))
+            } catch let error as PersonalRelaySession.SessionError {
+                return error
+            }
+            throw NotGivenUp()
+        }
+        let endless = try await refusal(.endlessHead)
+        guard case .streamRefused(_, let headCode) = endless, headCode?.contains("head exceeds") == true else {
+            Issue.record("the endless head was not named: \(endless)")
+            return
+        }
+        let huge = try await refusal(.hugeRefusal)
+        guard case .streamRefused(_, let bodyCode) = huge, bodyCode?.contains("body exceeds") == true else {
+            Issue.record("the running refusal body was not named: \(huge)")
+            return
+        }
+        // Neither was a refusal by the Mac's frame: the pairing stands.
+        let state = await session.state
+        #expect(state == .online(.relay))
+    }
+
+    @Test("Unpairing while the pairing's handshake is in flight leaves nothing written for it")
+    func unpairDuringTheHandshakeWritesNothing() async throws {
+        let world = try await makeWorld()
+        defer { Task { await self.tearDown(world) } }
+        let session = makeSession(world)
+        let reached = Gate()
+        let release = Gate()
+        await world.host.holdNextPairing(reached: reached, release: release)
+
+        let pairing = Task { try await session.pair(offerURI: try await self.offerURI(world), displayName: "Studio MacBook Pro", deviceName: "Loopback iPhone", stepUp: nil) }
+        await reached.wait()
+        try await session.unpair()
+        release.open()
+        let outcome = await pairing.result
+        guard case .failure(let error) = outcome else {
+            Issue.record("The pairing should not have stood")
+            return
+        }
+        #expect(error as? PersonalRelaySession.SessionError == .pairingSuperseded)
+        #expect(world.store.connection(byId: "personal-mac") == nil)
+        #expect(try world.store.readRefreshToken(forConnectionId: "personal-mac") == nil)
+        let state = await session.state
+        #expect(state == .unpaired)
+    }
+
+    @Test("An ending reported by a sign-in that was replaced ends nothing of the one that stands")
+    func anEndingOfAReplacedSignInEndsNothing() async throws {
+        let world = try await makeWorld()
+        defer { Task { await self.tearDown(world) } }
+        let (session, _) = try await paired(world)
+        let replaced = try #require(await session.currentDeviceSession)
+
+        // Paired over a lost credential: a sign-in of its own.
+        try world.keychain.remove(namespace: "conn.personal-mac", key: "refreshToken")
+        let fresh = Data(repeating: 0x7d, count: 32)
+        await world.host.rearmPairing(secret: fresh)
+        _ = try await session.pair(
+            offerURI: try await offerURI(world, secret: fresh),
+            displayName: "Studio MacBook Pro",
+            deviceName: "Loopback iPhone",
+            stepUp: nil
+        )
+        try await session.connect()
+        let standing = await session.currentDeviceSession
+        #expect(standing !== replaced)
+
+        // The replaced sign-in's ending arrives late.
+        await session.reportSignEnded(.ended(reason: .signedOut, wipeComplete: true), of: replaced)
+        let state = await session.state
+        #expect(state == .online(.relay))
+        #expect(await session.currentDeviceSession === standing)
+        let response = try await session.transport().send(TransportRequest(method: "GET", path: "/api/v1/me"))
+        #expect(response.statusCode == 200)
     }
 
     @Test("Unpairing forgets the Mac on this phone: session, credential, endpoint and entry in the list")
