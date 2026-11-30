@@ -807,8 +807,20 @@ final class LoopbackClientApiFrame: @unchecked Sendable {
         guard signsIn else { return (200, Data(#"{"ok":true}"#.utf8)) }
         if deviceRemoved { return (401, errorBody("access-removed")) }
         if let refusal = admit(request.headers) { return refusal }
+        // `GET /api/v1/inbox`: the contract's own `listInbox` answer, shortened to two items.
+        if request.path == "/api/v1/inbox" { return (200, inboxPage) }
         return (200, Data(#"{"ok":true,"deviceId":"dev_1"}"#.utf8))
     }
+
+    /// Two things waiting on the person (`examples/responses/listInbox.json` of the contract package).
+    private let inboxPage = Data(
+        #"""
+        {"items": [
+          {"kind": "outbox", "title": "Writer: message to the newsletter list", "detail": "The December issue is out.", "decision": true, "agentName": "Writer", "id": "outbox:dr-1", "actions": ["approve", "edit", "reject"], "stepUpRequired": true, "agentId": "00000000-0000-4000-8000-00000000002c", "draft": {"kind": "message", "target": "the newsletter list", "body": "The December issue is out.", "why": "The issue is ready"}},
+          {"kind": "question", "title": "Target staging or production?", "detail": "The release is ready; say where it goes.", "decision": true, "agentName": "Writer", "id": "question:AY1Mu8aGzG", "actions": ["answer"], "stepUpRequired": false, "deadline": "2026-11-28T11:00:00Z", "question": {"conversation": "main"}}
+        ]}
+        """#.utf8
+    )
 
     /// `POST /api/v1/auth/refresh`: one rotation per refresh token, answered again as the attempt
     /// that spent it was.

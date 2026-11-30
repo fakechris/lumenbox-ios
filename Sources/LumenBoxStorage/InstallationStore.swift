@@ -284,6 +284,25 @@ public final class InstallationStore: @unchecked Sendable {
         return String(data: data, encoding: .utf8)
     }
 
+    /// What an installation has waiting, as the top-level list shows it, written down with the
+    /// installation so a relaunch shows the same until it is read again.
+    public func setNeedsYouCount(_ count: Int, forConnectionId id: String) throws {
+        lock.lock()
+        defer { lock.unlock() }
+        let bounded = max(0, count)
+        guard var connection = connections[id], connection.needsYouCount != bounded else { return }
+        let before = connection.needsYouCount
+        connection.needsYouCount = bounded
+        connections[id] = connection
+        do {
+            try persist()
+        } catch {
+            // Not written down: not shown either, or the two would disagree.
+            connections[id]?.needsYouCount = before
+            throw error
+        }
+    }
+
     public func topLevelNeedsYouProjection() -> [NeedsYouProjection] {
         lock.lock()
         defer { lock.unlock() }
