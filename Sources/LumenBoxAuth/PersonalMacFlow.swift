@@ -77,14 +77,18 @@ public final class PersonalMacFlow {
         return lastScanProblem
     }
 
-    private let session: PersonalRelaySession
+    /// The pairing and its sessions, for the screens under this one.
+    public let session: PersonalRelaySession
     private let store: InstallationStore
     private let deviceName: String
     private let stepUp: StepUpKeyRegistration?
     private let reconnectDelay: @Sendable (Int) -> TimeInterval
     /// Which keeper stands: a new one starts with every pairing, and none with an unpairing, so a
-    /// keeper of a pairing that is gone stops at its next step.
+    /// keeper of a pairing that is gone stops at its next step. Also what tells an answer that came
+    /// late that the pairing it asked about is gone.
     private var run = 0
+    /// A scan under way from the camera to the first session: one at a time.
+    private var scanning = false
     private var keeper: Task<Void, Never>?
     private var sleepReader: Task<Void, Never>?
 
@@ -149,6 +153,8 @@ public final class PersonalMacFlow {
             if let status = await session.recordedHostStatus(), status.sleeping {
                 // Until a session says otherwise: the banner stays from where the app left off.
                 phase = .sleeping(lastSeenAt: status.lastSeenAt, reason: status.reason)
+            } else {
+                phase = .reconnecting(lastSeenAt: await session.recordedHostStatus()?.lastSeenAt)
             }
             keepConnected()
         }
@@ -158,6 +164,11 @@ public final class PersonalMacFlow {
 
     /// From the camera: what it read.
     public func scan(_ text: String, now: Date = Date()) async {
+        // From the camera to the first session, one scan at a time: a second code read while the
+        // first is pairing would find no Mac yet and start pairing it too.
+        guard !scanning else { return }
+        scanning = true
+        defer { scanning = false }
         let link = text.trimmingCharacters(in: .whitespacesAndNewlines)
         do {
             _ = try ParsedPairingOffer.parse(link, now: now)
@@ -208,13 +219,19 @@ public final class PersonalMacFlow {
         }
     }
 
-    /// Forgets the Mac on this phone, and stops keeping a session with it.
-    public func unpair() async {
+    /// Stops keeping a session with the Mac and reading its notices; the pairing stays, and `start()`
+    /// takes it up again.
+    public func stop() {
         run += 1
         keeper?.cancel()
         keeper = nil
         sleepReader?.cancel()
         sleepReader = nil
+    }
+
+    /// Forgets the Mac on this phone, and stops keeping a session with it.
+    public func unpair() async {
+        stop()
         try? await session.unpair()
         needsYouCount = 0
         phase = .scanning(problem: nil)
@@ -224,11 +241,15 @@ public final class PersonalMacFlow {
 
     /// Reads what the Mac has waiting now, and writes it down with the count the list shows.
     public func refresh() async {
+        // The pairing this asks about: an answer that comes back after it was unpaired or replaced
+        // is about a Mac that no longer stands here, and writes nothing.
+        let pairing = run
         guard let transport = try? await session.transport() else { return }
         do {
             let response = try await transport.send(TransportRequest(method: "GET", path: "/api/v1/inbox"))
             guard response.statusCode == 200 else { return }
             let page = try JSONDecoder().decode(InboxPage.self, from: response.body)
+            guard pairing == run else { return }
             if let offline = try? store.offlineStore(forConnectionId: PersonalRelaySession.installationId) {
                 try InboxCache.write(page.items, to: offline)
             }

@@ -8,6 +8,10 @@ import UIKit
 struct PairingCamera: UIViewControllerRepresentable {
     typealias UIViewControllerType = ScannerViewController
 
+    /// Changed by the caller when the person says to try again: the code that failed is then read
+    /// once more, where between ordinary frames a code is handed over only the first time.
+    var attempt = 0
+
     enum Event: Equatable {
         case code(String)
         /// No camera can be used here (a simulator, or a phone without one).
@@ -24,10 +28,15 @@ struct PairingCamera: UIViewControllerRepresentable {
 
     func updateUIViewController(_ controller: ScannerViewController, context: Context) {
         controller.onEvent = onEvent
+        if controller.attempt != attempt {
+            controller.attempt = attempt
+            controller.readAgain()
+        }
     }
 
     final class ScannerViewController: UIViewController, AVCaptureMetadataOutputObjectsDelegate {
         var onEvent: @MainActor @Sendable (Event) -> Void
+        var attempt = 0
 
         private let session = AVCaptureSession()
         private let queue = DispatchQueue(label: "com.lumenopen.lumenbox.pairing-camera")
@@ -125,6 +134,11 @@ struct PairingCamera: UIViewControllerRepresentable {
             }
         }
 
+        /// Lets the last code the camera read be handed over again.
+        func readAgain() {
+            lastCode.forget()
+        }
+
         nonisolated func metadataOutput(
             _ output: AVCaptureMetadataOutput,
             didOutput metadataObjects: [AVMetadataObject],
@@ -150,6 +164,10 @@ struct PairingCamera: UIViewControllerRepresentable {
                     value = code
                     return true
                 }
+            }
+
+            func forget() {
+                lock.withLock { value = nil }
             }
         }
     }

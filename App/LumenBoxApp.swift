@@ -118,8 +118,11 @@ struct InstallationsRootView: View {
             .onAppear {
                 model.reload()
             }
-            // The Mac is paired, or gone: the list follows.
+            // The Mac is paired, gone, or what waits on it was read: the list follows.
             .onChange(of: model.personal.phase) { _, _ in
+                model.reload()
+            }
+            .onChange(of: model.personal.needsYouCount) { _, _ in
                 model.reload()
             }
             .onOpenURL { url in

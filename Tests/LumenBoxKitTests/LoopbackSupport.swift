@@ -404,6 +404,7 @@ actor LoopbackRelayHost {
     private var sockets: [LoopbackSocket] = []
     private(set) var pairAttempts = 0
     private var pairHold: (reached: Gate, release: Gate)?
+    private var sessionHold: (reached: Gate, release: Gate)?
 
     init(
         hostKeypair: X25519Keypair? = nil,
@@ -462,6 +463,11 @@ actor LoopbackRelayHost {
     /// while the handshake is in flight.
     func holdNextPairing(reached: Gate, release: Gate) {
         pairHold = (reached, release)
+    }
+
+    /// The same for the next session (`ik_hello`), before it is admitted.
+    func holdNextSession(reached: Gate, release: Gate) {
+        sessionHold = (reached, release)
     }
 
     func activeSessionCount() -> Int { muxes.count }
@@ -574,6 +580,11 @@ actor LoopbackRelayHost {
     }
 
     private func session(_ socket: LoopbackSocket, message1: Data) async throws {
+        if let hold = sessionHold {
+            sessionHold = nil
+            hold.reached.open()
+            await hold.release.wait()
+        }
         let admitted: AdmittedSession
         do {
             admitted = try Self.admitIK(
@@ -677,6 +688,14 @@ final class LoopbackClientApiFrame: @unchecked Sendable {
     /// Whether the pairing answer says `"tokens": null`, as a Mac with nothing to show would.
     var nullTokens = false
 
+    /// Holds the next inbox answer where it was admitted and before it is written, so a test can
+    /// act while the answer is in flight.
+    func holdNextInboxAnswer(reached: Gate, release: Gate) {
+        lock.withLock { inboxHold = (reached, release) }
+    }
+
+    private var inboxHold: (Gate, Gate)?
+
     /// How a stream is answered besides the frame's own decision.
     enum StreamScript: Sendable {
         case answer
@@ -720,6 +739,14 @@ final class LoopbackClientApiFrame: @unchecked Sendable {
         lock.withLock { accessExpired = true }
     }
 
+    private func takeInboxHold() -> (reached: Gate, release: Gate)? {
+        lock.withLock {
+            let hold = inboxHold
+            inboxHold = nil
+            return hold
+        }
+    }
+
     /// The person removed this phone: every credential of it is refused.
     func removeDevice() {
         lock.withLock { deviceRemoved = true }
@@ -747,6 +774,10 @@ final class LoopbackClientApiFrame: @unchecked Sendable {
     var handlers: RelayMux.HostHandlers {
         RelayMux.HostHandlers(
             onHttpRequest: { request, _ in
+                if request.path == "/api/v1/inbox", let hold = self.takeInboxHold() {
+                    hold.reached.open()
+                    await hold.release.wait()
+                }
                 let (status, body) = self.answer(request)
                 return HostHttpResponse(status: status, headers: ["content-type": "application/json"], body: .buffered(body))
             },

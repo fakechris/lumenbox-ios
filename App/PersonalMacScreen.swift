@@ -1,3 +1,4 @@
+@preconcurrency import AVFoundation
 import LumenBoxAuth
 import LumenBoxContract
 import LumenBoxRelay
@@ -12,8 +13,11 @@ struct PersonalMacPairingScreen: View {
     let onPaired: () -> Void
 
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.scenePhase) private var scenePhase
     /// Why the camera is not reading, when it is not.
     @State private var camera: PairingCamera.Event?
+    /// Bumped by “Try again”, so the camera reads the code that failed once more.
+    @State private var attempt = 0
     @State private var manualLink = ""
     @FocusState private var manualLinkFocused: Bool
 
@@ -39,6 +43,12 @@ struct PersonalMacPairingScreen: View {
             .onDisappear {
                 // The problem was for this sheet; the next one starts clean.
                 flow.retry()
+            }
+            .onChange(of: scenePhase) { _, phase in
+                // The camera was off, and the person turned it on in Settings and came back.
+                if phase == .active, camera == .denied, AVCaptureDevice.authorizationStatus(for: .video) == .authorized {
+                    camera = nil
+                }
             }
     }
 
@@ -78,7 +88,10 @@ struct PersonalMacPairingScreen: View {
                 Section {
                     Label(problem.message, systemImage: "exclamationmark.triangle")
                         .foregroundStyle(.secondary)
-                    Button("Try again") { flow.retry() }
+                    Button("Try again") {
+                        attempt += 1
+                        flow.retry()
+                    }
                 }
             }
             Section {
@@ -102,7 +115,7 @@ struct PersonalMacPairingScreen: View {
     private var cameraView: some View {
         switch camera {
         case nil:
-            PairingCamera { event in
+            PairingCamera(attempt: attempt) { event in
                 switch event {
                 case .code(let code):
                     Task { await flow.scan(code) }

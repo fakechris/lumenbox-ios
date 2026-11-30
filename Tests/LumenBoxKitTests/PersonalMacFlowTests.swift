@@ -23,12 +23,14 @@ struct PersonalMacFlowTests {
         let signer: BiometricStepUpSigner
         /// The link the Mac shows, from its parts.
         let offerURI: String
+        /// Every flow made for this world, to be stopped before it goes.
+        let flows = Flows()
         var session: PersonalRelaySession {
             PersonalRelaySession(store: store, keychain: keychain, connector: connector, lockFileURL: root.appendingPathComponent("refresh.lock"))
         }
     }
 
-    private static func loopbackSessionConfiguration() -> URLSessionConfiguration {
+    private nonisolated static func loopbackSessionConfiguration() -> URLSessionConfiguration {
         let configuration = URLSessionConfiguration.default
         configuration.connectionProxyDictionary = [:]
         return configuration
@@ -69,7 +71,23 @@ struct PersonalMacFlowTests {
         )
     }
 
+    /// The flows made for a world, so the fixture can stop them all before it goes.
+    @MainActor
+    private final class Flows {
+        private var flows: [PersonalMacFlow] = []
+
+        func add(_ flow: PersonalMacFlow) { flows.append(flow) }
+
+        func stopAll() {
+            flows.forEach { $0.stop() }
+            flows.removeAll()
+        }
+    }
+
     private func tearDown(_ world: World) async {
+        // A flow keeps a session open and reads the Mac's notices until it is stopped: dropping it
+        // would leave its tasks running into the next test, on storage about to be removed.
+        world.flows.stopAll()
         await world.host.stop()
         try? FileManager.default.removeItem(at: world.root)
     }
@@ -77,18 +95,15 @@ struct PersonalMacFlowTests {
     /// A flow over a fresh session of this phone's store: what the app makes at launch, or after.
     /// - Parameter reconnectDelay: how long a closed session stays closed before one is opened again.
     private func makeFlow(_ world: World, reconnectDelay: TimeInterval = 0) throws -> PersonalMacFlow {
-        PersonalMacFlow(
-            session: PersonalRelaySession(
-                store: world.store,
-                keychain: world.keychain,
-                connector: world.connector,
-                lockFileURL: world.root.appendingPathComponent("refresh.lock")
-            ),
+        let flow = PersonalMacFlow(
+            session: world.session,
             store: world.store,
             deviceName: "Loopback iPhone",
             stepUp: try StepUpKeyRegistration(signer: world.signer),
             reconnectDelay: { _ in reconnectDelay }
         )
+        world.flows.add(flow)
+        return flow
     }
 
     /// Paired by the Mac's link, with the session open and what waits read: the session is online
@@ -108,10 +123,12 @@ struct PersonalMacFlowTests {
         return false
     }
 
+    /// Up to five seconds; a condition that never held is a failure, not a pass.
     private func waitUntil(_ condition: @escaping @MainActor () -> Bool) async throws {
         for _ in 0..<500 where !condition() {
             try await Task.sleep(for: .milliseconds(10))
         }
+        try #require(condition(), "not within five seconds")
     }
 
     @Test("With no Mac paired, the app waits for its QR code")
@@ -271,6 +288,8 @@ struct PersonalMacFlowTests {
         #expect(relaunched.needsYouCount == 2)
         #expect(relaunched.cachedInbox().count == 2)
         try await online(relaunched)
+        #expect(relaunched.phase == .online(path: .relay))
+        #expect(relaunched.needsYouCount == 2)
     }
 
     @Test("Unpairing forgets the Mac, and another can be paired after it")
@@ -299,6 +318,111 @@ struct PersonalMacFlowTests {
         #expect(flow.phase == .online(path: .relay))
         // What the new pairing has waiting is read once its session is open.
         try await waitUntil { flow.needsYouCount == 2 }
+        #expect(flow.needsYouCount == 2)
+    }
+
+    @Test("A relaunch with the Mac last seen awake shows it as being reached, not as not paired")
+    func relaunchFindsTheMacAwake() async throws {
+        let world = try await makeWorld()
+        defer { Task { await self.tearDown(world) } }
+        let first = try makeFlow(world)
+        try await paired(world, flow: first)
+        first.stop()
+
+        let relaunched = try makeFlow(world, reconnectDelay: 0.2)
+        await relaunched.start()
+        #expect(isReconnecting(relaunched), "\(relaunched.phase)")
+        try await online(relaunched)
+    }
+
+    @Test("A second code read while the first is pairing starts nothing")
+    func aScanInFlightTakesNoSecond() async throws {
+        let world = try await makeWorld()
+        defer { Task { await self.tearDown(world) } }
+        let flow = try makeFlow(world)
+        let reached = Gate()
+        let release = Gate()
+        await world.host.holdNextPairing(reached: reached, release: release)
+
+        let first = Task { await flow.scan(world.offerURI) }
+        await reached.wait()
+        #expect(flow.phase == .pairing)
+        await flow.scan(world.offerURI)
+        #expect(flow.phase == .pairing, "the second code changed nothing")
+        release.open()
+        await first.value
+        try await online(flow)
+        #expect(await world.host.pairAttempts == 1, "one code was spent")
+    }
+
+    @Test("An answer about what waits that is still in flight when the Mac is forgotten writes nothing")
+    func aLateAnswerWritesNothing() async throws {
+        let world = try await makeWorld()
+        defer { Task { await self.tearDown(world) } }
+        let flow = try makeFlow(world)
+        try await paired(world, flow: flow)
+
+        // The session closes with the pairing, so the read fails; and were its answer to arrive
+        // all the same (`refresh` keeps the pairing it asked about), it is not written.
+        let reached = Gate()
+        let release = Gate()
+        world.frame.holdNextInboxAnswer(reached: reached, release: release)
+        let reading = Task { await flow.refresh() }
+        await reached.wait()
+        await flow.unpair()
+        release.open()
+        await reading.value
+
+        #expect(flow.needsYouCount == 0)
+        #expect(flow.phase == .scanning(problem: nil))
+        #expect(world.store.topLevelNeedsYouProjection().isEmpty)
+    }
+
+    @Test("A sleep notice counts for the session it came from: a replaced session's says nothing, the standing one's does")
+    func sleepNoticesBelongToTheirSession() async throws {
+        let world = try await makeWorld()
+        defer { Task { await self.tearDown(world) } }
+        let flow = try makeFlow(world)
+        try await paired(world, flow: flow)
+        // The sessions are opened by hand from here, so the flow's keeper stands back.
+        flow.stop()
+        let session = flow.session
+
+        // The session that was first opened is replaced.
+        let replaced = try #require(await session.connection)
+        await session.disconnect()
+        _ = try await session.connect()
+        let standing = try #require(await session.connection)
+        #expect(replaced != standing)
+        let notice = HostSleepingNotice(at: "2026-11-27T22:00:00Z", reason: "suspend")
+        await session.macWentToSleep(notice, from: replaced)
+        #expect(await session.recordedHostStatus()?.sleeping == false, "a replaced session's notice is not the Mac's word now")
+        await session.macWentToSleep(notice, from: standing)
+        #expect(await session.recordedHostStatus()?.sleeping == true)
+    }
+
+    @Test("The Mac saying it is going to sleep while its session is being opened outlasts the opening")
+    func aSleepNoticeDuringTheOpeningStands() async throws {
+        let world = try await makeWorld()
+        defer { Task { await self.tearDown(world) } }
+        let flow = try makeFlow(world)
+        try await paired(world, flow: flow)
+        // The session is opened by hand from here, so the flow's keeper stands back.
+        flow.stop()
+        let session = flow.session
+        await session.disconnect()
+
+        let reached = Gate()
+        let release = Gate()
+        await world.host.holdNextSession(reached: reached, release: release)
+        let opening = Task { try await session.connect() }
+        // The Mac's notice is said to come from the session being opened, before it is published.
+        await reached.wait()
+        let connecting = try #require(await session.connecting)
+        await session.macWentToSleep(HostSleepingNotice(at: "2026-11-27T22:30:00Z", reason: "lid-close"), from: connecting)
+        release.open()
+        _ = try await opening.value
+        #expect(await session.recordedHostStatus() == PersonalRelaySession.HostStatus(sleeping: true, lastSeenAt: "2026-11-27T22:30:00Z", reason: "lid-close"))
     }
 
     @Test("The Mac removing this phone ends in the waiting screen, with nothing left of the pairing")
