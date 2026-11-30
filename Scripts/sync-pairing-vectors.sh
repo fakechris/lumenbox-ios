@@ -20,7 +20,7 @@ if ! node -e 'const [major, minor] = process.versions.node.split(".").map(Number
   echo "Node 22.18 or later is needed (it runs the server's TypeScript as it is)" >&2
   exit 1
 fi
-if [[ ! -d "${LUMENBOX_ROOT}/.git" ]]; then
+if ! git -C "${LUMENBOX_ROOT}" rev-parse --git-dir > /dev/null 2>&1; then
   echo "Not a git checkout: ${LUMENBOX_ROOT}" >&2
   exit 1
 fi
