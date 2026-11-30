@@ -323,4 +323,38 @@ struct RelayConnectorLoopbackTests {
         }
         #expect(urls == [url])
     }
+
+    @Test("A session says how it ended: the relay losing the Mac, or the socket closing under it")
+    func sessionEndIsReported() async throws {
+        let host = try LoopbackRelayHost(handlers: RelayMux.HostHandlers())
+        try await host.start()
+        defer { Task { await host.stop() } }
+        let connector = WebSocketRelayConnector(
+            makeSessionConfiguration: loopbackSessionConfiguration,
+            initialWindowBytes: 16 * 1024,
+            probeTimeout: 1,
+            handshakeTimeout: 10
+        )
+        let relayURL = try #require(await host.relayURL)
+        let hostPublicKey = host.hostKeypair.publicKey
+        let phone = try X25519Keypair.generate()
+        let offer = try pairingOffer(hostPublicKey: hostPublicKey, relay: relayURL, route: "host_loopback", secret: Data(repeating: 0x5a, count: 32), direct: [])
+        _ = try await connector.pair(offer: offer, deviceKeypair: phone, deviceName: "Loopback iPhone")
+        let endpoint = RelayEndpoint(hostPublicKey: hostPublicKey, deviceKeypair: phone, relayURL: relayURL, routeId: "host_loopback", directURLs: [])
+
+        let lost = try await connector.connect(endpoint)
+        await host.tellClientsHostOffline()
+        let lostEnd = await lost.closed()
+        #expect(lostEnd == .hostOffline)
+
+        let dropped = try await connector.connect(endpoint)
+        await host.abortAllClients()
+        let droppedEnd = await dropped.closed()
+        #expect(droppedEnd == .transport)
+
+        let closedHere = try await connector.connect(endpoint)
+        await closedHere.close()
+        let localEnd = await closedHere.closed()
+        #expect(localEnd == .transport)
+    }
 }

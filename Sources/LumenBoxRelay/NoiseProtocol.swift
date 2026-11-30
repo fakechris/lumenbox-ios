@@ -14,6 +14,8 @@ public enum NoiseRelayError: Error, Sendable, Equatable {
     case recordTooLarge(Int)
     case truncatedOrCorruptRecord
     case invalidPairingURI(String)
+    /// The pairing link says its code is over (`exp`); the Mac keeps its own clock on it too.
+    case expiredPairingOffer
     /// The cipher state was destroyed together with its session (`NoiseTransportSession.destroy()`).
     /// Unlike a state that merely holds no key yet, a destroyed one refuses to pass data through.
     case cipherDestroyed
@@ -555,7 +557,8 @@ public struct ParsedPairingOffer: Sendable, Equatable {
     public let pairSecret: Data
     public let directURLs: [String]
 
-    public static func parse(_ uriString: String) throws -> ParsedPairingOffer {
+    /// - Parameter now: read against the link's own expiry, when it carries one (`exp`).
+    public static func parse(_ uriString: String, now: Date = Date()) throws -> ParsedPairingOffer {
         guard let components = URLComponents(string: uriString),
               components.scheme == "lumenbox",
               components.host == "pair" else {
@@ -580,17 +583,51 @@ public struct ParsedPairingOffer: Sendable, Equatable {
               let secretB64 = map["pairSecret"]?.first,
               let hostPub = Data(base64URLEncoded: hostPubB64),
               let secret = Data(base64URLEncoded: secretB64),
-              secret.count == 32,
+              Self.isWellFormed(secret),
               X25519Validation.isCanonicalPublicKey(hostPub) else {
             throw NoiseRelayError.invalidPairingURI("Invalid hostPub, relay, route, or pairSecret")
+        }
+        if let expiresAt = Self.expiry(in: map), now > expiresAt {
+            throw NoiseRelayError.expiredPairingOffer
         }
         return ParsedPairingOffer(
             hostPublicKey: hostPub,
             relayURL: relayURL,
             routeId: routeId,
             pairSecret: secret,
-            directURLs: map["direct"] ?? []
+            // The Mac joins them with commas (`parsePairingOfferUri` splits them so); only sockets count.
+            directURLs: (map["direct"] ?? []).flatMap { $0.split(separator: ",") }
+                .map { $0.trimmingCharacters(in: .whitespaces) }
+                .filter { $0.lowercased().hasPrefix("ws://") || $0.lowercased().hasPrefix("wss://") }
         )
+    }
+}
+
+extension ParsedPairingOffer {
+    /// What the Mac puts in `pairSecret` (`src/mobile-relay/pairing.ts`): the offer's id, a colon and
+    /// the 32-byte secret, so the Mac can tell offers apart when the code is spent. A bare 32-byte
+    /// secret is taken too, from a Mac that named no offer. Whatever it is travels to the Mac as it came.
+    static func isWellFormed(_ secret: Data) -> Bool {
+        if secret.count == 32 { return true }
+        guard let colon = secret.firstIndex(of: 0x3A), colon > secret.startIndex else { return false }
+        return secret.distance(from: colon, to: secret.endIndex) == 33
+    }
+
+    /// When the link says its code is over: `exp` or `expiresAt`, as seconds, as milliseconds, or
+    /// as an instant (`2026-11-27T12:00:00Z`). The server's own links carry none; the Mac's clock
+    /// on the offer is what counts there.
+    static func expiry(in parameters: [String: [String]]) -> Date? {
+        guard let raw = parameters["exp"]?.first ?? parameters["expiresAt"]?.first else { return nil }
+        if let number = Int(raw) {
+            // Under 10^11 it is seconds, as in 2026; above, milliseconds.
+            return number < 100_000_000_000 ? Date(timeIntervalSince1970: TimeInterval(number)) : Date(timeIntervalSince1970: TimeInterval(number) / 1_000)
+        }
+        // Only the style that asks for a fraction reads one (`APITime`, in `LumenBoxAuth`, says why).
+        let styles: [Date.ISO8601FormatStyle] = [Date.ISO8601FormatStyle(), Date.ISO8601FormatStyle(includingFractionalSeconds: true)]
+        for style in styles {
+            if let date = try? Date(raw, strategy: style) { return date }
+        }
+        return nil
     }
 }
 

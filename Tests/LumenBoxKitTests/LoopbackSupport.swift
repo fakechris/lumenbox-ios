@@ -475,6 +475,14 @@ actor LoopbackRelayHost {
         sockets.forEach { $0.abort() }
     }
 
+    /// The relay loses the Mac: every client is told `host_offline`, then its socket closes.
+    func tellClientsHostOffline() {
+        sockets.forEach { socket in
+            socket.send(.text(#"{"type":"host_offline"}"#))
+            socket.close(code: 4004, reason: "Host offline")
+        }
+    }
+
     // MARK: Serving
 
     private func acceptLoop(_ server: LoopbackWebSocketServer, channel: Channel) async {
