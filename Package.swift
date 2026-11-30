@@ -63,6 +63,7 @@ let package = Package(
             resources: [
                 .copy("Fixtures/cacophony-vectors.json"),
                 .copy("Fixtures/relay-test-vectors.json"),
+                .copy("Fixtures/pairing-offer-vectors.json"),
             ]
         ),
     ]

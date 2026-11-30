@@ -567,11 +567,12 @@ public struct ParsedPairingOffer: Sendable, Equatable {
         if let queryItems = components.queryItems, !queryItems.isEmpty {
             throw NoiseRelayError.invalidPairingURI("Pairing parameters must be in #fragment, never query string")
         }
-        guard let fragment = components.fragment, !fragment.isEmpty else {
+        guard let fragment = components.percentEncodedFragment, !fragment.isEmpty else {
             throw NoiseRelayError.invalidPairingURI("Missing #fragment")
         }
         var queryParser = URLComponents()
-        queryParser.percentEncodedQuery = fragment
+        // As the Mac wrote it (`URLSearchParams`): a `+` is a space, and nothing is unescaped before the parameters are split.
+        queryParser.percentEncodedQuery = fragment.replacingOccurrences(of: "+", with: "%20")
         let items = queryParser.queryItems ?? []
         var map: [String: [String]] = [:]
         for item in items {
