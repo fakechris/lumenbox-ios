@@ -28,8 +28,22 @@ public final class ReadOnlyDesktopViewerModel {
     public var desktopAgents: [ReadOnlyDesktopAgent] { agents.filter(\.hasDesktop) }
     public var canDisconnect: Bool { isConnecting || session != nil }
     public var canRefresh: Bool { session != nil && snapshot != nil && !isConnecting }
+    var shouldShowStatusLine: Bool { !desktopAgents.isEmpty }
+    var emptyStateTitle: String {
+        agents.isEmpty ? "No agents available" : desktopAgents.isEmpty ? "No desktop available" : "No desktop frame"
+    }
+    var emptyStateGuidance: String {
+        if agents.isEmpty {
+            return "Connect an agent with a desktop to start a read-only session."
+        }
+        if desktopAgents.isEmpty {
+            return "None of the available agents currently has a desktop. Connect a desktop-capable agent to start a read-only session."
+        }
+        return "Choose a desktop and select Watch. Disconnect is available while connecting."
+    }
 
     private let client: ReadOnlyDesktopClient?
+    private static let noDesktopStatus = "No desktop available."
     private var session: ReadOnlyDesktopSession?
     private var reader: Task<Void, Never>?
     private var connectionTask: Task<ReadOnlyDesktopSession, Error>?
@@ -42,7 +56,7 @@ public final class ReadOnlyDesktopViewerModel {
         selectedAgentID = agents.first(where: \.hasDesktop)?.id
         status = agents.contains(where: \.hasDesktop)
             ? "Choose a desktop to watch."
-            : Self.noDesktopStatus(for: agents)
+            : Self.noDesktopStatus
     }
 
     private init(agents: [ReadOnlyDesktopAgent], snapshot: RFBFrameSnapshot) {
@@ -127,15 +141,9 @@ public final class ReadOnlyDesktopViewerModel {
         snapshot = nil
         if client != nil {
             status = desktopAgents.isEmpty
-                ? Self.noDesktopStatus(for: agents)
+                ? Self.noDesktopStatus
                 : "Desktop disconnected. Select Watch to reconnect."
         }
-    }
-
-    private static func noDesktopStatus(for agents: [ReadOnlyDesktopAgent]) -> String {
-        agents.isEmpty
-            ? "No desktop available. Connect an agent with a desktop to start a read-only session."
-            : "No desktop available. None of the available agents has a desktop. Other agents are disabled."
     }
 
     private func readerDidFinish(_ generation: Int, status: String) {
@@ -212,9 +220,11 @@ public struct ReadOnlyDesktopViewerScreen: View {
                     .disabled(!model.canDisconnect)
             }
 
-            Text(model.status)
-                .font(.footnote)
-                .foregroundStyle(.secondary)
+            if model.shouldShowStatusLine {
+                Text(model.status)
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+            }
 
             if let snapshot = model.snapshot, let image = Self.image(for: snapshot) {
                 VStack(alignment: .leading, spacing: 8) {
@@ -253,13 +263,7 @@ public struct ReadOnlyDesktopViewerScreen: View {
                     .accessibilityLabel("Read-only desktop image. Gestures only pan and zoom this image.")
                 }
             } else {
-                let title = model.agents.isEmpty ? "No agents available" : model.desktopAgents.isEmpty ? "No desktop available" : "No desktop frame"
-                let guidance = model.agents.isEmpty
-                    ? "Connect an agent with a desktop to start a read-only session."
-                    : model.desktopAgents.isEmpty
-                        ? "None of the available agents has a desktop. Other agents are disabled."
-                        : "Choose a desktop and select Watch. Disconnect is available while connecting."
-                ContentUnavailableView(title, systemImage: "display", description: Text(guidance))
+                ContentUnavailableView(model.emptyStateTitle, systemImage: "display", description: Text(model.emptyStateGuidance))
                     .frame(maxWidth: .infinity, minHeight: 200)
             }
 
