@@ -29,17 +29,23 @@ public struct ResolvedBannerContent: Sendable, Equatable {
 /// directly from the owner's Mac (`Noise_IK`) or organisation server, honours lock-screen redaction,
 /// and degrades gracefully to the generic banner when offline.
 public struct WakeNotificationResolver: Sendable {
+    /// The banner's title when the installation's own name is not at hand: the product's name.
     public static let fallbackTitle = "LumenBox"
-    public static let fallbackBody = "An item needs your attention"
 
     private let store: InstallationStore
     private let transportForConnection: @Sendable (InstallationConnection) -> APITransport?
+    /// What the banner says when nothing better could be fetched or shown: the caller's words, in
+    /// the person's language.
+    private let fallbackBody: String
 
+    /// - Parameter fallbackBody: the banner's body when nothing better can be said; the app's words.
     public init(
         store: InstallationStore,
+        fallbackBody: String,
         transportForConnection: @escaping @Sendable (InstallationConnection) -> APITransport?
     ) {
         self.store = store
+        self.fallbackBody = fallbackBody
         self.transportForConnection = transportForConnection
     }
 
@@ -48,7 +54,7 @@ public struct WakeNotificationResolver: Sendable {
               let transport = transportForConnection(conn) else {
             return ResolvedBannerContent(
                 title: Self.fallbackTitle,
-                body: Self.fallbackBody,
+                body: fallbackBody,
                 usedFallback: true
             )
         }
@@ -60,7 +66,7 @@ public struct WakeNotificationResolver: Sendable {
             guard res.statusCode == 200 else {
                 return ResolvedBannerContent(
                     title: conn.displayName,
-                    body: Self.fallbackBody,
+                    body: fallbackBody,
                     usedFallback: true
                 )
             }
@@ -68,7 +74,7 @@ public struct WakeNotificationResolver: Sendable {
             if conn.redactLockScreenNotifications {
                 return ResolvedBannerContent(
                     title: conn.displayName,
-                    body: Self.fallbackBody,
+                    body: fallbackBody,
                     usedFallback: false
                 )
             }
@@ -80,7 +86,7 @@ public struct WakeNotificationResolver: Sendable {
         } catch {
             return ResolvedBannerContent(
                 title: conn.displayName,
-                body: Self.fallbackBody,
+                body: fallbackBody,
                 usedFallback: true
             )
         }

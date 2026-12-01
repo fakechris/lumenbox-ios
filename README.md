@@ -39,6 +39,16 @@ Scripts/sync-pairing-vectors.sh <tag-or-commit> [path-to-lumenbox-checkout]
 
 It needs Node 22.18 or later and Git: the two server files use Node's built-ins only and are exported with `git archive`, so the server is not built. The Mac's randomness is replaced by a fixed stream, so the same commit gives the same file; when the server changes the link, the difference in the file is what `ParsedPairingOffer.parse` has to follow.
 
+## The app's words
+
+`App/Localizable.xcstrings` holds every sentence the app and its notification extension can show: English is the source, Simplified Chinese (`zh-Hans`) the translation. `App/zh-Hans.lproj/InfoPlist.strings` has the camera and Face ID prompts in Chinese. The libraries say nothing to the person: they return `PersonalMacFlow.Problem`, `OrganisationSignInFlow.Problem`, `DeviceSessionError` and the like, and `App/Localization.swift` turns each into a sentence.
+
+To add a screen:
+
+- A string literal handed to SwiftUI is looked up as it is — `Text("Pair a personal Mac")`, `Button("Cancel")`, a navigation title — and so is `String(localized: "…")`.
+- Anything with a variable in it goes through `L10n.format`, with a key that holds `%@` / `%lld` where the variable goes: `L10n.format("Finding %@…", address)`. Never Swift interpolation, which would make a different key for every value.
+- Give every new key its Simplified Chinese in the catalog. `LocalizationTests` reads the sources and the catalog, and fails when a sentence is missing from either side, when one has no Chinese, or when a literal is interpolated.
+
 ## Verification
 
 ```bash
@@ -53,6 +63,15 @@ swift build --triple arm64-apple-ios17.0-simulator --sdk "$SDK"
 xcrun swiftc -typecheck -sdk "$SDK" -target arm64-apple-ios17.0-simulator -swift-version 6 \
   -I .build/arm64-apple-ios-simulator/debug/Modules App/*.swift
 ```
+
+The type-check is quick and stops short of a build: it let `AppModel.init` read a computed property before every stored property had its value, which Xcode refuses, so from INV-2244 to INV-2524 the app did not build. Before a pull request that touches `App/`, build it once, as CI does:
+
+```bash
+xcodegen generate
+xcodebuild -project LumenBox.xcodeproj -scheme LumenBox -destination 'generic/platform=iOS Simulator' build
+```
+
+`LumenBox.xcodeproj`, `App/Info.plist` and the entitlements files are made by `xcodegen generate`; they are not tracked, so delete them afterwards.
 
 ## License
 

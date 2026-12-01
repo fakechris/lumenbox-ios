@@ -40,20 +40,28 @@ final class AppModel {
         keychain: SystemKeychainStore = SystemKeychainStore(),
         webAuth: (any WebAuthPresenter)? = nil
     ) throws {
-        self.container = container
+        // Locals until every property has its value: a computed property of `self` (`lockFileURL`)
+        // cannot be read before then.
+        let container = container
             ?? FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: Self.groupIdentifier)
             ?? URL.applicationSupportDirectory
+        self.container = container
         self.keychain = keychain
         self.webAuth = webAuth ?? ASWebAuthenticationSessionPresenter { Self.keyWindow }
         store = try InstallationStore(
             keychain: keychain,
-            rootDirectory: self.container.appendingPathComponent("installations", isDirectory: true)
+            rootDirectory: container.appendingPathComponent("installations", isDirectory: true)
         )
         personal = PersonalMacFlow(
-            session: PersonalRelaySession(store: store, keychain: keychain, lockFileURL: lockFileURL),
+            session: PersonalRelaySession(
+                store: store,
+                keychain: keychain,
+                lockFileURL: container.appendingPathComponent("device-refresh.lock")
+            ),
             store: store,
             deviceName: UIDevice.current.name,
-            stepUp: Self.stepUpRegistration(keychain: keychain)
+            stepUp: Self.stepUpRegistration(keychain: keychain),
+            macDisplayName: String(localized: "Personal Mac")
         )
         // With a Mac paired, a session is kept open with it from here on; with none, it waits for
         // the camera.

@@ -48,48 +48,41 @@ public final class OrganisationSignInFlow {
         case pairingCode
     }
 
+    /// What was wrong with the address the person typed.
+    public enum AddressProblem: Equatable, Sendable {
+        /// Not a server's address at all.
+        case notAnAddress
+    }
+
     public enum Phase: Equatable, Sendable {
         /// Typing the organisation's server address; `problem` says what was wrong with it.
-        case address(problem: String?)
+        case address(problem: AddressProblem?)
         /// Reading `/api/v1/meta` and `/api/v1/auth/providers`.
         case discovering(address: String)
         /// The organisation is found; the person picks a channel.
         case chooseProvider
         /// Under way.
         case signingIn(Method)
-        /// The person is not let in yet; an Admin has to say so. Nothing is kept.
+        /// The person is not let in yet; an Admin has to say so. Nothing is kept. The message is the server's.
         case askedToJoin(message: String)
         /// Signed in; the installation is in the list.
         case signedIn(connectionId: String, me: Me?)
         case failed(Problem)
     }
 
+    /// Why the sign-in did not go on. What each says to the person is the app's to say, in the
+    /// person's language (`App/Localization.swift`); a refusal's own message is the server's.
     public enum Problem: Equatable, Sendable {
         case notAnOrganisation(mode: String)
         /// The organisation set up no sign-in channel for phones.
         case noSignInChannel
         case accessRemoved
+        /// The pairing code was shown by another organisation's server than the one being signed in to.
+        case pairingCodeForAnotherServer
+        /// `message` is the server's own, empty when it sent none.
         case refused(code: String, message: String)
         case couldNotReach
         case unexpected
-
-        /// A sentence for the person.
-        public var message: String {
-            switch self {
-            case .notAnOrganisation(let mode):
-                "This server is a personal installation (\"\(mode)\"), not an organisation's. Pair with its Mac by scanning the Mac's QR code."
-            case .noSignInChannel:
-                "This organisation has no sign-in channel set up for phones yet. Ask its Admins."
-            case .accessRemoved:
-                "This device no longer has access to the organisation."
-            case .refused(let code, let message):
-                message.isEmpty ? "The organisation refused the sign-in (\(code))." : message
-            case .couldNotReach:
-                "The organisation's server could not be reached. Check the address and the connection."
-            case .unexpected:
-                "The sign-in could not be finished. Try again."
-            }
-        }
     }
 
     public private(set) var phase: Phase = .address(problem: nil)
@@ -137,7 +130,7 @@ public final class OrganisationSignInFlow {
         guard case .address = phase else { return }
         let typed = address.trimmingCharacters(in: .whitespacesAndNewlines)
         guard let origin = OrganisationSignIn.serverOrigin(from: typed) else {
-            phase = .address(problem: "Enter the organisation's server address, like box.example.com.")
+            phase = .address(problem: .notAnAddress)
             return
         }
         phase = .discovering(address: typed)
@@ -238,15 +231,15 @@ public final class OrganisationSignInFlow {
         switch error {
         case let error as OrganisationDiscoveryError:
             switch error {
-            case .notAnAddress: .refused(code: "address", message: "Enter the organisation's server address, like box.example.com.")
+            // The address is checked before anything is asked; this is the server's own word for it.
+            case .notAnAddress: .refused(code: "address", message: "")
             case .notAnOrganisation(let mode): .notAnOrganisation(mode: mode)
             }
         case let error as DeviceSessionError:
             switch error {
             case .accessRemoved: .accessRemoved
             case .refused(let code, let message): .refused(code: code, message: message)
-            case .pairingOfferForAnotherServer:
-                .refused(code: "another-server", message: DeviceSessionError.pairingOfferForAnotherServer.message)
+            case .pairingOfferForAnotherServer: .pairingCodeForAnotherServer
             case .signInRequired, .unexpectedResponse: .unexpected
             }
         case is WebAuthError, is SignInCallbackError:

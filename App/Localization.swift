@@ -1,0 +1,105 @@
+import LumenBoxAuth
+import SwiftUI
+
+/// The app's words in the person's language (`App/Localizable.xcstrings`: English is the source,
+/// Simplified Chinese the first translation).
+///
+/// A string literal handed to SwiftUI (`Text("…")`, `Button("…")`, `Label("…", systemImage:)`, a
+/// navigation title, …) is looked up in the catalog as it is; so is one written as
+/// `String(localized: "…")`. Anything with a variable in it goes through `L10n.format`, with a key
+/// that holds `%@` / `%lld` where the variable goes — never Swift interpolation, which would make a
+/// different key for every value. `LocalizationTests` reads the sources and the catalog and fails
+/// when a sentence is missing from either side or has no Chinese.
+enum L10n {
+    /// A sentence from the catalog with its variables filled in.
+    static func format(_ key: String.LocalizationValue, _ arguments: CVarArg...) -> String {
+        String(format: String(localized: key), arguments: arguments)
+    }
+}
+
+extension PersonalMacFlow.Problem {
+    /// A sentence for the person.
+    var message: LocalizedStringKey {
+        switch self {
+        case .notAPairingCode:
+            "That is not a Mac's pairing QR code. Show it on the Mac and try again."
+        case .leakedInQuery:
+            "That link carries its pairing secret where it does not belong. Use the Mac's QR code."
+        case .expiredCode:
+            "This pairing code is over. The Mac shows a new one."
+        case .alreadyPaired:
+            "This phone already has a personal Mac. Forget it first to pair another."
+        case .macRefused:
+            "The Mac refused this code: it was used, or its two minutes are over. Show a new QR code."
+        case .couldNotReach:
+            "The Mac could not be reached. Check that it is awake, on its network or that its relay is set up."
+        case .unexpected:
+            "The pairing could not be finished. Try again."
+        }
+    }
+}
+
+extension OrganisationSignInFlow.AddressProblem {
+    var message: LocalizedStringKey {
+        switch self {
+        case .notAnAddress:
+            "Enter the organisation's server address, like box.example.com."
+        }
+    }
+}
+
+extension OrganisationSignInFlow.Problem {
+    /// A sentence for the person. A refusal's own message is the server's, in the person's language.
+    var message: Text {
+        switch self {
+        case .notAnOrganisation(let mode):
+            Text(L10n.format("This server is a personal installation (\"%@\"), not an organisation's. Pair with its Mac by scanning the Mac's QR code.", mode))
+        case .noSignInChannel:
+            Text("This organisation has no sign-in channel set up for phones yet. Ask its Admins.")
+        case .accessRemoved:
+            Text("This device no longer has access to the organisation.")
+        case .pairingCodeForAnotherServer:
+            Text("This pairing code is for another organisation's server.")
+        case .refused(let code, let message):
+            if message.isEmpty {
+                Text(L10n.format("The organisation refused the sign-in (%@).", code))
+            } else {
+                Text(verbatim: message)
+            }
+        case .couldNotReach:
+            Text("The organisation's server could not be reached. Check the address and the connection.")
+        case .unexpected:
+            Text("The sign-in could not be finished. Try again.")
+        }
+    }
+}
+
+extension DeviceSessionError {
+    /// A sentence for the person. A refusal's own message is the server's.
+    var sentence: String {
+        switch self {
+        case .signInRequired:
+            String(localized: "Sign in to the organisation again.")
+        case .accessRemoved:
+            String(localized: "This device no longer has access to the organisation.")
+        case .pairingOfferForAnotherServer:
+            String(localized: "This pairing code is for another organisation's server.")
+        case .refused(let code, let message):
+            message.isEmpty ? L10n.format("The organisation refused the request (%@).", code) : message
+        case .unexpectedResponse:
+            String(localized: "The organisation's server answered in a way this app does not understand. Update the app.")
+        }
+    }
+}
+
+extension PairingCamera.Event.Unavailable {
+    /// A sentence for the person, with what to do instead.
+    var message: LocalizedStringKey {
+        switch self {
+        case .none:
+            "This device has no camera the app can use. Enter the link below."
+        case .cannotRead:
+            "This device's camera cannot read QR codes. Enter the link below."
+        }
+    }
+}

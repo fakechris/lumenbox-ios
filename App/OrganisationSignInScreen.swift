@@ -18,13 +18,13 @@ struct OrganisationSignInScreen: View {
             case .address(let problem):
                 addressForm(problem)
             case .discovering(let address):
-                ProgressView("Finding \(address)…")
+                ProgressView(L10n.format("Finding %@…", address))
             case .chooseProvider:
                 channels
             case .signingIn(let method):
                 ProgressView {
                     switch method {
-                    case .oauth(let provider): Text("Signing in with \(provider.displayName)…")
+                    case .oauth(let provider): Text(L10n.format("Signing in with %@…", provider.displayName))
                     case .pairingCode: Text("Signing in with the pairing code…")
                     }
                 }
@@ -57,7 +57,7 @@ struct OrganisationSignInScreen: View {
 
     // MARK: - Screens
 
-    private func addressForm(_ problem: String?) -> some View {
+    private func addressForm(_ problem: OrganisationSignInFlow.AddressProblem?) -> some View {
         Form {
             Section {
                 TextField("box.example.com", text: $flow.address)
@@ -70,7 +70,7 @@ struct OrganisationSignInScreen: View {
             } header: {
                 Text("Organisation's server")
             } footer: {
-                Text(problem ?? "The address your organisation gave you.")
+                Text(problem?.message ?? "The address your organisation gave you.")
             }
             Button("Continue") {
                 Task { await flow.submitAddress() }
@@ -104,8 +104,8 @@ struct OrganisationSignInScreen: View {
 
     private func vendor(_ type: OpenEnum<AuthProvider.Kind>) -> String {
         switch type {
-        case .known(.dingtalk): "DingTalk"
-        case .known(.feishu): "Feishu"
+        case .known(.dingtalk): String(localized: "DingTalk")
+        case .known(.feishu): String(localized: "Feishu")
         case .other(let raw): raw
         }
     }
@@ -140,7 +140,7 @@ struct FailureView: View {
         ContentUnavailableView {
             Label("Could not sign in", systemImage: "exclamationmark.bubble")
         } description: {
-            Text(problem.message)
+            problem.message
         } actions: {
             Button("Try again", action: retry)
                 .buttonStyle(.borderedProminent)

@@ -1,0 +1,2 @@
+"NSCameraUsageDescription" = "相机用于读取 Mac 上显示的配对二维码。";
+"NSFaceIDUsageDescription" = "批准高风险请求时，用面容 ID 确认是你本人。";

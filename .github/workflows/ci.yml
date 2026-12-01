@@ -14,3 +14,16 @@ jobs:
         run: python3 Scripts/check-public-repo.py
       - name: Run Swift Package tests
         run: swift test
+
+  # The app target is not built by `swift test`, and the type-check in the README does not catch
+  # everything a build does (INV-2524).
+  app:
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install XcodeGen
+        run: brew install xcodegen
+      - name: Generate the Xcode project
+        run: xcodegen generate
+      - name: Build the app for the simulator
+        run: xcodebuild -project LumenBox.xcodeproj -scheme LumenBox -destination 'generic/platform=iOS Simulator' build
