@@ -43,8 +43,16 @@ struct OrganisationSignInScreen: View {
         .navigationTitle("Sign in")
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
-            ToolbarItem(placement: .cancellationAction) {
-                Button("Cancel") { dismiss() }
+            if case .signedIn = flow.phase {
+                ToolbarItem(placement: .confirmationAction) {
+                    Button { dismiss() } label: {
+                        Text(LocalizedStringKey("Done"), tableName: "OrganisationSignIn")
+                    }
+                }
+            } else {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Cancel") { dismiss() }
+                }
             }
         }
         .task(id: pairing) {

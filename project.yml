@@ -40,6 +40,9 @@ targets:
   LumenBoxNotificationService:
     type: app-extension
     platform: iOS
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.lumenopen.LumenBox.LumenBoxNotificationService
     sources:
       - Extensions/NotificationService
       # The banner's fallback words are the app's own, in the person's language.
