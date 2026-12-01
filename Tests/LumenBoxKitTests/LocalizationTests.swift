@@ -14,7 +14,7 @@ struct LocalizationTests {
     private static let root = URL(fileURLWithPath: #filePath)
         .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
 
-    private static let uiInitialisers = "(?:Text|Button|Label|TextField|ProgressView|navigationTitle|NavigationLink|ContentUnavailableView|Section|DisclosureGroup|confirmationDialog|Toggle|Link|Menu|Picker)\\(\\s*"
+    private static let uiInitialisers = "(?:Text|Button|Label|TextField|SecureField|ProgressView|LabeledContent|navigationTitle|NavigationLink|ContentUnavailableView|Section|DisclosureGroup|confirmationDialog|Toggle|Link|Menu|Picker)\\(\\s*"
     private static let localized = "(?:String\\(localized:\\s*|L10n\\.format\\(\\s*)"
     private static let literal = "\"((?:[^\"\\\\]|\\\\.)*)\""
 
