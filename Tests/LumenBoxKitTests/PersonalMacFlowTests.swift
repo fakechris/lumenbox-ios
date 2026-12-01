@@ -304,6 +304,24 @@ struct PersonalMacFlowTests {
         #expect(await world.host.registeredDevices().isEmpty)
     }
 
+    @Test("A code that stands to be confirmed past its time is reported as over, and is not spent")
+    func aCodeThatExpiresWhileConfirmed() async throws {
+        let world = try await makeWorld()
+        defer { Task { await self.tearDown(world) } }
+        let flow = try makeFlow(world)
+
+        // The link says its code is good for another second; the Mac is not asked until confirmed.
+        let soon = Int(Date().timeIntervalSince1970) + 1
+        await flow.scan(world.offerURI + "&exp=\(soon)")
+        #expect(isConfirming(flow))
+        try await Task.sleep(for: .seconds(1.5))
+
+        await flow.confirmPairing()
+        #expect(flow.phase == .scanning(problem: .expiredCode))
+        #expect(await world.host.pairAttempts == 0, "nothing reached the Mac")
+        #expect(world.store.connection(byId: "personal-mac") == nil)
+    }
+
     @Test("The Mac going to sleep shows at once, with when it was last seen, and the cache is there to browse")
     func theMacGoingToSleep() async throws {
         let world = try await makeWorld()

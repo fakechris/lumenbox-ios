@@ -59,10 +59,10 @@ struct PersonalMacPairingScreen: View {
     @ViewBuilder
     private var content: some View {
         switch flow.phase {
-        case .scanning(let problem):
-            scanning(problem)
-        case .confirming(let confirmation):
-            scanning(nil, confirming: confirmation)
+        // One branch for both, so the camera is not made again between a code being read and its
+        // confirmation being cancelled (`scanning`).
+        case .scanning, .confirming:
+            scanning
         case .pairing:
             VStack(spacing: 8) {
                 ProgressView("Pairing with the Mac…")
@@ -81,11 +81,12 @@ struct PersonalMacPairingScreen: View {
 
     // MARK: - Scanning
 
-    /// The camera, with what was wrong with the last code; or with the code that stands to be
-    /// confirmed, in place of the problem and the field. The camera keeps its place in the list
-    /// between the two, so it does not hand the same code over again the moment the confirmation
-    /// is cancelled.
-    private func scanning(_ problem: PersonalMacFlow.Problem?, confirming: PairingConfirmation? = nil) -> some View {
+    /// The camera, with what was wrong about the last code and the field to enter a link; or, once
+    /// a code stands to be confirmed, with that code's relay and fingerprint and the way to connect.
+    /// The camera is the list's first section either way, and this is one branch of `content` for
+    /// both phases, so it is not made again between them: the controller it keeps is what remembers
+    /// the last code it handed over, and a cancelled code is not handed over again at once.
+    private var scanning: some View {
         List {
             Section {
                 cameraView
@@ -94,53 +95,69 @@ struct PersonalMacPairingScreen: View {
             } footer: {
                 Text("On the Mac, choose “Connect a phone” and show its QR code here. The code works once, for two minutes.")
             }
-            if let confirming {
-                Section {
-                    VStack(alignment: .leading, spacing: 6) {
-                        Text("Through \(confirming.relay)")
-                        Text("Public key fingerprint (SHA-256)")
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                        Text(confirming.fingerprint)
-                            .font(.system(.footnote, design: .monospaced))
-                            .textSelection(.enabled)
-                    }
-                    Button("Connect") {
-                        Task { await flow.confirmPairing() }
-                    }
-                    Button("Cancel", role: .cancel) {
-                        flow.cancelPairing()
-                    }
-                } header: {
-                    Text("Pair with this Mac?")
-                } footer: {
-                    Text("Nothing is sent until you connect. Connect only with a Mac whose code you showed yourself.")
+            switch flow.phase {
+            case .confirming(let confirmation):
+                confirmationSection(confirmation)
+            case .scanning(let problem):
+                problemSection(problem)
+                pasteSection
+            case .pairing, .reconnecting, .online, .sleeping:
+                EmptyView()
+            }
+        }
+    }
+
+    private func confirmationSection(_ confirming: PairingConfirmation) -> some View {
+        Section {
+            VStack(alignment: .leading, spacing: 6) {
+                Text("Through \(confirming.relay)")
+                Text("Public key fingerprint (SHA-256)")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                Text(confirming.fingerprint)
+                    .font(.system(.footnote, design: .monospaced))
+                    .textSelection(.enabled)
+            }
+            Button("Connect") {
+                Task { await flow.confirmPairing() }
+            }
+            Button("Cancel", role: .cancel) {
+                flow.cancelPairing()
+            }
+        } header: {
+            Text("Pair with this Mac?")
+        } footer: {
+            Text("Nothing is sent until you connect. Connect only with a Mac whose code you showed yourself.")
+        }
+    }
+
+    @ViewBuilder
+    private func problemSection(_ problem: PersonalMacFlow.Problem?) -> some View {
+        if let problem {
+            Section {
+                Label(problem.message, systemImage: "exclamationmark.triangle")
+                    .foregroundStyle(.secondary)
+                Button("Try again") {
+                    attempt += 1
+                    flow.retry()
                 }
-            } else {
-                if let problem {
-                    Section {
-                        Label(problem.message, systemImage: "exclamationmark.triangle")
-                            .foregroundStyle(.secondary)
-                        Button("Try again") {
-                            attempt += 1
-                            flow.retry()
-                        }
-                    }
+            }
+        }
+    }
+
+    private var pasteSection: some View {
+        Section {
+            DisclosureGroup("No camera? Enter the link") {
+                TextField("lumenbox://pair#…", text: $manualLink)
+                    .textInputAutocapitalization(.never)
+                    .autocorrectionDisabled()
+                    .keyboardType(.URL)
+                    .focused($manualLinkFocused)
+                Button("Pair") {
+                    manualLinkFocused = false
+                    Task { await flow.scan(manualLink) }
                 }
-                Section {
-                    DisclosureGroup("No camera? Enter the link") {
-                        TextField("lumenbox://pair#…", text: $manualLink)
-                            .textInputAutocapitalization(.never)
-                            .autocorrectionDisabled()
-                            .keyboardType(.URL)
-                            .focused($manualLinkFocused)
-                        Button("Pair") {
-                            manualLinkFocused = false
-                            Task { await flow.scan(manualLink) }
-                        }
-                        .disabled(manualLink.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-                    }
-                }
+                .disabled(manualLink.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
             }
         }
     }

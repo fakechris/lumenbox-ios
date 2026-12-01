@@ -385,6 +385,10 @@ public final class PersonalMacFlow {
     // MARK: - Failures
 
     private static func problem(from error: Error) -> Problem {
+        if let relayError = error as? NoiseRelayError, relayError == .expiredPairingOffer {
+            // Stood to be confirmed past the code's time; the code was not spent.
+            return .expiredCode
+        }
         if let refused = error as? RelayConnectorError {
             return refused.isHostRefusal ? .macRefused : .couldNotReach
         }
