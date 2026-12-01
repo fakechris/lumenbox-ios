@@ -334,10 +334,9 @@ public actor ReadOnlyRFB38Decoder {
                     phase = .tightFilter(compressed: true, stream: stream)
                 } else {
                     tightFilter = .copy
-                    guard tightRawLength >= 12 else {
-                        throw ReadOnlyRFBError("invalid_tight_length", "Tight data below 12 bytes must use the uncompressed subencoding")
-                    }
-                    phase = .tightLength(.compressed(stream: stream))
+                    phase = tightRawLength < 12
+                        ? .tightRaw(tightRawLength)
+                        : .tightLength(.compressed(stream: stream))
                 }
             default:
                 throw ReadOnlyRFBError("unsupported_tight_subencoding", "The server selected an unsupported Tight subencoding")
@@ -360,10 +359,7 @@ public actor ReadOnlyRFB38Decoder {
             }
             if case .palette = tightFilter {
                 phase = .tightPaletteCount(compressed: compressed, stream: stream)
-            } else if compressed {
-                guard tightRawLength >= 12 else {
-                    throw ReadOnlyRFBError("invalid_tight_length", "Tight data below 12 bytes must use the uncompressed subencoding")
-                }
+            } else if compressed, tightRawLength >= 12 {
                 phase = .tightLength(.compressed(stream: stream))
             } else {
                 phase = .tightRaw(tightRawLength)
@@ -379,10 +375,7 @@ public actor ReadOnlyRFB38Decoder {
         case .tightPaletteEntries(let count, let compressed, let stream):
             guard count <= 256, available >= count * 3 else { return false }
             tightPalette = Array(take(count * 3))
-            if compressed {
-                guard tightRawLength >= 12 else {
-                    throw ReadOnlyRFBError("invalid_tight_length", "Tight data below 12 bytes must use the uncompressed subencoding")
-                }
+            if compressed, tightRawLength >= 12 {
                 phase = .tightLength(.compressed(stream: stream))
             } else {
                 phase = .tightRaw(tightRawLength)

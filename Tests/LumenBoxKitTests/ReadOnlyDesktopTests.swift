@@ -142,6 +142,30 @@ struct ReadOnlyDesktopTests {
         #expect(Array(paletteFrame.bgraPixels.prefix(8)) == [0, 0, 255, 255, 0, 255, 0, 255])
     }
 
+    @Test("Tight basic blocks under twelve bytes are raw without a length")
+    func tightShortBasicBlocks() async throws {
+        let decoder = ReadOnlyRFB38Decoder()
+        _ = try await decoder.consume(serverHandshake(width: 1, height: 1, name: "Short Tight"))
+
+        var unfiltered = updateHeader(rectangles: 1)
+        unfiltered.append(rectHeader(x: 0, y: 0, width: 1, height: 1, encoding: 7))
+        unfiltered.append(contentsOf: [0x00, 255, 0, 0])
+        let unfilteredFrame = try #require(try await decoder.consume(unfiltered).frames.last)
+        #expect(Array(unfilteredFrame.bgraPixels.prefix(4)) == [0, 0, 255, 255])
+
+        var copyFiltered = updateHeader(rectangles: 1)
+        copyFiltered.append(rectHeader(x: 0, y: 0, width: 1, height: 1, encoding: 7))
+        copyFiltered.append(contentsOf: [0x40, 0, 0, 255, 0])
+        let copyFrame = try #require(try await decoder.consume(copyFiltered).frames.last)
+        #expect(Array(copyFrame.bgraPixels.prefix(4)) == [0, 255, 0, 255])
+
+        var paletteFiltered = updateHeader(rectangles: 1)
+        paletteFiltered.append(rectHeader(x: 0, y: 0, width: 1, height: 1, encoding: 7))
+        paletteFiltered.append(contentsOf: [0x50, 1, 1, 255, 0, 0, 0, 255, 0, 0x80])
+        let paletteFrame = try #require(try await decoder.consume(paletteFiltered).frames.last)
+        #expect(Array(paletteFrame.bgraPixels.prefix(4)) == [0, 255, 0, 255])
+    }
+
     @Test("Tight gradient clamps the predictor to the channel range")
     func tightGradientPredictor() async throws {
         let decoder = ReadOnlyRFB38Decoder()
