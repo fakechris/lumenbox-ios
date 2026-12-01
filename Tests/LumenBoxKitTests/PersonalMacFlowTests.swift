@@ -310,11 +310,11 @@ struct PersonalMacFlowTests {
         defer { Task { await self.tearDown(world) } }
         let flow = try makeFlow(world)
 
-        // The link says its code is good for another second; the Mac is not asked until confirmed.
-        let soon = Int(Date().timeIntervalSince1970) + 1
-        await flow.scan(world.offerURI + "&exp=\(soon)")
+        // The link says its code stopped a minute after a moment in the past. It is read as of that
+        // moment, so it reads; it is confirmed by the real clock, which is past its time.
+        let read = Date(timeIntervalSince1970: 1_795_856_400)
+        await flow.scan(world.offerURI + "&exp=\(Int(read.timeIntervalSince1970) + 60)", now: read)
         #expect(isConfirming(flow))
-        try await Task.sleep(for: .seconds(1.5))
 
         await flow.confirmPairing()
         #expect(flow.phase == .scanning(problem: .expiredCode))
