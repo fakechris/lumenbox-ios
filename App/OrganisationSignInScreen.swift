@@ -1,7 +1,6 @@
 import LumenBoxAuth
 import LumenBoxContract
 import SwiftUI
-import UIKit
 
 /// Signing in to an organisation (`docs/110 §4.1`): the server's address, its sign-in channels,
 /// the system's sign-in browser, and what came back. Everything it shows is `flow.phase`.
@@ -47,11 +46,7 @@ struct OrganisationSignInScreen: View {
             if case .signedIn = flow.phase {
                 ToolbarItem(placement: .confirmationAction) {
                     Button { dismiss() } label: {
-                        if let title = UIBarButtonItem(barButtonSystemItem: .done, target: nil, action: nil).title {
-                            Text(verbatim: title)
-                        } else {
-                            Text("Signed in")
-                        }
+                        Text(LocalizedStringKey("Done"), tableName: "OrganisationSignIn")
                     }
                 }
             } else {
