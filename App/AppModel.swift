@@ -24,6 +24,14 @@ final class AppModel {
     private var sessions: [String: DeviceSession] = [:]
     /// What waits in each installation, and the answers: one per installation, kept.
     private var inboxes: [String: InboxFlow] = [:]
+    /// The two digits asked for on a phone with no screen lock, on the way to a proof for a personal
+    /// Mac (`StepUpChallengePrompt`).
+    let stepUpChallenge = StepUpChallengePrompt()
+    /// The device's step-up key, and how it is unlocked (`INV-2287`, `INV-2589`): biometry, then the
+    /// system passcode, then — for a personal Mac on a phone with no screen lock — two digits typed.
+    /// One key for every installation; each sign-in registers it, and each high-risk answer is signed
+    /// with it (`inbox(for:)`).
+    private let stepUpCoordinator: StepUpAuthPolicyCoordinator
     /// Sessions that ended with something still to destroy.
     private var unfinished: [String: DeviceSession] = [:]
     private var watchers: [String: Task<Void, Never>] = [:]
@@ -50,6 +58,12 @@ final class AppModel {
         self.container = container
         self.keychain = keychain
         self.webAuth = webAuth ?? ASWebAuthenticationSessionPresenter { Self.keyWindow }
+        let coordinator = StepUpAuthPolicyCoordinator(
+            keyStore: UserPresenceStepUpKeyProvider(keychain: keychain),
+            authEvaluator: SystemLocalAuthGateEvaluator(),
+            explicitPrompter: stepUpChallenge
+        )
+        stepUpCoordinator = coordinator
         store = try InstallationStore(
             keychain: keychain,
             rootDirectory: container.appendingPathComponent("installations", isDirectory: true)
@@ -62,7 +76,7 @@ final class AppModel {
             ),
             store: store,
             deviceName: UIDevice.current.name,
-            stepUp: Self.stepUpRegistration(keychain: keychain),
+            stepUp: try? StepUpKeyRegistration(signer: coordinator),
             macDisplayName: String(localized: "Personal Mac")
         )
         // With a Mac paired, a session is kept open with it from here on; with none, it waits for
@@ -136,16 +150,20 @@ final class AppModel {
         return session
     }
 
-    /// What waits in one installation, and the person's answers from here (`InboxFlow`). The
-    /// step-up key is the one every sign-in on this phone registered (`stepUpRegistration`); the
-    /// device id is the credential's, which is the first line of every step-up text.
+    /// What waits in one installation, and the person's answers from here (`InboxFlow`). The step-up
+    /// key is the one every sign-in on this phone registered (`stepUpCoordinator`), unlocked by
+    /// biometry or the system passcode — or, for a personal Mac on a phone with no screen lock, by
+    /// two digits typed, where an organisation's server asks for a screen lock instead; the device id
+    /// is the credential's, which is the first line of every step-up text.
     func inbox(for connection: InstallationConnection) -> InboxFlow {
         // Keyed by the pairing too (`connId` changes with every pairing), so a Mac paired over
         // another never answers with the one before it — whichever way the old one was forgotten.
         let key = Self.inboxKey(connection)
         if let flow = inboxes[key] { return flow }
         forgetInbox(connection.id)
-        let signer = try? BiometricStepUpSigner(provider: BiometricStepUpKeyProvider.bestAvailable(keychain: keychain))
+        let signer: any StepUpSigning = connection.kind == .personalMac
+            ? PolicyBoundStepUpSigning(coordinator: stepUpCoordinator, policy: .personalDefault)
+            : stepUpCoordinator
         let flow: InboxFlow
         if connection.kind == .personalMac {
             flow = InboxFlow(
@@ -228,7 +246,7 @@ final class AppModel {
     func makeFlow() -> OrganisationSignInFlow {
         let store = store
         let webAuth = webAuth
-        let stepUp = Self.stepUpRegistration(keychain: keychain)
+        let stepUp = try? StepUpKeyRegistration(signer: stepUpCoordinator)
         return OrganisationSignInFlow(
             transport: { origin in
                 DirectHTTPSTransport(
@@ -248,9 +266,8 @@ final class AppModel {
 
     /// The device's step-up key, registered with the credential so a high-risk approval can be
     /// signed later (`docs/110 §4.4`). Without one the sign-in still works; those approvals are refused.
-    private static func stepUpRegistration(keychain: KeychainStoreProtocol) -> StepUpKeyRegistration? {
-        let signer = BiometricStepUpSigner(provider: BiometricStepUpKeyProvider.bestAvailable(keychain: keychain))
-        return try? StepUpKeyRegistration(signer: signer)
+    private func stepUpRegistration() -> StepUpKeyRegistration? {
+        try? StepUpKeyRegistration(signer: stepUpCoordinator)
     }
 }
 

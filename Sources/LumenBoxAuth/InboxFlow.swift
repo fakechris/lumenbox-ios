@@ -524,7 +524,7 @@ public final class InboxFlow {
         switch problem {
         // `429` is the server asking to be asked again later, not a refusal for good.
         case .refused(_, _, let status): (400..<500).contains(status) && status != 429
-        case .accessRemoved: true
+        case .accessRemoved, .keyChanged: true
         default: false
         }
     }
@@ -533,6 +533,9 @@ public final class InboxFlow {
         if (200..<300).contains(response.statusCode) { return }
         let envelope = try? JSONDecoder().decode(ApiErrorEnvelope.self, from: response.body)
         if response.statusCode == 401, envelope?.isAccessRemoved == true { throw Problem.accessRemoved }
+        // The key that signed is not the one the server holds for this device: it changed since the
+        // sign-in, and only signing in again registers the new one.
+        if envelope?.code == "step-up-invalid" { throw Problem.keyChanged }
         throw Problem.refused(code: envelope?.code ?? "http-\(response.statusCode)", message: envelope?.error ?? "", status: response.statusCode)
     }
 

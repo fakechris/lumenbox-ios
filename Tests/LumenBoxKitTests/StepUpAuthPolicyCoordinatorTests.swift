@@ -150,4 +150,25 @@ struct StepUpAuthPolicyCoordinatorTests {
         #expect(proof.challengeConfirmationCode == challenge.expectedExplicitConfirmationCode)
         #expect(StepUpVerifier.verify(proof, against: challenge, publicKeySpki: try personalCoord.publicKeySpki()))
     }
+
+    @Test("One coordinator, two policies: the organisation's refuses a phone with no screen lock, the personal Mac's asks for two digits, both with the same key (INV-2589)")
+    func boundToAPolicy() async throws {
+        let keyStore = InMemoryUserPresenceKeyStore(keyId: "up-ios-shared")
+        let gate = FakeLocalAuthGate(capability: .unsecured)
+        let coordinator = StepUpAuthPolicyCoordinator(keyStore: keyStore, authEvaluator: gate, explicitPrompter: FakeExplicitChallengePrompter(enteredValue: nil))
+        let challenge = try sampleChallenge()
+
+        let organisation = PolicyBoundStepUpSigning(coordinator: coordinator, policy: .organisationDefault)
+        #expect(organisation.keyId == "up-ios-shared")
+        await #expect(throws: StepUpPolicyError.screenLockRequiredByPolicy(settingsNavigationHint: SystemLocalAuthGateEvaluator.settingsPasscodeHint)) {
+            _ = try await organisation.sign(challenge, localizedReason: "Org approval")
+        }
+
+        let personal = PolicyBoundStepUpSigning(coordinator: coordinator, policy: .personalDefault)
+        #expect(personal.keyId == organisation.keyId)
+        let proof = try await personal.sign(challenge, localizedReason: "Personal approval")
+        #expect(proof.assuranceLevel == .appExplicitChallenge)
+        #expect(StepUpVerifier.verify(proof, against: challenge, publicKeySpki: try keyStore.publicKeySpki()))
+        #expect(try personal.publicKeySpki() == (try organisation.publicKeySpki()), "one key, registered once, signs for both")
+    }
 }

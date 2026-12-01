@@ -429,3 +429,31 @@ public final class StepUpAuthPolicyCoordinator: StepUpSigning, Sendable {
         return proof
     }
 }
+
+/// A coordinator bound to one policy, so it can stand wherever a `StepUpSigning` is asked for: the
+/// app signs for an organisation under `organisationDefault` and for a personal Mac under
+/// `personalDefault` (`INV-2589`), with the same key — the one each sign-in registered.
+public struct PolicyBoundStepUpSigning: StepUpSigning {
+    private let coordinator: StepUpAuthPolicyCoordinator
+    private let policy: StepUpSecurityPolicy
+
+    public init(coordinator: StepUpAuthPolicyCoordinator, policy: StepUpSecurityPolicy) {
+        self.coordinator = coordinator
+        self.policy = policy
+    }
+
+    public var keyId: String { coordinator.keyId }
+
+    public func publicKeySpki() throws -> Data {
+        try coordinator.publicKeySpki()
+    }
+
+    public func sign(_ challenge: StepUpChallenge, localizedReason: String) async throws -> StepUpProof {
+        try await coordinator.sign(challenge, localizedReason: localizedReason, policy: policy)
+    }
+
+    @discardableResult
+    public func rotateKey() throws -> Data {
+        try coordinator.rotateKey()
+    }
+}

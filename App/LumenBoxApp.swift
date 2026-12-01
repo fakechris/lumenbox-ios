@@ -147,6 +147,8 @@ struct InstallationsRootView: View {
             .onChange(of: model.personal.needsYouCount) { _, _ in
                 model.reload()
             }
+            // The two digits of a step-up on a phone with no screen lock, over whatever is shown.
+            .stepUpChallenge(model.stepUpChallenge)
             .onOpenURL { url in
                 // `lumenbox://pair#…`: the QR code a signed-in page showed for this phone, which
                 // opens the sign-in; or a personal Mac's own code, which the pairing sheet holds
