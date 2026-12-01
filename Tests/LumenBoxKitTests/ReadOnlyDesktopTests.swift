@@ -1,0 +1,616 @@
+import Foundation
+import CoreGraphics
+import ImageIO
+import LumenBoxContract
+@testable import LumenBoxDesktop
+import LumenBoxRelay
+import LumenBoxTransport
+import Testing
+import UniformTypeIdentifiers
+
+@Suite("Read-only desktop tickets and RFB 3.8")
+struct ReadOnlyDesktopTests {
+    @Test("A read-only fixture is constructible without app navigation")
+    @MainActor
+    func demoFixtureIsReachable() {
+        _ = ReadOnlyDesktopViewerScreen.demoFixture
+    }
+
+    @Test("Tickets request view only, validate both paths, and preserve organization WSS routing")
+    func viewTicketAndOrganizationRoute() async throws {
+        let ticket = ticketJSON()
+        let transport = RecordingTransport(response: TransportResponse(statusCode: 200, body: ticket))
+        let stream = RecordingByteStream()
+        let opener = RecordingStreamOpener(stream: stream)
+        let origin = URL(string: "https://org.example/proxy")!
+        let client = ReadOnlyDesktopClient(
+            transport: transport,
+            route: .organization(origin: origin),
+            streamOpener: opener
+        )
+
+        _ = try await client.connect(agentID: "agent-1")
+        let request = try #require(transport.requests.first)
+        #expect(request.method == "POST")
+        #expect(request.path == "/api/v1/desktops/agent-1/tickets")
+        let body = try #require(request.body)
+        #expect(try JSONDecoder().decode(DesktopTicketRequest.self, from: body).mode == .known(.view))
+        #expect(await opener.openedRoute == "organization")
+
+        let directPath = try ReadOnlyDesktopTicketPath.validate(
+            "/desktop/box/agent-1/websockify?ticket=one%2Ftime",
+            ticket: "one/time",
+            relay: false
+        )
+        let socket = try ReadOnlyDesktopTicketPath.webSocketURL(
+            origin: origin,
+            path: directPath
+        )
+        #expect(socket.absoluteString == "wss://org.example/proxy/desktop/box/agent-1/websockify?ticket=one%2Ftime")
+    }
+
+    @Test("Relay desktop requests use only the vnc-ro target and the issued ticket path")
+    func relayTicketRoute() throws {
+        let ticket = try JSONDecoder().decode(DesktopTicket.self, from: ticketJSON())
+        let request = try NetworkReadOnlyDesktopStreamOpener.relayRequest(ticket: ticket)
+        #expect(request.target == .vncRO)
+        #expect(request.path == "/vnc-ro/0/websockify?ticket=view-token")
+        #expect(request.headers.isEmpty)
+    }
+
+    @Test("Control, mismatched, and unsafe ticket paths are refused")
+    func unsafeTicketPathsAreRejected() throws {
+        #expect(throws: ReadOnlyRFBError.self) {
+            try ReadOnlyDesktopTicketPath.validate("/vnc/0/websockify?ticket=view-token", ticket: "view-token", relay: true)
+        }
+        #expect(throws: ReadOnlyRFBError.self) {
+            try ReadOnlyDesktopTicketPath.validate("/vnc-ro/0/../websockify?ticket=view-token", ticket: "view-token", relay: true)
+        }
+        #expect(throws: ReadOnlyRFBError.self) {
+            try ReadOnlyDesktopTicketPath.validate("/desktop/0/websockify?ticket=other", ticket: "view-token", relay: false)
+        }
+        #expect(throws: ReadOnlyRFBError.self) {
+            try ReadOnlyDesktopTicketPath.webSocketURL(
+                origin: URL(string: "http://org.example")!,
+                path: "/desktop/0/websockify?ticket=view-token"
+            )
+        }
+    }
+
+    @Test("RFB handshake, fragmented Raw, CopyRect, and Tight updates emit no input events")
+    func rfbFragmentsAndReadOnlyMessages() async throws {
+        let decoder = ReadOnlyRFB38Decoder()
+        let handshake = serverHandshake(width: 2, height: 2, name: "Demo desktop")
+        var setup = RFBDecoderOutput()
+        for start in stride(from: 0, to: handshake.count, by: 3) {
+            let end = min(start + 3, handshake.count)
+            let part = try await decoder.consume(handshake.subdata(in: start..<end))
+            setup.messages += part.messages
+            setup.frames += part.frames
+        }
+        #expect(setup.messages == [
+            .version,
+            .securityNone,
+            .clientInit(shared: true),
+            .setPixelFormat,
+            .setEncodings,
+            .framebufferUpdateRequest(incremental: false, x: 0, y: 0, width: 2, height: 2),
+        ])
+
+        var raw = updateHeader(rectangles: 1)
+        raw.append(rectHeader(x: 0, y: 0, width: 2, height: 1, encoding: 0))
+        raw.append(contentsOf: [0, 0, 255, 0, 0, 255, 0, 0])
+        let rawResult = try await decoder.consume(raw)
+        let rawFrame = try #require(rawResult.frames.last)
+        #expect(Array(rawFrame.bgraPixels.prefix(8)) == [0, 0, 255, 255, 0, 255, 0, 255])
+
+        var copy = updateHeader(rectangles: 1)
+        copy.append(rectHeader(x: 0, y: 1, width: 2, height: 1, encoding: 1))
+        copy.append(contentsOf: [0, 0, 0, 0])
+        let copied = try await decoder.consume(copy)
+        let copiedFrame = try #require(copied.frames.last)
+        #expect(copiedFrame.bgraPixels.subdata(in: 8..<16) == copiedFrame.bgraPixels.subdata(in: 0..<8))
+
+        var tightFill = updateHeader(rectangles: 1)
+        tightFill.append(rectHeader(x: 0, y: 0, width: 2, height: 1, encoding: 7))
+        tightFill.append(contentsOf: [0x80, 7, 8, 9])
+        let filled = try await decoder.consume(tightFill)
+        #expect(Array(try #require(filled.frames.last).bgraPixels.prefix(8)) == [9, 8, 7, 255, 9, 8, 7, 255])
+
+        let allMessages = setup.messages + rawResult.messages + copied.messages + filled.messages
+        #expect(allMessages.allSatisfy { message in
+            guard let first = try? message.encoded().first else { return false }
+            return ![UInt8(4), 5, 6].contains(first)
+        })
+    }
+
+    @Test("Tight uncompressed basic and palette blocks omit compact lengths and use RGB pixels")
+    func tightBasicFilters() async throws {
+        let decoder = ReadOnlyRFB38Decoder()
+        _ = try await decoder.consume(serverHandshake(width: 2, height: 1, name: "Tight"))
+
+        var basic = updateHeader(rectangles: 1)
+        basic.append(rectHeader(x: 0, y: 0, width: 1, height: 1, encoding: 7))
+        basic.append(contentsOf: [0xa0, 255, 0, 0])
+        let basicFrame = try #require(try await decoder.consume(basic).frames.last)
+        #expect(Array(basicFrame.bgraPixels.prefix(4)) == [0, 0, 255, 255])
+
+        var palette = updateHeader(rectangles: 1)
+        palette.append(rectHeader(x: 0, y: 0, width: 2, height: 1, encoding: 7))
+        palette.append(contentsOf: [0xe0, 1, 1, 255, 0, 0, 0, 255, 0, 0x40])
+        let paletteFrame = try #require(try await decoder.consume(palette).frames.last)
+        #expect(Array(paletteFrame.bgraPixels.prefix(8)) == [0, 0, 255, 255, 0, 255, 0, 255])
+    }
+
+    @Test("Tight gradient clamps the predictor to the channel range")
+    func tightGradientPredictor() async throws {
+        let decoder = ReadOnlyRFB38Decoder()
+        _ = try await decoder.consume(serverHandshake(width: 2, height: 2, name: "Gradient"))
+        var gradient = updateHeader(rectangles: 1)
+        gradient.append(rectHeader(x: 0, y: 0, width: 2, height: 2, encoding: 7))
+        gradient.append(contentsOf: [0xe0, 2, 100, 100, 100, 166, 166, 166, 176, 176, 176, 3, 3, 3])
+        let frame = try #require(try await decoder.consume(gradient).frames.last)
+        #expect(Array(frame.bgraPixels) == [
+            100, 100, 100, 255, 10, 10, 10, 255,
+            20, 20, 20, 255, 3, 3, 3, 255,
+        ])
+    }
+
+    @Test("Tight accepts externally zlib-wrapped Z_SYNC_FLUSH stream chunks")
+    func tightZlibSyncFlushGolden() async throws {
+        let decoder = ReadOnlyRFB38Decoder()
+        _ = try await decoder.consume(serverHandshake(width: 4, height: 1, name: "Z_SYNC_FLUSH"))
+
+        let firstCompressed = Data([0x78, 0x9c, 0xfa, 0xcf, 0xc0, 0xc0, 0xf0, 0x1f, 0x84, 0x81, 0, 0, 0, 0, 0xff, 0xff])
+        var first = updateHeader(rectangles: 1)
+        first.append(rectHeader(x: 0, y: 0, width: 4, height: 1, encoding: 7))
+        first.append(0x00)
+        first.append(compactLength(firstCompressed.count))
+        first.append(firstCompressed)
+        let boundary = first.count - 5
+        #expect(try await decoder.consume(Data(first.prefix(boundary))).frames.isEmpty)
+        let firstFrame = try #require(try await decoder.consume(Data(first.dropFirst(boundary))).frames.last)
+        #expect(Array(firstFrame.bgraPixels) == [
+            0, 0, 255, 255, 0, 255, 0, 255,
+            255, 0, 0, 255, 255, 255, 255, 255,
+        ])
+
+        let secondCompressed = Data([0xfa, 0xff, 0x1f, 0x4c, 0x83, 0xf9, 0, 0, 0, 0, 0xff, 0xff])
+        var second = updateHeader(rectangles: 1)
+        second.append(rectHeader(x: 0, y: 0, width: 4, height: 1, encoding: 7))
+        second.append(0x00)
+        second.append(compactLength(secondCompressed.count))
+        second.append(secondCompressed)
+        let secondFrame = try #require(try await decoder.consume(second).frames.last)
+        #expect(Array(secondFrame.bgraPixels) == [
+            0, 255, 255, 255, 255, 255, 0, 255,
+            255, 0, 255, 255, 0, 0, 0, 255,
+        ])
+    }
+
+    @Test("Tight JPEG rectangle decodes to BGRA pixels")
+    func tightJPEGFixture() async throws {
+        let decoder = ReadOnlyRFB38Decoder()
+        _ = try await decoder.consume(serverHandshake(width: 1, height: 1, name: "JPEG"))
+        let sourcePixels = Data([0, 0, 255, 255])
+        let provider = try #require(CGDataProvider(data: sourcePixels as CFData))
+        let bitmapInfo = CGBitmapInfo(rawValue: CGImageAlphaInfo.premultipliedFirst.rawValue)
+            .union(.byteOrder32Little)
+        let image = try #require(CGImage(
+            width: 1,
+            height: 1,
+            bitsPerComponent: 8,
+            bitsPerPixel: 32,
+            bytesPerRow: 4,
+            space: CGColorSpaceCreateDeviceRGB(),
+            bitmapInfo: bitmapInfo,
+            provider: provider,
+            decode: nil,
+            shouldInterpolate: false,
+            intent: .defaultIntent
+        ))
+        let encoded = NSMutableData()
+        let destination = try #require(CGImageDestinationCreateWithData(encoded, UTType.jpeg.identifier as CFString, 1, nil))
+        CGImageDestinationAddImage(destination, image, [kCGImageDestinationLossyCompressionQuality: 1.0] as CFDictionary)
+        #expect(CGImageDestinationFinalize(destination))
+
+        var update = updateHeader(rectangles: 1)
+        update.append(rectHeader(x: 0, y: 0, width: 1, height: 1, encoding: 7))
+        update.append(0x90)
+        update.append(compactLength(encoded.length))
+        update.append(encoded as Data)
+        let frame = try #require(try await decoder.consume(update).frames.last)
+        let pixel = Array(frame.bgraPixels.prefix(4))
+        #expect(pixel[0] < 20)
+        #expect(pixel[1] < 20)
+        #expect(pixel[2] > 200)
+        #expect(pixel[3] == 255)
+    }
+
+    @Test("RFB refuses a server that does not offer ticket-authenticated None security")
+    func refusesNonTicketSecurity() async throws {
+        let decoder = ReadOnlyRFB38Decoder()
+        var handshake = Data("RFB 003.008\n".utf8)
+        handshake.append(contentsOf: [1, 2])
+        await #expect(throws: ReadOnlyRFBError.self) { try await decoder.consume(handshake) }
+    }
+
+    @Test("Viewer skips agents without a desktop and disconnects an in-flight watch")
+    @MainActor
+    func viewerAgentFilteringAndConnectingDisconnect() async throws {
+        let noDesktopClient = ReadOnlyDesktopClient(
+            transport: RecordingTransport(response: TransportResponse(statusCode: 500, headers: [:], body: Data())),
+            route: .organization(origin: URL(string: "https://example.test")!)
+        )
+        let noDesktop = ReadOnlyDesktopViewerModel(
+            client: noDesktopClient,
+            agents: [ReadOnlyDesktopAgent(id: "offline", name: "Offline", hasDesktop: false)]
+        )
+        #expect(noDesktop.desktopAgents.isEmpty)
+        #expect(noDesktop.selectedAgentID == nil)
+        #expect(!noDesktop.canDisconnect)
+
+        let transport = DelayedDesktopTransport()
+        let client = ReadOnlyDesktopClient(
+            transport: transport,
+            route: .organization(origin: URL(string: "https://example.test")!)
+        )
+        let model = ReadOnlyDesktopViewerModel(
+            client: client,
+            agents: [ReadOnlyDesktopAgent(id: "online", name: "Online")]
+        )
+        let watch = Task { await model.startWatching() }
+        await transport.waitUntilCalled()
+        #expect(model.isConnecting)
+        #expect(model.canDisconnect)
+        await model.startWatching()
+        #expect(await transport.callCount() == 1)
+        await model.disconnect()
+        await transport.complete(TransportResponse(statusCode: 500, headers: [:], body: Data()))
+        await watch.value
+        #expect(!model.isConnecting)
+        #expect(!model.canDisconnect)
+        #expect(await transport.callCount() == 1)
+    }
+
+    @Test("A ticket completing after disconnect closes the stale stream")
+    @MainActor
+    func lateTicketClosesStaleSession() async {
+        let transport = DelayedDesktopTransport()
+        let stream = ControlledDesktopByteStream()
+        let client = ReadOnlyDesktopClient(
+            transport: transport,
+            route: .organization(origin: URL(string: "https://example.test")!),
+            streamOpener: RecordingStreamOpener(stream: stream)
+        )
+        let model = ReadOnlyDesktopViewerModel(client: client, agents: [ReadOnlyDesktopAgent(id: "online", name: "Online")])
+        let watch = Task { await model.startWatching() }
+        await transport.waitUntilCalled()
+        await model.disconnect()
+        await transport.complete(TransportResponse(statusCode: 200, headers: [:], body: ticketJSON()))
+        await watch.value
+        #expect(!model.canDisconnect)
+        #expect(await stream.closeCount() == 1)
+    }
+
+    @Test("Desktop session closes the stream at EOF")
+    func sessionClosesAtEOF() async {
+        let stream = ControlledDesktopByteStream()
+        let session = ReadOnlyDesktopSession(stream: stream)
+        let reader = Task {
+            do {
+                for try await _ in session.frames() {}
+                return false
+            } catch {
+                return true
+            }
+        }
+        await stream.waitUntilReceiving()
+        await stream.finish()
+        #expect(!(await reader.value))
+        #expect(await stream.closeCount() == 1)
+    }
+
+    @Test("Desktop session closes the stream after a receive error")
+    func sessionClosesAfterReceiveError() async {
+        let stream = ControlledDesktopByteStream()
+        let session = ReadOnlyDesktopSession(stream: stream)
+        let reader = Task {
+            do {
+                for try await _ in session.frames() {}
+                return false
+            } catch {
+                return true
+            }
+        }
+        await stream.waitUntilReceiving()
+        await stream.fail()
+        #expect(await reader.value)
+        #expect(await stream.closeCount() == 1)
+    }
+
+    @Test("Desktop session closes the stream when its consumer is cancelled")
+    func sessionClosesWhenConsumerCancels() async {
+        let stream = ControlledDesktopByteStream()
+        let session = ReadOnlyDesktopSession(stream: stream)
+        let reader = Task {
+            do {
+                for try await _ in session.frames() {}
+            } catch {}
+        }
+        await stream.waitUntilReceiving()
+        reader.cancel()
+        await reader.value
+        #expect(await stream.closeCount() == 1)
+    }
+
+    @Test("Viewer clears the ended frame and reconnects after EOF")
+    @MainActor
+    func viewerClearsAndReconnectsAfterEOF() async {
+        await verifyViewerClearsAndReconnects(afterError: false)
+    }
+
+    @Test("Viewer clears the failed frame and reconnects after an error")
+    @MainActor
+    func viewerClearsAndReconnectsAfterError() async {
+        await verifyViewerClearsAndReconnects(afterError: true)
+    }
+
+    @MainActor
+    private func verifyViewerClearsAndReconnects(afterError: Bool) async {
+        let firstStream = ControlledDesktopByteStream()
+        let reconnectStream = ControlledDesktopByteStream()
+        let transport = RecordingTransport(response: TransportResponse(statusCode: 200, body: ticketJSON()))
+        let opener = QueueDesktopStreamOpener(streams: [firstStream, reconnectStream])
+        let client = ReadOnlyDesktopClient(
+            transport: transport,
+            route: .organization(origin: URL(string: "https://example.test")!),
+            streamOpener: opener
+        )
+        let model = ReadOnlyDesktopViewerModel(client: client, agents: [ReadOnlyDesktopAgent(id: "online", name: "Online")])
+
+        #expect(!model.canRefresh)
+        await model.startWatching()
+        await firstStream.waitUntilReceiving()
+        #expect(model.snapshot == nil)
+        #expect(!model.canRefresh)
+        await firstStream.emit(frameUpdate(name: "First connection"))
+        await firstStream.waitUntilReceiving()
+        for _ in 0..<100 where model.snapshot == nil {
+            try? await Task.sleep(for: .milliseconds(5))
+        }
+        #expect(model.snapshot?.desktopName == "First connection")
+        #expect(model.canRefresh)
+
+        if afterError {
+            await firstStream.fail()
+        } else {
+            await firstStream.finish()
+        }
+        for _ in 0..<100 where model.snapshot != nil || model.canDisconnect {
+            try? await Task.sleep(for: .milliseconds(5))
+        }
+        #expect(model.snapshot == nil)
+        #expect(!model.canRefresh)
+        #expect(!model.canDisconnect)
+        #expect(model.status.contains("Select Watch to reconnect."))
+        await model.requestFullRefresh()
+        #expect(!model.canRefresh)
+
+        await model.startWatching()
+        await reconnectStream.waitUntilReceiving()
+        #expect(transport.requests.count == 2)
+        #expect(model.snapshot == nil)
+        #expect(model.canDisconnect)
+        #expect(!model.canRefresh)
+        await reconnectStream.emit(frameUpdate(name: "Reconnected"))
+        await reconnectStream.waitUntilReceiving()
+        for _ in 0..<100 where model.snapshot?.desktopName != "Reconnected" {
+            try? await Task.sleep(for: .milliseconds(5))
+        }
+        #expect(model.snapshot?.desktopName == "Reconnected")
+        #expect(model.canRefresh)
+    }
+
+    private func frameUpdate(name: String) -> Data {
+        var data = serverHandshake(width: 1, height: 1, name: name)
+        data.append(updateHeader(rectangles: 1))
+        data.append(rectHeader(x: 0, y: 0, width: 1, height: 1, encoding: 0))
+        data.append(contentsOf: [0, 0, 255, 0])
+        return data
+    }
+
+    private func ticketJSON(mode: String = "view") -> Data {
+        Data("""
+        {"ticket":"view-token","path":"/desktop/box/agent-1/websockify?ticket=view-token","relayPath":"/vnc-ro/0/websockify?ticket=view-token","mode":"\(mode)","expiresInSeconds":60,"expiresAt":"2030-01-01T00:00:00Z"}
+        """.utf8)
+    }
+
+    private func serverHandshake(width: Int, height: Int, name: String) -> Data {
+        var data = Data("RFB 003.008\n".utf8)
+        data.append(contentsOf: [1, 1, 0, 0, 0, 0])
+        append(UInt16(width), to: &data)
+        append(UInt16(height), to: &data)
+        data.append(Data(repeating: 0, count: 16))
+        append(UInt32(name.utf8.count), to: &data)
+        data.append(contentsOf: name.utf8)
+        return data
+    }
+
+    private func updateHeader(rectangles: Int) -> Data {
+        var data = Data([0, 0])
+        append(UInt16(rectangles), to: &data)
+        return data
+    }
+
+    private func rectHeader(x: Int, y: Int, width: Int, height: Int, encoding: Int32) -> Data {
+        var data = Data()
+        append(UInt16(x), to: &data)
+        append(UInt16(y), to: &data)
+        append(UInt16(width), to: &data)
+        append(UInt16(height), to: &data)
+        var encoded = encoding.bigEndian
+        withUnsafeBytes(of: &encoded) { data.append(contentsOf: $0) }
+        return data
+    }
+
+    private func append(_ value: UInt16, to data: inout Data) {
+        var encoded = value.bigEndian
+        withUnsafeBytes(of: &encoded) { data.append(contentsOf: $0) }
+    }
+
+    private func append(_ value: UInt32, to data: inout Data) {
+        var encoded = value.bigEndian
+        withUnsafeBytes(of: &encoded) { data.append(contentsOf: $0) }
+    }
+
+    private func compactLength(_ value: Int) -> Data {
+        if value < 128 { return Data([UInt8(value)]) }
+        if value < 16_384 { return Data([UInt8((value & 0x7f) | 0x80), UInt8(value >> 7)]) }
+        return Data([UInt8((value & 0x7f) | 0x80), UInt8(((value >> 7) & 0x7f) | 0x80), UInt8(value >> 14)])
+    }
+
+}
+
+private actor DelayedDesktopTransport: APITransport {
+    private var calls = 0
+    private var waiters: [CheckedContinuation<Void, Never>] = []
+    private var responseContinuation: CheckedContinuation<TransportResponse, Never>?
+
+    func send(_ request: TransportRequest) async throws -> TransportResponse {
+        calls += 1
+        let pending = waiters
+        waiters.removeAll()
+        pending.forEach { $0.resume() }
+        return await withCheckedContinuation { responseContinuation = $0 }
+    }
+
+    func waitUntilCalled() async {
+        if calls > 0 { return }
+        await withCheckedContinuation { waiters.append($0) }
+    }
+
+    func complete(_ response: TransportResponse) {
+        responseContinuation?.resume(returning: response)
+        responseContinuation = nil
+    }
+
+    func callCount() -> Int { calls }
+}
+
+private actor QueueDesktopStreamOpener: ReadOnlyDesktopStreamOpening {
+    private var streams: [any ReadOnlyDesktopByteStream]
+
+    init(streams: [any ReadOnlyDesktopByteStream]) {
+        self.streams = streams
+    }
+
+    func open(ticket: DesktopTicket, route: ReadOnlyDesktopRoute) async throws -> any ReadOnlyDesktopByteStream {
+        guard !streams.isEmpty else { throw ControlledDesktopStreamError.failed }
+        return streams.removeFirst()
+    }
+}
+
+private enum ControlledDesktopStreamError: Error {
+    case failed
+}
+
+private actor ControlledDesktopByteStream: ReadOnlyDesktopByteStream {
+    private var receiver: CheckedContinuation<Data?, Error>?
+    private var receiveWaiters: [CheckedContinuation<Void, Never>] = []
+    private var pendingChunks: [Data] = []
+    private var ended = false
+    private var closed = false
+    private var closes = 0
+
+    func send(_ message: ReadOnlyRFBClientMessage) async throws {}
+
+    func receive() async throws -> Data? {
+        if closed { return nil }
+        if !pendingChunks.isEmpty { return pendingChunks.removeFirst() }
+        if ended { return nil }
+        return try await withCheckedThrowingContinuation { continuation in
+            receiver = continuation
+            let pending = receiveWaiters
+            receiveWaiters.removeAll()
+            pending.forEach { $0.resume() }
+        }
+    }
+
+    func close() async {
+        closes += 1
+        closed = true
+        receiver?.resume(returning: nil)
+        receiver = nil
+    }
+
+    func finish() {
+        ended = true
+        if pendingChunks.isEmpty {
+            receiver?.resume(returning: nil)
+            receiver = nil
+        }
+    }
+
+    func fail() {
+        ended = true
+        pendingChunks.removeAll()
+        receiver?.resume(throwing: ControlledDesktopStreamError.failed)
+        receiver = nil
+    }
+
+    func emit(_ chunk: Data) {
+        guard !ended, !closed else { return }
+        if let receiver {
+            receiver.resume(returning: chunk)
+            self.receiver = nil
+        } else {
+            pendingChunks.append(chunk)
+        }
+    }
+
+    func waitUntilReceiving() async {
+        if receiver != nil { return }
+        await withCheckedContinuation { receiveWaiters.append($0) }
+    }
+
+    func closeCount() -> Int { closes }
+}
+
+private final class RecordingTransport: APITransport, @unchecked Sendable {
+    private let lock = NSLock()
+    private let response: TransportResponse
+    private var recorded: [TransportRequest] = []
+
+    init(response: TransportResponse) { self.response = response }
+
+    var requests: [TransportRequest] { lock.withLock { recorded } }
+
+    func send(_ request: TransportRequest) async throws -> TransportResponse {
+        lock.withLock { recorded.append(request) }
+        return response
+    }
+}
+
+private actor RecordingByteStream: ReadOnlyDesktopByteStream {
+    private(set) var sent: [ReadOnlyRFBClientMessage] = []
+
+    func send(_ message: ReadOnlyRFBClientMessage) async throws { sent.append(message) }
+    func receive() async throws -> Data? { nil }
+    func close() async {}
+}
+
+private actor RecordingStreamOpener: ReadOnlyDesktopStreamOpening {
+    private let stream: any ReadOnlyDesktopByteStream
+    private(set) var openedRoute: String?
+
+    init(stream: any ReadOnlyDesktopByteStream) { self.stream = stream }
+
+    func open(ticket: DesktopTicket, route: ReadOnlyDesktopRoute) async throws -> any ReadOnlyDesktopByteStream {
+        switch route {
+        case .organization: openedRoute = "organization"
+        case .personal: openedRoute = "personal"
+        }
+        return stream
+    }
+}
