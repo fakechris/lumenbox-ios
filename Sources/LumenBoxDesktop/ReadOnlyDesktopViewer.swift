@@ -40,7 +40,9 @@ public final class ReadOnlyDesktopViewerModel {
         self.agents = agents
         isDemoFixture = false
         selectedAgentID = agents.first(where: \.hasDesktop)?.id
-        status = "Choose a desktop to watch."
+        status = agents.contains(where: \.hasDesktop)
+            ? "Choose a desktop to watch."
+            : Self.noDesktopStatus(for: agents)
     }
 
     private init(agents: [ReadOnlyDesktopAgent], snapshot: RFBFrameSnapshot) {
@@ -123,7 +125,17 @@ public final class ReadOnlyDesktopViewerModel {
         session = nil
         await currentSession?.close()
         snapshot = nil
-        if client != nil { status = "Desktop disconnected. Select Watch to reconnect." }
+        if client != nil {
+            status = desktopAgents.isEmpty
+                ? Self.noDesktopStatus(for: agents)
+                : "Desktop disconnected. Select Watch to reconnect."
+        }
+    }
+
+    private static func noDesktopStatus(for agents: [ReadOnlyDesktopAgent]) -> String {
+        agents.isEmpty
+            ? "No desktop available. Connect an agent with a desktop to start a read-only session."
+            : "No desktop available. None of the available agents has a desktop. Other agents are disabled."
     }
 
     private func readerDidFinish(_ generation: Int, status: String) {

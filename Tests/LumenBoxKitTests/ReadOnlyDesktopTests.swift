@@ -248,7 +248,21 @@ struct ReadOnlyDesktopTests {
         )
         #expect(noDesktop.desktopAgents.isEmpty)
         #expect(noDesktop.selectedAgentID == nil)
+        #expect(noDesktop.status.contains("No desktop available"))
+        #expect(!noDesktop.status.contains("Choose a desktop"))
+        #expect(!noDesktop.status.contains("Select Watch"))
         #expect(!noDesktop.canDisconnect)
+        await noDesktop.disconnect()
+        #expect(noDesktop.status.contains("No desktop available"))
+        #expect(!noDesktop.status.contains("Select Watch"))
+
+        let noAgents = ReadOnlyDesktopViewerModel(client: noDesktopClient, agents: [])
+        #expect(noAgents.selectedAgentID == nil)
+        #expect(noAgents.status.contains("No desktop available"))
+        #expect(noAgents.status.contains("Connect an agent with a desktop"))
+        #expect(!noAgents.status.contains("Choose a desktop"))
+        await noAgents.disconnect()
+        #expect(!noAgents.status.contains("Select Watch"))
 
         let transport = DelayedDesktopTransport()
         let client = ReadOnlyDesktopClient(
