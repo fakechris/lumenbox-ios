@@ -36,6 +36,10 @@ struct PersonalMacPairingScreen: View {
                 // The Mac is in the list; the sheet has nothing more to show.
                 onPaired()
                 dismiss()
+            case .confirming:
+                // The link was read; it is not left in the field for the next one.
+                manualLink = ""
+                manualLinkFocused = false
             case .scanning, .pairing:
                 break
             }
@@ -57,6 +61,8 @@ struct PersonalMacPairingScreen: View {
         switch flow.phase {
         case .scanning(let problem):
             scanning(problem)
+        case .confirming(let confirmation):
+            scanning(nil, confirming: confirmation)
         case .pairing:
             VStack(spacing: 8) {
                 ProgressView("Pairing with the Mac…")
@@ -75,7 +81,11 @@ struct PersonalMacPairingScreen: View {
 
     // MARK: - Scanning
 
-    private func scanning(_ problem: PersonalMacFlow.Problem?) -> some View {
+    /// The camera, with what was wrong with the last code; or with the code that stands to be
+    /// confirmed, in place of the problem and the field. The camera keeps its place in the list
+    /// between the two, so it does not hand the same code over again the moment the confirmation
+    /// is cancelled.
+    private func scanning(_ problem: PersonalMacFlow.Problem?, confirming: PairingConfirmation? = nil) -> some View {
         List {
             Section {
                 cameraView
@@ -84,28 +94,52 @@ struct PersonalMacPairingScreen: View {
             } footer: {
                 Text("On the Mac, choose “Connect a phone” and show its QR code here. The code works once, for two minutes.")
             }
-            if let problem {
+            if let confirming {
                 Section {
-                    Label(problem.message, systemImage: "exclamationmark.triangle")
-                        .foregroundStyle(.secondary)
-                    Button("Try again") {
-                        attempt += 1
-                        flow.retry()
+                    VStack(alignment: .leading, spacing: 6) {
+                        Text("Through \(confirming.relay)")
+                        Text("Public key fingerprint (SHA-256)")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                        Text(confirming.fingerprint)
+                            .font(.system(.footnote, design: .monospaced))
+                            .textSelection(.enabled)
+                    }
+                    Button("Connect") {
+                        Task { await flow.confirmPairing() }
+                    }
+                    Button("Cancel", role: .cancel) {
+                        flow.cancelPairing()
+                    }
+                } header: {
+                    Text("Pair with this Mac?")
+                } footer: {
+                    Text("Nothing is sent until you connect. Connect only with a Mac whose code you showed yourself.")
+                }
+            } else {
+                if let problem {
+                    Section {
+                        Label(problem.message, systemImage: "exclamationmark.triangle")
+                            .foregroundStyle(.secondary)
+                        Button("Try again") {
+                            attempt += 1
+                            flow.retry()
+                        }
                     }
                 }
-            }
-            Section {
-                DisclosureGroup("No camera? Enter the link") {
-                    TextField("lumenbox://pair#…", text: $manualLink)
-                        .textInputAutocapitalization(.never)
-                        .autocorrectionDisabled()
-                        .keyboardType(.URL)
-                        .focused($manualLinkFocused)
-                    Button("Pair") {
-                        manualLinkFocused = false
-                        Task { await flow.scan(manualLink) }
+                Section {
+                    DisclosureGroup("No camera? Enter the link") {
+                        TextField("lumenbox://pair#…", text: $manualLink)
+                            .textInputAutocapitalization(.never)
+                            .autocorrectionDisabled()
+                            .keyboardType(.URL)
+                            .focused($manualLinkFocused)
+                        Button("Pair") {
+                            manualLinkFocused = false
+                            Task { await flow.scan(manualLink) }
+                        }
+                        .disabled(manualLink.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                     }
-                    .disabled(manualLink.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                 }
             }
         }
@@ -248,6 +282,8 @@ struct PersonalMacScreen: View {
             }
         case .scanning(let problem):
             Label(problem?.message ?? "Not paired", systemImage: "questionmark.circle")
+        case .confirming:
+            Label("Not paired", systemImage: "questionmark.circle")
         case .pairing:
             Label("Pairing…", systemImage: "person.crop.rectangle.badge.plus")
         }
@@ -264,7 +300,7 @@ extension PersonalMacFlow {
     var isAsleepOrAway: Bool {
         switch phase {
         case .sleeping, .reconnecting: true
-        case .scanning, .pairing, .online: false
+        case .scanning, .confirming, .pairing, .online: false
         }
     }
 }
