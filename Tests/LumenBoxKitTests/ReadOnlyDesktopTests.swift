@@ -166,6 +166,30 @@ struct ReadOnlyDesktopTests {
         #expect(Array(paletteFrame.bgraPixels.prefix(4)) == [0, 255, 0, 255])
     }
 
+    @Test("ServerCutText larger than 64 KiB is discarded incrementally")
+    func largeServerCutTextIsDiscardedIncrementally() async throws {
+        let decoder = ReadOnlyRFB38Decoder()
+        _ = try await decoder.consume(serverHandshake(width: 1, height: 1, name: "Clipboard"))
+
+        let length = 65_537
+        var header = Data([3, 0, 0, 0])
+        append(UInt32(length), to: &header)
+        _ = try await decoder.consume(header)
+
+        let chunk = Data(repeating: 0x41, count: 4_096)
+        for _ in 0..<(length / chunk.count) {
+            _ = try await decoder.consume(chunk)
+        }
+
+        var finalChunk = Data(repeating: 0x41, count: length % chunk.count)
+        finalChunk.append(updateHeader(rectangles: 1))
+        finalChunk.append(rectHeader(x: 0, y: 0, width: 1, height: 1, encoding: 0))
+        finalChunk.append(contentsOf: [0, 0, 255, 0])
+        let frame = try #require(try await decoder.consume(finalChunk).frames.last)
+        #expect(frame.desktopName == "Clipboard")
+        #expect(Array(frame.bgraPixels.prefix(4)) == [0, 0, 255, 255])
+    }
+
     @Test("Tight gradient clamps the predictor to the channel range")
     func tightGradientPredictor() async throws {
         let decoder = ReadOnlyRFB38Decoder()

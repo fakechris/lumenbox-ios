@@ -438,16 +438,19 @@ public actor ReadOnlyRFB38Decoder {
             guard available >= 7 else { return false }
             _ = take(3)
             let length = readUInt32()
-            guard length <= Self.maxNameBytes else {
-                throw ReadOnlyRFBError("cut_text_too_large", "RFB server cut text exceeds the size limit")
-            }
             phase = .cutText(length)
             return true
 
-        case .cutText(let length):
-            guard available >= length else { return false }
-            _ = take(length)
-            phase = .serverMessageType
+        case .cutText(let remaining):
+            guard remaining > 0 else {
+                phase = .serverMessageType
+                return true
+            }
+            guard available > 0 else { return false }
+            let discarded = min(remaining, available)
+            cursor += discarded
+            let remaining = remaining - discarded
+            phase = remaining == 0 ? .serverMessageType : .cutText(remaining)
             return true
         }
     }
