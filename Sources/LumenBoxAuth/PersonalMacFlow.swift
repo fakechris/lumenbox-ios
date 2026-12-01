@@ -1,9 +1,43 @@
+import CryptoKit
 import Foundation
 import LumenBoxContract
 import LumenBoxRelay
 import LumenBoxStorage
 import LumenBoxTransport
 import Observation
+
+/// What stands to be confirmed before a pairing code is spent (`INV-2523`): the Mac is named by the
+/// relay it is reached through and by the fingerprint of its host public key, which is the key the
+/// `Noise_NK` pairing puts trust in. Nothing is sent until the person says so.
+public struct PairingConfirmation: Equatable, Sendable {
+    /// The code as it was read; what `confirmPairing()` pairs with.
+    public let offer: ParsedPairingOffer
+    /// The relay's host and port, as a person reads it (`relay.example.net:8443`).
+    public let relay: String
+    /// The SHA-256 of the Mac's host public key: upper-case hex, eight characters to a group, as
+    /// the Android app shows it.
+    public let fingerprint: String
+
+    public init(offer: ParsedPairingOffer) {
+        self.offer = offer
+        relay = Self.relayName(offer.relayURL)
+        fingerprint = Self.fingerprint(of: offer.hostPublicKey)
+    }
+
+    public static func fingerprint(of hostPublicKey: Data) -> String {
+        // SHA-256 is 32 bytes, so 64 characters and eight groups.
+        let hex = SHA256.hash(data: hostPublicKey).map { String(format: "%02X", $0) }.joined()
+        return (0..<8).map { group in
+            let start = hex.index(hex.startIndex, offsetBy: group * 8)
+            return String(hex[start..<hex.index(start, offsetBy: 8)])
+        }.joined(separator: " ")
+    }
+
+    static func relayName(_ relayURL: String) -> String {
+        guard let parts = URLComponents(string: relayURL), let host = parts.host else { return relayURL }
+        return parts.port.map { "\(host):\($0)" } ?? host
+    }
+}
 
 /// A personal Mac on this phone as the screens see it (`docs/110 §3`): pairing it by the QR code it
 /// shows, the sessions kept open with it from then on, when it sleeps, and what it has waiting. The
@@ -16,7 +50,9 @@ public final class PersonalMacFlow {
         /// No personal Mac on this phone, and the camera is looking for its QR code; `problem` says
         /// what was wrong with the last one it read.
         case scanning(problem: Problem?)
-        /// A QR code was read, and the `Noise_NK` pairing is under way.
+        /// A QR code was read and stands to be confirmed: nothing is sent until `confirmPairing()`.
+        case confirming(PairingConfirmation)
+        /// A QR code was confirmed, and the `Noise_NK` pairing is under way.
         case pairing
         /// Paired, with no session open: one is opened again from here on, each time it closes.
         case reconnecting(lastSeenAt: String?)
@@ -87,8 +123,10 @@ public final class PersonalMacFlow {
     /// keeper of a pairing that is gone stops at its next step. Also what tells an answer that came
     /// late that the pairing it asked about is gone.
     private var run = 0
-    /// A scan under way from the camera to the first session: one at a time.
+    /// A scan under way from the camera to the code standing to be confirmed: one at a time.
     private var scanning = false
+    /// The link whose code stands to be confirmed; what `confirmPairing()` pairs with.
+    private var pendingPairingLink: String?
     private var keeper: Task<Void, Never>?
     private var sleepReader: Task<Void, Never>?
 
@@ -162,16 +200,17 @@ public final class PersonalMacFlow {
 
     // MARK: - Pairing
 
-    /// From the camera: what it read.
+    /// From the camera, a pasted link, or a link the app was opened with: what it reads. A code that
+    /// reads stands to be confirmed (`confirming`); nothing is sent until `confirmPairing()`.
     public func scan(_ text: String, now: Date = Date()) async {
-        // From the camera to the first session, one scan at a time: a second code read while the
-        // first is pairing would find no Mac yet and start pairing it too.
-        guard !scanning else { return }
+        // One code at a time: another read while the first is pairing would find no Mac yet.
+        guard !scanning, !isPairing else { return }
         scanning = true
         defer { scanning = false }
         let link = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        let offer: ParsedPairingOffer
         do {
-            _ = try ParsedPairingOffer.parse(link, now: now)
+            offer = try ParsedPairingOffer.parse(link, now: now)
         } catch NoiseRelayError.expiredPairingOffer {
             report(.expiredCode)
             return
@@ -186,11 +225,21 @@ public final class PersonalMacFlow {
             report(.alreadyPaired)
             return
         }
+        // Confirmed from elsewhere while this one was being read: this one is dropped.
+        guard !isPairing else { return }
+        pendingPairingLink = link
+        phase = .confirming(PairingConfirmation(offer: offer))
+    }
+
+    /// Pairs with the code that stands confirmed. The code is spent on this pairing; one the Mac
+    /// refuses leaves nothing half-paired (`PersonalRelaySession.pair`), and the camera looks again.
+    public func confirmPairing() async {
+        guard case .confirming = phase, !isPairing, let link = pendingPairingLink else { return }
         phase = .pairing
+        pendingPairingLink = nil
         do {
             try await session.pair(offerURI: link, displayName: "Personal Mac", deviceName: deviceName, stepUp: stepUp)
         } catch {
-            // Nothing is left half-paired (`PersonalRelaySession.pair`), so the camera looks again.
             phase = .scanning(problem: Self.problem(from: error))
             return
         }
@@ -199,6 +248,18 @@ public final class PersonalMacFlow {
         phase = .reconnecting(lastSeenAt: nil)
         startReadingSleep()
         keepConnected()
+    }
+
+    /// From the confirmation: the code is not spent, and the camera looks again.
+    public func cancelPairing() {
+        guard case .confirming = phase else { return }
+        pendingPairingLink = nil
+        phase = .scanning(problem: nil)
+    }
+
+    private var isPairing: Bool {
+        if case .pairing = phase { return true }
+        return false
     }
 
     /// From a problem with the last code: the camera looks again.
@@ -232,6 +293,7 @@ public final class PersonalMacFlow {
     /// Forgets the Mac on this phone, and stops keeping a session with it.
     public func unpair() async {
         stop()
+        pendingPairingLink = nil
         try? await session.unpair()
         needsYouCount = 0
         phase = .scanning(problem: nil)
@@ -323,6 +385,10 @@ public final class PersonalMacFlow {
     // MARK: - Failures
 
     private static func problem(from error: Error) -> Problem {
+        if let relayError = error as? NoiseRelayError, relayError == .expiredPairingOffer {
+            // Stood to be confirmed past the code's time; the code was not spent.
+            return .expiredCode
+        }
         if let refused = error as? RelayConnectorError {
             return refused.isHostRefusal ? .macRefused : .couldNotReach
         }

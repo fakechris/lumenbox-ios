@@ -126,8 +126,18 @@ struct InstallationsRootView: View {
                 model.reload()
             }
             .onOpenURL { url in
-                // `lumenbox://pair#…`: the QR code a signed-in page showed for this phone.
-                signInSheet = model.open(url)
+                // `lumenbox://pair#…`: the QR code a signed-in page showed for this phone, which
+                // opens the sign-in; or a personal Mac's own code, which the pairing sheet holds
+                // to be confirmed before anything is sent.
+                switch model.open(url) {
+                case .organisation(let sheet):
+                    signInSheet = sheet
+                case .personalMac(let link):
+                    pairingMac = true
+                    Task { await model.personal.scan(link) }
+                case nil:
+                    break
+                }
             }
         }
     }
@@ -166,7 +176,7 @@ struct InstallationsRootView: View {
             return "Personal Mac · asleep, last seen " + relative(lastSeenAt)
         case .reconnecting(let lastSeenAt):
             return "Personal Mac · reaching it again" + (lastSeenAt.map { ", last seen " + relative($0) } ?? "")
-        case .scanning, .pairing:
+        case .scanning, .confirming, .pairing:
             return "Personal Mac"
         }
     }

@@ -1,3 +1,4 @@
+import CryptoKit
 import Foundation
 import Testing
 @testable import LumenBoxAuth
@@ -106,15 +107,26 @@ struct PersonalMacFlowTests {
         return flow
     }
 
-    /// Paired by the Mac's link, with the session open and what waits read: the session is online
-    /// before the first read comes back, so both are waited for.
+    /// Paired by the Mac's link, with the session open and what waits read: the code is confirmed,
+    /// and the session is online before the first read comes back, so both are waited for.
     private func paired(_ world: World, flow: PersonalMacFlow) async throws {
         await flow.scan(world.offerURI)
+        await flow.confirmPairing()
         try await online(flow)
     }
 
     private func online(_ flow: PersonalMacFlow) async throws {
         try await waitUntil { flow.phase == .online(path: .relay) && flow.needsYouCount == 2 }
+    }
+
+    private func isConfirming(_ flow: PersonalMacFlow) -> Bool {
+        confirming(flow) != nil
+    }
+
+    /// The code the flow holds to be confirmed, when it holds one.
+    private func confirming(_ flow: PersonalMacFlow) -> PairingConfirmation? {
+        if case .confirming(let confirmation) = flow.phase { return confirmation }
+        return nil
     }
 
     /// With when the Mac was last seen, which the flow reads from what the session wrote down.
@@ -151,6 +163,10 @@ struct PersonalMacFlowTests {
         await flow.scan("https://example.net/welcome")
         #expect(flow.phase == .scanning(problem: .notAPairingCode))
 
+        // An organisation's own pairing code is not a Mac's; the sign-in screens take it.
+        await flow.scan("lumenbox://pair#server=https%3A%2F%2Fbox.example.net&code=Abc123")
+        #expect(flow.phase == .scanning(problem: .notAPairingCode))
+
         // The pairing secret in the query string would reach the logs of whatever opens the link.
         let secret = Data("offer_Ab12:".utf8).base64URLEncodedString()
         await flow.scan("lumenbox://pair?pairSecret=\(secret)#hostPub=x&relay=wss%3A%2F%2Fr&route=z&pairSecret=\(secret)")
@@ -166,7 +182,7 @@ struct PersonalMacFlowTests {
         #expect(world.store.connection(byId: "personal-mac") == nil)
     }
 
-    @Test("The Mac's own link pairs the phone, the session is opened, and what waits is counted and cached")
+    @Test("The Mac's own link waits to be confirmed, names the Mac by its relay and fingerprint, and confirmed pairs the phone")
     func pairingByTheMacsLink() async throws {
         let world = try await makeWorld()
         defer { Task { await self.tearDown(world) } }
@@ -174,6 +190,15 @@ struct PersonalMacFlowTests {
         await flow.start()
 
         await flow.scan(world.offerURI)
+        // Read, and waiting: nothing reached the Mac and nothing was kept.
+        let confirmation = try #require(confirming(flow))
+        let port = try #require(await world.host.relayURL?.port)
+        #expect(confirmation.relay == "127.0.0.1:\(port)")
+        #expect(confirmation.fingerprint == Self.fingerprint(world.host.hostKeypair.publicKey))
+        #expect(await world.host.pairAttempts == 0, "nothing reached the Mac before the confirmation")
+        #expect(world.store.connection(byId: "personal-mac") == nil)
+
+        await flow.confirmPairing()
         // Paired once the code is spent; the session follows.
         #expect(flow.phase == .reconnecting(lastSeenAt: nil))
         try await online(flow)
@@ -184,6 +209,62 @@ struct PersonalMacFlowTests {
         #expect(cached.map(\.id) == ["outbox:dr-1", "question:AY1Mu8aGzG"])
         // The Mac registered the phone's step-up key with the pairing.
         #expect(world.frame.pairRequests.first?["stepUpKeyId"] as? String == "iphone-15.stepup")
+    }
+
+    @Test("A confirmation that is cancelled spends nothing, and the camera's next read waits too")
+    func cancellingTheConfirmation() async throws {
+        let world = try await makeWorld()
+        defer { Task { await self.tearDown(world) } }
+        let flow = try makeFlow(world)
+        await flow.start()
+
+        // Confirming with nothing standing changes nothing.
+        await flow.confirmPairing()
+        #expect(flow.phase == .scanning(problem: nil))
+
+        await flow.scan(world.offerURI)
+        #expect(isConfirming(flow))
+        await flow.cancelPairing()
+        #expect(flow.phase == .scanning(problem: nil))
+        #expect(world.store.connection(byId: "personal-mac") == nil)
+        #expect(await world.host.registeredDevices().isEmpty)
+        #expect(await world.host.pairAttempts == 0)
+
+        // A code read while another stands to be confirmed takes its place.
+        let other = world.offerURI.replacingOccurrences(of: "host_loopback", with: "host_other")
+        await flow.scan(world.offerURI)
+        await flow.scan(other)
+        let standing = try #require(confirming(flow))
+        #expect(standing.offer.routeId == "host_other")
+        await flow.cancelPairing()
+
+        // Read once more and confirmed this time: it pairs, once.
+        await flow.scan(world.offerURI)
+        await flow.confirmPairing()
+        try await online(flow)
+        #expect(await world.host.pairAttempts == 1)
+        // Cancelling afterwards is nothing: the Mac stands.
+        flow.cancelPairing()
+        #expect(flow.phase == .online(path: .relay))
+    }
+
+    @Test("The fingerprint is the SHA-256 of the Mac's public key in upper-case hex, eight to a group")
+    func fingerprintFormat() {
+        #expect(
+            PairingConfirmation.fingerprint(of: Data((1...32).map { UInt8($0) }))
+                == "AE216C2E F5247A37 82C135EF A279A3E4 CDC61094 270F5D2B E58C6204 B7A612C9"
+        )
+        #expect(PairingConfirmation.relayName("wss://relay.example.net/v1") == "relay.example.net")
+        #expect(PairingConfirmation.relayName("wss://relay.example.net:8443/relay/v1") == "relay.example.net:8443")
+    }
+
+    /// The same text from the key itself, written out by hand.
+    private static func fingerprint(_ publicKey: Data) -> String {
+        let hex = SHA256.hash(data: publicKey).map { String(format: "%02X", $0) }.joined()
+        return stride(from: 0, to: hex.count, by: 8).map { index in
+            let start = hex.index(hex.startIndex, offsetBy: index)
+            return String(hex[start..<hex.index(start, offsetBy: 8)])
+        }.joined(separator: " ")
     }
 
     @Test("A second Mac is refused while the first stands, and the first is left as it was")
@@ -216,9 +297,29 @@ struct PersonalMacFlowTests {
             with: (Data("offer_other:".utf8) + Data(repeating: 9, count: 32)).base64URLEncodedString()
         )
         await flow.scan(other)
+        #expect(isConfirming(flow))
+        await flow.confirmPairing()
         #expect(flow.phase == .scanning(problem: .macRefused))
         #expect(world.store.connection(byId: "personal-mac") == nil)
         #expect(await world.host.registeredDevices().isEmpty)
+    }
+
+    @Test("A code that stands to be confirmed past its time is reported as over, and is not spent")
+    func aCodeThatExpiresWhileConfirmed() async throws {
+        let world = try await makeWorld()
+        defer { Task { await self.tearDown(world) } }
+        let flow = try makeFlow(world)
+
+        // The link says its code stopped a minute after a moment in the past. It is read as of that
+        // moment, so it reads; it is confirmed by the real clock, which is past its time.
+        let read = Date(timeIntervalSince1970: 1_795_856_400)
+        await flow.scan(world.offerURI + "&exp=\(Int(read.timeIntervalSince1970) + 60)", now: read)
+        #expect(isConfirming(flow))
+
+        await flow.confirmPairing()
+        #expect(flow.phase == .scanning(problem: .expiredCode))
+        #expect(await world.host.pairAttempts == 0, "nothing reached the Mac")
+        #expect(world.store.connection(byId: "personal-mac") == nil)
     }
 
     @Test("The Mac going to sleep shows at once, with when it was last seen, and the cache is there to browse")
@@ -314,6 +415,7 @@ struct PersonalMacFlowTests {
             with: (Data("offer_next:".utf8) + Data(repeating: 4, count: 32)).base64URLEncodedString()
         )
         await flow.scan(next)
+        await flow.confirmPairing()
         try await waitUntil { flow.phase == .online(path: .relay) }
         #expect(flow.phase == .online(path: .relay))
         // What the new pairing has waiting is read once its session is open.
@@ -344,9 +446,11 @@ struct PersonalMacFlowTests {
         let release = Gate()
         await world.host.holdNextPairing(reached: reached, release: release)
 
-        let first = Task { await flow.scan(world.offerURI) }
+        await flow.scan(world.offerURI)
+        let first = Task { await flow.confirmPairing() }
         await reached.wait()
         #expect(flow.phase == .pairing)
+        // A code read while the first is pairing changes nothing, and is not kept for later.
         await flow.scan(world.offerURI)
         #expect(flow.phase == .pairing, "the second code changed nothing")
         release.open()

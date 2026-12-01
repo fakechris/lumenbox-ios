@@ -2,6 +2,7 @@ import AuthenticationServices
 import Foundation
 import LumenBoxAuth
 import LumenBoxContract
+import LumenBoxRelay
 import LumenBoxSecurity
 import LumenBoxStorage
 import LumenBoxTransport
@@ -141,10 +142,19 @@ final class AppModel {
     }
 
     /// A `lumenbox://pair#…` link, the QR code a signed-in page showed: the code signs this
-    /// device in to that organisation.
-    func open(_ url: URL) -> SignInSheet? {
-        guard let offer = try? OrganisationPairingOffer.parse(url.absoluteString) else { return nil }
-        return SignInSheet(flow: makeFlow(), pairing: offer)
+    /// device in to that organisation. A personal Mac's own pairing code opens the pairing sheet
+    /// with the code standing to be confirmed (`PersonalMacFlow.confirmPairing`); with a personal
+    /// Mac already paired, it changes nothing.
+    func open(_ url: URL) -> OpenedLink? {
+        let link = url.absoluteString
+        if let offer = try? OrganisationPairingOffer.parse(link) {
+            return .organisation(SignInSheet(flow: makeFlow(), pairing: offer))
+        }
+        let paired = store.connection(byId: PersonalRelaySession.installationId) != nil
+        if !paired, (try? ParsedPairingOffer.parse(link)) != nil {
+            return .personalMac(link)
+        }
+        return nil
     }
 
     /// The screens of signing in to one more organisation.
@@ -175,6 +185,14 @@ final class AppModel {
         let signer = BiometricStepUpSigner(provider: BiometricStepUpKeyProvider.bestAvailable(keychain: keychain))
         return try? StepUpKeyRegistration(signer: signer)
     }
+}
+
+/// What a `lumenbox://` link the app was opened with leads to.
+enum OpenedLink {
+    /// The QR code a signed-in page showed: the sign-in screens with that code.
+    case organisation(SignInSheet)
+    /// A personal Mac's pairing code, to be confirmed in the pairing sheet before anything is sent.
+    case personalMac(String)
 }
 
 /// The sign-in screens as they are presented: from the list, or with a pairing code in hand.
