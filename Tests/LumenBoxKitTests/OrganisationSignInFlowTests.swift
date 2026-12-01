@@ -91,7 +91,7 @@ struct OrganisationSignInFlowTests {
         #expect(!flow.isBusy)
         flow.address = "   "
         await flow.submitAddress()
-        #expect(flow.phase == .address(problem: "Enter the organisation's server address, like box.example.com."))
+        #expect(flow.phase == .address(problem: .notAnAddress))
         flow.address = "http://box.example.test"
         await flow.submitAddress()
         guard case .address(problem: let problem) = flow.phase else {
@@ -135,7 +135,6 @@ struct OrganisationSignInFlowTests {
         await flow.submitAddress()
 
         #expect(flow.phase == .failed(.notAnOrganisation(mode: "single-machine")))
-        #expect(!OrganisationSignInFlow.Problem.notAnOrganisation(mode: "single-machine").message.isEmpty)
         flow.retry()
         #expect(flow.phase == .address(problem: nil))
         flow.address = "box.example.test"
@@ -229,7 +228,6 @@ struct OrganisationSignInFlowTests {
         await flow.signIn(through: World.dingtalk)
 
         #expect(flow.phase == .failed(.refused(code: "access_denied", message: "Dee declined")))
-        #expect(OrganisationSignInFlow.Problem.refused(code: "access_denied", message: "").message.contains("access_denied"))
         flow.retry()
         #expect(flow.phase == .chooseProvider)
     }
@@ -247,7 +245,6 @@ struct OrganisationSignInFlowTests {
         flow.address = "box.example.test"
         await flow.submitAddress()
         #expect(flow.phase == .failed(.couldNotReach))
-        #expect(!OrganisationSignInFlow.Problem.couldNotReach.message.isEmpty)
 
         let cancelled = OrganisationSignInFlow(
             transport: { _ in UnreachableTransport { throw URLError(.cancelled) } }, webAuth: agreeingBrowser(world),

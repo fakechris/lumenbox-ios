@@ -42,6 +42,8 @@ targets:
     platform: iOS
     sources:
       - Extensions/NotificationService
+      # The banner's fallback words are the app's own, in the person's language.
+      - path: App/Localizable.xcstrings
     entitlements:
       path: Extensions/NotificationService/LumenBoxNotificationService.entitlements
       properties:

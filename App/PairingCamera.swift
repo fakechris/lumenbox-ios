@@ -14,10 +14,17 @@ struct PairingCamera: UIViewControllerRepresentable {
 
     enum Event: Equatable {
         case code(String)
-        /// No camera can be used here (a simulator, or a phone without one).
-        case unavailable(String)
+        /// No camera can be used here.
+        case unavailable(Unavailable)
         /// The person did not let the app use the camera.
         case denied
+
+        enum Unavailable: Equatable {
+            /// A simulator, or a phone without a camera.
+            case none
+            /// A camera that cannot read QR codes.
+            case cannotRead
+        }
     }
 
     let onEvent: @MainActor @Sendable (Event) -> Void
@@ -101,12 +108,12 @@ struct PairingCamera: UIViewControllerRepresentable {
             guard let device = AVCaptureDevice.default(for: .video),
                   let input = try? AVCaptureDeviceInput(device: device),
                   session.canAddInput(input) else {
-                onEvent(.unavailable("This device has no camera the app can use."))
+                onEvent(.unavailable(.none))
                 return
             }
             let output = AVCaptureMetadataOutput()
             guard session.canAddOutput(output) else {
-                onEvent(.unavailable("This device's camera cannot read QR codes."))
+                onEvent(.unavailable(.cannotRead))
                 return
             }
             session.beginConfiguration()

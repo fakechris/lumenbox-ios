@@ -217,7 +217,7 @@ struct LumenBoxKitTests {
         #expect(LumenPushToken.isValid("LumenPushToken[AbCdEfGhIjKlMnOpQrSt12]"))
         #expect(!LumenPushToken.isValid("LumenPushToken[short]"))
 
-        let resolver = WakeNotificationResolver(store: store) { conn in
+        let resolver = WakeNotificationResolver(store: store, fallbackBody: "An item needs your attention") { conn in
             DirectHTTPSTransport(
                 baseURL: URL(string: "https://lumenbox.acme.example")!,
                 connectionId: conn.id,
@@ -240,7 +240,7 @@ struct LumenBoxKitTests {
         }
         let banner = await resolver.resolve(WakePayload(connId: "c_acme", seq: 42))
         #expect(banner.title == "Acme Corp")
-        #expect(banner.body == WakeNotificationResolver.fallbackBody)
+        #expect(banner.body == "An item needs your attention", "redacted on the lock screen: the caller's fallback, not the item")
         #expect(!banner.usedFallback)
 
         // 401 access-removed immediately wipes org-acme without touching personal Mac!

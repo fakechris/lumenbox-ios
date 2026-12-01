@@ -17,23 +17,8 @@ public enum DeviceSessionError: Error, Sendable, Equatable {
     case unexpectedResponse(String)
 }
 
-public extension DeviceSessionError {
-    /// A sentence for the person.
-    var message: String {
-        switch self {
-        case .signInRequired:
-            "Sign in to the organisation again."
-        case .accessRemoved:
-            "This device no longer has access to the organisation."
-        case .pairingOfferForAnotherServer:
-            "This pairing code is for another organisation's server."
-        case .refused(let code, let message):
-            message.isEmpty ? "The organisation refused the request (\(code))." : message
-        case .unexpectedResponse:
-            "The organisation's server answered in a way this app does not understand. Update the app."
-        }
-    }
-}
+// What a `DeviceSessionError` says to the person is the app's to say, in the person's language
+// (`App/Localization.swift`); a refusal's own message is the server's.
 
 public enum DeviceSessionState: Sendable, Equatable {
     case signedOut

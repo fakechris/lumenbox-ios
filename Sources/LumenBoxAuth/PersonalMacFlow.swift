@@ -63,6 +63,8 @@ public final class PersonalMacFlow {
         case sleeping(lastSeenAt: String, reason: String)
     }
 
+    /// What was wrong with the last code. What each one says to the person is the app's to say, in
+    /// the person's language (`App/Localization.swift`).
     public enum Problem: Equatable, Sendable {
         /// What the camera read is not a Mac's pairing link.
         case notAPairingCode
@@ -77,26 +79,6 @@ public final class PersonalMacFlow {
         /// No Mac answered: not on this network, asleep, or its relay is not set up.
         case couldNotReach
         case unexpected
-
-        /// A sentence for the person.
-        public var message: String {
-            switch self {
-            case .notAPairingCode:
-                "That is not a Mac's pairing QR code. Show it on the Mac and try again."
-            case .leakedInQuery:
-                "That link carries its pairing secret where it does not belong. Use the Mac's QR code."
-            case .expiredCode:
-                "This pairing code is over. The Mac shows a new one."
-            case .alreadyPaired:
-                "This phone already has a personal Mac. Forget it first to pair another."
-            case .macRefused:
-                "The Mac refused this code: it was used, or its two minutes are over. Show a new QR code."
-            case .couldNotReach:
-                "The Mac could not be reached. Check that it is awake, on this network or that its relay is set up."
-            case .unexpected:
-                "The pairing could not be finished. Try again."
-            }
-        }
     }
 
     public private(set) var phase: Phase
@@ -117,6 +99,9 @@ public final class PersonalMacFlow {
     public let session: PersonalRelaySession
     private let store: InstallationStore
     private let deviceName: String
+    /// What the Mac is listed under once paired, when nothing names it yet: the app's words, in the
+    /// person's language.
+    private let macDisplayName: String
     private let stepUp: StepUpKeyRegistration?
     private let reconnectDelay: @Sendable (Int) -> TimeInterval
     /// Which keeper stands: a new one starts with every pairing, and none with an unpairing, so a
@@ -131,6 +116,7 @@ public final class PersonalMacFlow {
     private var sleepReader: Task<Void, Never>?
 
     /// - Parameters:
+    ///   - macDisplayName: what the Mac is listed under once paired; the app's words for "Personal Mac".
     ///   - reconnectDelay: how long to wait before the `attempt`th reconnect in a row (from 1).
     ///   - stepUp: the phone's step-up key, registered with the Mac as the pairing signs it in.
     public init(
@@ -138,11 +124,13 @@ public final class PersonalMacFlow {
         store: InstallationStore,
         deviceName: String,
         stepUp: StepUpKeyRegistration?,
+        macDisplayName: String = "Personal Mac",
         reconnectDelay: @escaping @Sendable (Int) -> TimeInterval = PersonalMacFlow.backoff
     ) {
         self.session = session
         self.store = store
         self.deviceName = deviceName
+        self.macDisplayName = macDisplayName
         self.stepUp = stepUp
         self.reconnectDelay = reconnectDelay
         phase = .scanning(problem: nil)
@@ -238,7 +226,7 @@ public final class PersonalMacFlow {
         phase = .pairing
         pendingPairingLink = nil
         do {
-            try await session.pair(offerURI: link, displayName: "Personal Mac", deviceName: deviceName, stepUp: stepUp)
+            try await session.pair(offerURI: link, displayName: macDisplayName, deviceName: deviceName, stepUp: stepUp)
         } catch {
             phase = .scanning(problem: Self.problem(from: error))
             return

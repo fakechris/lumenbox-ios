@@ -110,7 +110,7 @@ struct PersonalMacPairingScreen: View {
     private func confirmationSection(_ confirming: PairingConfirmation) -> some View {
         Section {
             VStack(alignment: .leading, spacing: 6) {
-                Text("Through \(confirming.relay)")
+                Text(L10n.format("Through %@", confirming.relay))
                 Text("Public key fingerprint (SHA-256)")
                     .font(.caption)
                     .foregroundStyle(.secondary)
@@ -186,12 +186,8 @@ struct PersonalMacPairingScreen: View {
                     }
                 }
             }
-        case .unavailable(let message):
-            ContentUnavailableView(
-                "No camera",
-                systemImage: "video.slash",
-                description: Text(message + " Enter the link below.")
-            )
+        case .unavailable(let reason):
+            ContentUnavailableView("No camera", systemImage: "video.slash", description: Text(reason.message))
         case .code:
             EmptyView()
         }
@@ -226,10 +222,10 @@ struct PersonalMacScreen: View {
                             .font(.caption)
                             .foregroundStyle(.secondary)
                     }
-                    .accessibilityValue(item.decision ? "Needs your decision" : "To know")
+                    .accessibilityValue(item.decision ? String(localized: "Needs your decision") : String(localized: "To know"))
                 }
             } header: {
-                Text(flow.needsYouCount == 1 ? "Needs you · 1" : "Needs you · \(flow.needsYouCount)")
+                Text(L10n.format("Needs you · %lld", flow.needsYouCount))
             } footer: {
                 Text(flow.isAsleepOrAway
                     ? "What was waiting when the Mac was last seen, from this phone's own encrypted copy."
@@ -243,7 +239,7 @@ struct PersonalMacScreen: View {
                 Text("The Mac stays as it is; this phone pairs again to reach it.")
             }
         }
-        .navigationTitle(flow.displayName ?? "Personal Mac")
+        .navigationTitle(flow.displayName ?? String(localized: "Personal Mac"))
         .navigationBarTitleDisplayMode(.inline)
         .task { await flow.refresh() }
         .refreshable { await flow.refresh() }
@@ -274,7 +270,7 @@ struct PersonalMacScreen: View {
         case .sleeping(let lastSeenAt, _):
             Label {
                 LabeledContent("The Mac is asleep") {
-                    Text("last seen " + Self.when(lastSeenAt))
+                    Text(L10n.format("last seen %@", Self.when(lastSeenAt)))
                 }
             } icon: {
                 Image(systemName: "moon.zzz")
@@ -283,7 +279,7 @@ struct PersonalMacScreen: View {
             Label {
                 LabeledContent("Reaching the Mac…") {
                     if let lastSeenAt {
-                        Text("last seen " + Self.when(lastSeenAt))
+                        Text(L10n.format("last seen %@", Self.when(lastSeenAt)))
                     }
                 }
             } icon: {

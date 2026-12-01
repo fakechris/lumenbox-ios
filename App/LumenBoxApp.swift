@@ -104,7 +104,7 @@ struct InstallationsRootView: View {
                 }
             }
             .confirmationDialog(
-                removing.map { "Remove \($0.displayName)?" } ?? "",
+                removing.map { L10n.format("Remove %@?", $0.displayName) } ?? "",
                 isPresented: Binding(get: { removing != nil }, set: { if !$0 { removing = nil } }),
                 titleVisibility: .visible
             ) {
@@ -160,7 +160,7 @@ struct InstallationsRootView: View {
                     .padding(.horizontal, 8)
                     .padding(.vertical, 3)
                     .background(.fill.tertiary, in: Capsule())
-                    .accessibilityLabel("\(installation.needsYouCount) waiting")
+                    .accessibilityLabel(L10n.format("%lld waiting", installation.needsYouCount))
             }
         }
     }
@@ -171,11 +171,14 @@ struct InstallationsRootView: View {
         }
         switch model.personal.phase {
         case .online(let path):
-            return path == .direct ? "Personal Mac · connected on its network" : "Personal Mac · connected through the relay"
+            return path == .direct
+                ? String(localized: "Personal Mac · connected on its network")
+                : String(localized: "Personal Mac · connected through the relay")
         case .sleeping(let lastSeenAt, _):
-            return "Personal Mac · asleep, last seen " + relative(lastSeenAt)
+            return L10n.format("Personal Mac · asleep, last seen %@", relative(lastSeenAt))
         case .reconnecting(let lastSeenAt):
-            return "Personal Mac · reaching it again" + (lastSeenAt.map { ", last seen " + relative($0) } ?? "")
+            return lastSeenAt.map { L10n.format("Personal Mac · reaching it again, last seen %@", relative($0)) }
+                ?? String(localized: "Personal Mac · reaching it again")
         case .scanning, .confirming, .pairing:
             return "Personal Mac"
         }

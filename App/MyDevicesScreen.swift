@@ -85,7 +85,7 @@ struct MyDevicesScreen: View {
             if !installations.contains(where: { $0.id == installation.id }) { dismiss() }
         }
         .confirmationDialog(
-            revoking.map { "Remove \($0.name)?" } ?? "",
+            revoking.map { L10n.format("Remove %@?", $0.name) } ?? "",
             isPresented: Binding(get: { revoking != nil }, set: { if !$0 { revoking = nil } }),
             titleVisibility: .visible
         ) {
@@ -121,7 +121,7 @@ struct MyDevicesScreen: View {
     private func detail(_ device: Device) -> String {
         var parts = [device.platform]
         if let lastUsedAt = device.lastUsedAt, let date = APITime.parse(lastUsedAt) {
-            parts.append("last used " + date.formatted(.relative(presentation: .named)))
+            parts.append(L10n.format("last used %@", date.formatted(.relative(presentation: .named))))
         }
         return parts.joined(separator: ", ")
     }
@@ -131,9 +131,9 @@ struct MyDevicesScreen: View {
             devices = try await session.devices()
             problem = nil
         } catch let error as DeviceSessionError {
-            problem = error.message
+            problem = error.sentence
         } catch {
-            problem = DeviceSessionError.unexpectedResponse("DevicePage").message
+            problem = DeviceSessionError.unexpectedResponse("DevicePage").sentence
         }
         loading = false
     }
@@ -143,9 +143,9 @@ struct MyDevicesScreen: View {
         do {
             try await session.revokeDevice(device.id)
         } catch let error as DeviceSessionError {
-            problem = error.message
+            problem = error.sentence
         } catch {
-            problem = DeviceSessionError.unexpectedResponse("DeviceEnded").message
+            problem = DeviceSessionError.unexpectedResponse("DeviceEnded").sentence
         }
         await load()
     }

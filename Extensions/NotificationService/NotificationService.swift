@@ -10,7 +10,7 @@ public final class NotificationService: UNNotificationServiceExtension {
     ) {
         let bestAttempt = (request.content.mutableCopy() as? UNMutableNotificationContent) ?? UNMutableNotificationContent()
         bestAttempt.title = WakeNotificationResolver.fallbackTitle
-        bestAttempt.body = WakeNotificationResolver.fallbackBody
+        bestAttempt.body = String(localized: "An item needs your attention")
         contentHandler(bestAttempt)
     }
 }
