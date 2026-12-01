@@ -44,7 +44,14 @@ struct OrganisationSignInScreen: View {
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
             ToolbarItem(placement: .cancellationAction) {
-                Button("Cancel") { dismiss() }
+                if case .signedIn = flow.phase {
+                    Button { dismiss() } label: {
+                        Image(systemName: "checkmark")
+                    }
+                    .accessibilityLabel(Text("Signed in"))
+                } else {
+                    Button("Cancel") { dismiss() }
+                }
             }
         }
         .task(id: pairing) {
