@@ -4,25 +4,47 @@ import SwiftUI
 
 @main
 struct LumenBoxApp: App {
+    private static let organizationQrFixtureArgument = "--org-qr-confirmation-fixture"
+
     @State private var model: AppModel?
 
     init() {
+        #if DEBUG
+        let isFixture = ProcessInfo.processInfo.arguments.contains(Self.organizationQrFixtureArgument)
+        _model = State(initialValue: isFixture ? nil : (try? AppModel()))
+        #else
         _model = State(initialValue: try? AppModel())
+        #endif
     }
 
     var body: some Scene {
         WindowGroup {
+            #if DEBUG
+            if ProcessInfo.processInfo.arguments.contains(Self.organizationQrFixtureArgument) {
+                OrganisationQrConfirmationFixture()
+            } else if let model {
+                InstallationsRootView()
+                    .environment(model)
+            } else {
+                unavailableStorage
+            }
+            #else
             if let model {
                 InstallationsRootView()
                     .environment(model)
             } else {
-                ContentUnavailableView(
-                    "LumenBox cannot open its storage",
-                    systemImage: "externaldrive.badge.exclamationmark",
-                    description: Text("Free up space, or reinstall the app.")
-                )
+                unavailableStorage
             }
+            #endif
         }
+    }
+
+    private var unavailableStorage: some View {
+        ContentUnavailableView(
+            "LumenBox cannot open its storage",
+            systemImage: "externaldrive.badge.exclamationmark",
+            description: Text("Free up space, or reinstall the app.")
+        )
     }
 }
 
