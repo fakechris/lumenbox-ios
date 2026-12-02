@@ -12,6 +12,16 @@
         }
       }
     },
+    "%@ · %lld×%lld": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@ · %lld×%lld"
+          }
+        }
+      }
+    },
     "%lld answers wait to be sent": {
       "extractionState": "manual",
       "localizations": {
@@ -79,7 +89,6 @@
       }
     },
     "Agent": {
-      "extractionState": "manual",
       "localizations": {
         "zh-Hans": {
           "stringUnit": {
@@ -254,6 +263,26 @@
         }
       }
     },
+    "Choose a desktop and select Watch. Disconnect is available while connecting.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "选择桌面后点击「观看」。连接过程中可随时点击「断开」。"
+          }
+        }
+      }
+    },
+    "Choose a desktop to watch.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "请选择要观看的桌面。"
+          }
+        }
+      }
+    },
     "Confirm": {
       "extractionState": "manual",
       "localizations": {
@@ -309,6 +338,16 @@
         }
       }
     },
+    "Connect an agent with a desktop to start a read-only session.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "连接带有桌面的智能体即可开始只读观看。"
+          }
+        }
+      }
+    },
     "Connected": {
       "extractionState": "manual",
       "localizations": {
@@ -316,6 +355,26 @@
           "stringUnit": {
             "state": "translated",
             "value": "已连接"
+          }
+        }
+      }
+    },
+    "Connecting to the read-only desktop…": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "正在连接只读桌面…"
+          }
+        }
+      }
+    },
+    "Connecting…": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "正在连接…"
           }
         }
       }
@@ -364,6 +423,26 @@
         }
       }
     },
+    "Could not load desktops": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "无法加载桌面列表"
+          }
+        }
+      }
+    },
+    "Could not load the list of desktops. Try again.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "无法加载桌面列表，请重试。"
+          }
+        }
+      }
+    },
     "Could not open it": {
       "extractionState": "manual",
       "localizations": {
@@ -371,6 +450,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "无法打开"
+          }
+        }
+      }
+    },
+    "Could not reach the server. Check your connection and try again.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "无法连接服务器。请检查网络后重试。"
           }
         }
       }
@@ -419,6 +508,16 @@
         }
       }
     },
+    "Could not read the desktop stream. Select Watch to reconnect.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "无法读取桌面画面流。点击「观看」重新连接。"
+          }
+        }
+      }
+    },
     "Could not read what waits": {
       "extractionState": "manual",
       "localizations": {
@@ -426,6 +525,26 @@
           "stringUnit": {
             "state": "translated",
             "value": "无法读取待办事项"
+          }
+        }
+      }
+    },
+    "Could not refresh the read-only desktop.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "无法刷新只读桌面。"
+          }
+        }
+      }
+    },
+    "Could not request a desktop view ticket. Confirm the agent is available, then try again.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "无法申请桌面只读票据。请确认智能体可用后重试。"
           }
         }
       }
@@ -452,6 +571,26 @@
         }
       }
     },
+    "Desktop disconnected. Select Watch to reconnect.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已断开桌面连接。点击「观看」重新连接。"
+          }
+        }
+      }
+    },
+    "Desktop stream ended. Select Watch to reconnect.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "桌面画面流已结束。点击「观看」重新连接。"
+          }
+        }
+      }
+    },
     "DingTalk": {
       "extractionState": "manual",
       "localizations": {
@@ -459,6 +598,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "钉钉"
+          }
+        }
+      }
+    },
+    "Disconnect": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "断开"
           }
         }
       }
@@ -683,6 +832,16 @@
         }
       }
     },
+    "Live desktop": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "实时桌面"
+          }
+        }
+      }
+    },
     "Load earlier messages": {
       "extractionState": "manual",
       "localizations": {
@@ -793,6 +952,16 @@
         }
       }
     },
+    "No agents available": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "暂无可用智能体"
+          }
+        }
+      }
+    },
     "No camera": {
       "extractionState": "manual",
       "localizations": {
@@ -826,6 +995,36 @@
         }
       }
     },
+    "No desktop available": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "暂无可用桌面"
+          }
+        }
+      }
+    },
+    "No desktop available.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "暂无可用桌面。"
+          }
+        }
+      }
+    },
+    "No desktop frame": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "暂无桌面画面"
+          }
+        }
+      }
+    },
     "No devices": {
       "extractionState": "manual",
       "localizations": {
@@ -833,6 +1032,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "没有设备"
+          }
+        }
+      }
+    },
+    "None of the available agents currently has a desktop. Connect a desktop-capable agent to start a read-only session.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "当前可用的智能体均未启用桌面。连接支持桌面的智能体即可开始只读观看。"
           }
         }
       }
@@ -1233,6 +1442,36 @@
         }
       }
     },
+    "Read-only desktop": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "只读桌面"
+          }
+        }
+      }
+    },
+    "Read-only desktop image. Gestures only pan and zoom this image.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "只读桌面画面。手势仅用于平移和缩放画面。"
+          }
+        }
+      }
+    },
+    "Read-only desktop is available while the Mac is connected.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Mac 已连接时可打开只读桌面。"
+          }
+        }
+      }
+    },
     "Recording…": {
       "extractionState": "manual",
       "localizations": {
@@ -1240,6 +1479,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "录音中…"
+          }
+        }
+      }
+    },
+    "Refresh": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "刷新"
           }
         }
       }
@@ -1310,6 +1559,16 @@
         }
       }
     },
+    "Reload": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "重新加载"
+          }
+        }
+      }
+    },
     "Remove": {
       "extractionState": "manual",
       "localizations": {
@@ -1328,6 +1587,26 @@
           "stringUnit": {
             "state": "translated",
             "value": "移除 %@？"
+          }
+        }
+      }
+    },
+    "Requesting a 60-second view ticket…": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "正在申请 60 秒只读票据…"
+          }
+        }
+      }
+    },
+    "Reset view": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "重置视图"
           }
         }
       }
@@ -1405,6 +1684,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "请重新登录后再在这里回答。"
+          }
+        }
+      }
+    },
+    "Sign in again to load desktops from this installation.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "请重新登录以加载该安装的桌面列表。"
           }
         }
       }
@@ -1493,6 +1782,26 @@
           "stringUnit": {
             "state": "translated",
             "value": "退出登录后，这个安装及其数据会从这台手机上删除。"
+          }
+        }
+      }
+    },
+    "Simulated desktop fixture": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "模拟桌面示例"
+          }
+        }
+      }
+    },
+    "Simulated preview · view only": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "模拟预览 · 仅观看"
           }
         }
       }
@@ -1614,6 +1923,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "这台 Mac 已在你的列表里。"
+          }
+        }
+      }
+    },
+    "The Mac is not connected right now. Wait for it to reconnect, then try again.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "当前未连接到 Mac。等待重新连接后再试。"
           }
         }
       }
@@ -2175,6 +2494,36 @@
           "stringUnit": {
             "state": "translated",
             "value": "等你处理"
+          }
+        }
+      }
+    },
+    "Watch": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "观看"
+          }
+        }
+      }
+    },
+    "Watch an agent's desktop in read-only mode without sending clicks or keystrokes.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "以只读方式观看智能体桌面，不会发送点击或按键。"
+          }
+        }
+      }
+    },
+    "Watching · %@ · frame %llu": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "观看中 · %@ · 第 %llu 帧"
           }
         }
       }

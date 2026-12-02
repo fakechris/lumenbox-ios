@@ -265,6 +265,19 @@ struct PersonalMacScreen: View {
                 }
             }
             Section {
+                NavigationLink("Read-only desktop") {
+                    DesktopScreen(
+                        flow: model.makePersonalDesktopsFlow(),
+                        installationId: PersonalRelaySession.installationId
+                    )
+                }
+                .disabled(flow.isAsleepOrAway)
+            } footer: {
+                Text(flow.isAsleepOrAway
+                    ? "Read-only desktop is available while the Mac is connected."
+                    : "Watch an agent's desktop in read-only mode without sending clicks or keystrokes.")
+            }
+            Section {
                 Button("Forget this Mac", role: .destructive) {
                     confirmingForget = true
                 }

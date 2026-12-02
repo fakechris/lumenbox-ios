@@ -479,6 +479,14 @@ public actor PersonalRelaySession {
         }
     }
 
+    /// The open session's `RelayMux`, for read-only desktop binary streams whose single-use view
+    /// ticket in the path is their credential (`docs/110 §3.2.1`, `INV-2614`).
+    public func relayMux() throws -> RelayMux {
+        guard let relay else { throw SessionError.disconnected }
+        guard store.connection(byId: connectionId) != nil else { throw SessionError.notPaired }
+        return relay.mux
+    }
+
     /// A `GET`'s stream as a request goes (`transport().send`): with the device's bearer when the
     /// Mac signed it in, a stopped token replaced once, and `401 access-removed` ending the pairing —
     /// `openStream`'s rules, over the relay's own name for the stream.

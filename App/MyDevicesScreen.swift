@@ -35,6 +35,9 @@ struct InstallationScreen: View {
                 NavigationLink("Board") {
                     BoardScreen(flow: model.board(for: installation), conversations: model.conversations(for: installation))
                 }
+                NavigationLink("Read-only desktop") {
+                    DesktopScreen(flow: model.makeDesktopsFlow(for: installation), installationId: installation.id)
+                }
                 NavigationLink("My devices") {
                     MyDevicesScreen(installation: installation)
                 }

@@ -15,36 +15,161 @@ public struct ReadOnlyDesktopAgent: Identifiable, Sendable, Equatable {
     }
 }
 
+/// User-facing strings for `ReadOnlyDesktopViewerScreen`, allowing the host app to supply localised
+/// strings from its String Catalog (`App/Localizable.xcstrings`, `INV-2614`) while keeping a
+/// self-contained English default for library tests and previews.
+public struct ReadOnlyDesktopViewerCopy: Sendable {
+    public let simulatedTitle: String
+    public let liveTitle: String
+    public let agentPickerLabel: String
+    public let watchButton: String
+    public let connectingButton: String
+    public let refreshButton: String
+    public let disconnectButton: String
+    public let resetViewButton: String
+    public let canvasAccessibilityLabel: String
+    public let frameCaption: @Sendable (_ desktopName: String, _ width: Int, _ height: Int) -> String
+    public let statusText: @Sendable (ReadOnlyDesktopViewerModel.Status) -> String
+    public let emptyStateTitle: @Sendable (ReadOnlyDesktopViewerModel.EmptyState) -> String
+    public let emptyStateGuidance: @Sendable (ReadOnlyDesktopViewerModel.EmptyState) -> String
+
+    public init(
+        simulatedTitle: String,
+        liveTitle: String,
+        agentPickerLabel: String,
+        watchButton: String,
+        connectingButton: String,
+        refreshButton: String,
+        disconnectButton: String,
+        resetViewButton: String,
+        canvasAccessibilityLabel: String,
+        frameCaption: @escaping @Sendable (_ desktopName: String, _ width: Int, _ height: Int) -> String,
+        statusText: @escaping @Sendable (ReadOnlyDesktopViewerModel.Status) -> String,
+        emptyStateTitle: @escaping @Sendable (ReadOnlyDesktopViewerModel.EmptyState) -> String,
+        emptyStateGuidance: @escaping @Sendable (ReadOnlyDesktopViewerModel.EmptyState) -> String
+    ) {
+        self.simulatedTitle = simulatedTitle
+        self.liveTitle = liveTitle
+        self.agentPickerLabel = agentPickerLabel
+        self.watchButton = watchButton
+        self.connectingButton = connectingButton
+        self.refreshButton = refreshButton
+        self.disconnectButton = disconnectButton
+        self.resetViewButton = resetViewButton
+        self.canvasAccessibilityLabel = canvasAccessibilityLabel
+        self.frameCaption = frameCaption
+        self.statusText = statusText
+        self.emptyStateTitle = emptyStateTitle
+        self.emptyStateGuidance = emptyStateGuidance
+    }
+
+    public static let english = ReadOnlyDesktopViewerCopy(
+        simulatedTitle: "Simulated desktop fixture",
+        liveTitle: "Live desktop",
+        agentPickerLabel: "Agent",
+        watchButton: "Watch",
+        connectingButton: "Connecting…",
+        refreshButton: "Refresh",
+        disconnectButton: "Disconnect",
+        resetViewButton: "Reset view",
+        canvasAccessibilityLabel: "Read-only desktop image. Gestures only pan and zoom this image.",
+        frameCaption: { desktopName, width, height in
+            "\(desktopName) · \(width)×\(height)"
+        },
+        statusText: { status in
+            switch status {
+            case .chooseDesktop:
+                "Choose a desktop to watch."
+            case .noDesktopAvailable:
+                "No desktop available."
+            case .simulatedPreview:
+                "Simulated preview · view only"
+            case .requestingTicket:
+                "Requesting a 60-second view ticket…"
+            case .connecting:
+                "Connecting to the read-only desktop…"
+            case .watching(let desktopName, let frameNumber):
+                "Watching · \(desktopName) · frame \(frameNumber)"
+            case .streamEnded:
+                "Desktop stream ended. Select Watch to reconnect."
+            case .streamFailed:
+                "Could not read the desktop stream. Select Watch to reconnect."
+            case .ticketFailed:
+                "Could not request a desktop view ticket. Confirm the agent is available, then try again."
+            case .refreshFailed:
+                "Could not refresh the read-only desktop."
+            case .disconnected:
+                "Desktop disconnected. Select Watch to reconnect."
+            }
+        },
+        emptyStateTitle: { state in
+            switch state {
+            case .noAgents: "No agents available"
+            case .noDesktop: "No desktop available"
+            case .readyToWatch: "No desktop frame"
+            }
+        },
+        emptyStateGuidance: { state in
+            switch state {
+            case .noAgents:
+                "Connect an agent with a desktop to start a read-only session."
+            case .noDesktop:
+                "None of the available agents currently has a desktop. Connect a desktop-capable agent to start a read-only session."
+            case .readyToWatch:
+                "Choose a desktop and select Watch. Disconnect is available while connecting."
+            }
+        }
+    )
+}
+
 @MainActor
 @Observable
 public final class ReadOnlyDesktopViewerModel {
-    public let agents: [ReadOnlyDesktopAgent]
+    /// Structured viewer status rendered via `ReadOnlyDesktopViewerCopy` in the host app.
+    public enum Status: Equatable, Sendable {
+        case chooseDesktop
+        case noDesktopAvailable
+        case simulatedPreview
+        case requestingTicket
+        case connecting
+        case watching(desktopName: String, frameNumber: UInt64)
+        case streamEnded
+        case streamFailed
+        case ticketFailed
+        case refreshFailed
+        case disconnected
+    }
+
+    /// Structured empty-state classification rendered via `ReadOnlyDesktopViewerCopy`.
+    public enum EmptyState: Equatable, Sendable {
+        case noAgents
+        case noDesktop
+        case readyToWatch
+    }
+
+    public private(set) var agents: [ReadOnlyDesktopAgent]
     public let isDemoFixture: Bool
     public var selectedAgentID: String?
-    public private(set) var status: String
+    public private(set) var statusState: Status
+    public var status: String { ReadOnlyDesktopViewerCopy.english.statusText(statusState) }
     public private(set) var snapshot: RFBFrameSnapshot?
     public private(set) var isConnecting = false
 
     public var desktopAgents: [ReadOnlyDesktopAgent] { agents.filter(\.hasDesktop) }
     public var canDisconnect: Bool { isConnecting || session != nil }
     public var canRefresh: Bool { session != nil && snapshot != nil && !isConnecting }
-    var shouldShowStatusLine: Bool { !desktopAgents.isEmpty }
-    var emptyStateTitle: String {
-        agents.isEmpty ? "No agents available" : desktopAgents.isEmpty ? "No desktop available" : "No desktop frame"
+    public var shouldShowStatusLine: Bool { !desktopAgents.isEmpty }
+    public var emptyState: EmptyState {
+        if agents.isEmpty { return .noAgents }
+        if desktopAgents.isEmpty { return .noDesktop }
+        return .readyToWatch
     }
-    var emptyStateGuidance: String {
-        if agents.isEmpty {
-            return "Connect an agent with a desktop to start a read-only session."
-        }
-        if desktopAgents.isEmpty {
-            return "None of the available agents currently has a desktop. Connect a desktop-capable agent to start a read-only session."
-        }
-        return "Choose a desktop and select Watch. Disconnect is available while connecting."
-    }
+    var emptyStateTitle: String { ReadOnlyDesktopViewerCopy.english.emptyStateTitle(emptyState) }
+    var emptyStateGuidance: String { ReadOnlyDesktopViewerCopy.english.emptyStateGuidance(emptyState) }
 
     private let client: ReadOnlyDesktopClient?
-    private static let noDesktopStatus = "No desktop available."
     private var session: ReadOnlyDesktopSession?
+    private var watchingAgentID: String?
     private var reader: Task<Void, Never>?
     private var connectionTask: Task<ReadOnlyDesktopSession, Error>?
     private var watchGeneration = 0
@@ -54,9 +179,7 @@ public final class ReadOnlyDesktopViewerModel {
         self.agents = agents
         isDemoFixture = false
         selectedAgentID = agents.first(where: \.hasDesktop)?.id
-        status = agents.contains(where: \.hasDesktop)
-            ? "Choose a desktop to watch."
-            : Self.noDesktopStatus
+        statusState = agents.contains(where: \.hasDesktop) ? .chooseDesktop : .noDesktopAvailable
     }
 
     private init(agents: [ReadOnlyDesktopAgent], snapshot: RFBFrameSnapshot) {
@@ -64,8 +187,31 @@ public final class ReadOnlyDesktopViewerModel {
         self.agents = agents
         isDemoFixture = true
         selectedAgentID = agents.first?.id
-        status = "Simulated preview · view only"
+        statusState = .simulatedPreview
         self.snapshot = snapshot
+    }
+
+    /// Updates the available agents after reloading `/api/v1/agents`, keeping an active watch alive
+    /// when its agent still exposes a desktop and disconnecting cleanly if that desktop went away.
+    public func updateAgents(_ newAgents: [ReadOnlyDesktopAgent]) async {
+        guard !isDemoFixture, newAgents != agents else { return }
+        agents = newAgents
+        let availableIDs = Set(desktopAgents.map(\.id))
+        if let watchingAgentID, !availableIDs.contains(watchingAgentID) {
+            await disconnect()
+        }
+        if let selectedAgentID, !availableIDs.contains(selectedAgentID) {
+            self.selectedAgentID = desktopAgents.first?.id
+        } else if selectedAgentID == nil {
+            selectedAgentID = desktopAgents.first?.id
+        }
+        if !isConnecting, session == nil {
+            if desktopAgents.isEmpty {
+                statusState = .noDesktopAvailable
+            } else if statusState == .noDesktopAvailable {
+                statusState = .chooseDesktop
+            }
+        }
     }
 
     public func startWatching() async {
@@ -76,7 +222,8 @@ public final class ReadOnlyDesktopViewerModel {
         watchGeneration &+= 1
         let generation = watchGeneration
         isConnecting = true
-        status = "Requesting a 60-second view ticket…"
+        watchingAgentID = selectedAgentID
+        statusState = .requestingTicket
         reader?.cancel()
         reader = nil
         let previousSession = session
@@ -95,27 +242,28 @@ public final class ReadOnlyDesktopViewerModel {
             connectionTask = nil
             self.session = session
             isConnecting = false
-            status = "Connecting to the read-only desktop…"
+            statusState = .connecting
             reader = Task { [weak self] in
                 do {
                     for try await frame in session.frames() {
                         guard !Task.isCancelled else { return }
                         guard let self, self.watchGeneration == generation else { return }
                         self.snapshot = frame
-                        self.status = "Watching · \(frame.desktopName) · frame \(frame.frameNumber)"
+                        self.statusState = .watching(desktopName: frame.desktopName, frameNumber: frame.frameNumber)
                     }
                     guard !Task.isCancelled else { return }
-                    self?.readerDidFinish(generation, status: "Desktop stream ended. Select Watch to reconnect.")
+                    self?.readerDidFinish(generation, status: .streamEnded)
                 } catch {
                     guard !Task.isCancelled else { return }
-                    self?.readerDidFinish(generation, status: "Could not read the desktop stream. Select Watch to reconnect.")
+                    self?.readerDidFinish(generation, status: .streamFailed)
                 }
             }
         } catch {
             guard generation == watchGeneration else { return }
             connectionTask = nil
+            watchingAgentID = nil
             isConnecting = false
-            status = "Could not request a desktop view ticket. Confirm the agent is available, then try again."
+            statusState = .ticketFailed
         }
     }
 
@@ -124,13 +272,15 @@ public final class ReadOnlyDesktopViewerModel {
         do {
             try await session.requestFullRefresh()
         } catch {
-            status = "Could not refresh the read-only desktop."
+            statusState = .refreshFailed
         }
     }
 
     public func disconnect() async {
         watchGeneration &+= 1
+        let disconnectGeneration = watchGeneration
         isConnecting = false
+        watchingAgentID = nil
         connectionTask?.cancel()
         connectionTask = nil
         reader?.cancel()
@@ -138,21 +288,21 @@ public final class ReadOnlyDesktopViewerModel {
         let currentSession = session
         session = nil
         await currentSession?.close()
+        guard watchGeneration == disconnectGeneration else { return }
         snapshot = nil
         if client != nil {
-            status = desktopAgents.isEmpty
-                ? Self.noDesktopStatus
-                : "Desktop disconnected. Select Watch to reconnect."
+            statusState = desktopAgents.isEmpty ? .noDesktopAvailable : .disconnected
         }
     }
 
-    private func readerDidFinish(_ generation: Int, status: String) {
+    private func readerDidFinish(_ generation: Int, status: Status) {
         guard generation == watchGeneration else { return }
         reader = nil
         session = nil
+        watchingAgentID = nil
         isConnecting = false
         snapshot = nil
-        self.status = status
+        statusState = status
     }
 
     fileprivate static func previewModel() -> ReadOnlyDesktopViewerModel {
@@ -181,47 +331,73 @@ public final class ReadOnlyDesktopViewerModel {
 @MainActor
 public struct ReadOnlyDesktopViewerScreen: View {
     @Environment(\.scenePhase) private var scenePhase
+    private let agents: [ReadOnlyDesktopAgent]
+    private let copy: ReadOnlyDesktopViewerCopy
     @State private var model: ReadOnlyDesktopViewerModel
     @State private var zoom: CGFloat = 1
     @GestureState private var magnification: CGFloat = 1
     @State private var pan = CGSize.zero
     @GestureState private var drag = CGSize.zero
 
-    public init(client: ReadOnlyDesktopClient, agents: [ReadOnlyDesktopAgent]) {
+    public init(
+        client: ReadOnlyDesktopClient,
+        agents: [ReadOnlyDesktopAgent],
+        copy: ReadOnlyDesktopViewerCopy = .english
+    ) {
+        self.agents = agents
+        self.copy = copy
         _model = State(initialValue: ReadOnlyDesktopViewerModel(client: client, agents: agents))
     }
 
     public static var demoFixture: ReadOnlyDesktopViewerScreen {
-        ReadOnlyDesktopViewerScreen(previewModel: ReadOnlyDesktopViewerModel.previewModel())
+        ReadOnlyDesktopViewerScreen(previewModel: ReadOnlyDesktopViewerModel.previewModel(), copy: .english)
     }
 
-    init(previewModel: ReadOnlyDesktopViewerModel) {
+    init(previewModel: ReadOnlyDesktopViewerModel, copy: ReadOnlyDesktopViewerCopy = .english) {
+        self.agents = previewModel.agents
+        self.copy = copy
         _model = State(initialValue: previewModel)
     }
 
     public var body: some View {
         VStack(alignment: .leading, spacing: 12) {
-            Text(model.isDemoFixture ? "Simulated desktop fixture" : "Live desktop")
+            Text(verbatim: model.isDemoFixture ? copy.simulatedTitle : copy.liveTitle)
                 .font(.title2.weight(.semibold))
 
-            Picker("Agent", selection: $model.selectedAgentID) {
+            Picker(selection: $model.selectedAgentID) {
                 ForEach(model.desktopAgents) { agent in
-                    Text(agent.name).tag(Optional(agent.id))
+                    Text(verbatim: agent.name).tag(Optional(agent.id))
                 }
+            } label: {
+                Text(verbatim: copy.agentPickerLabel)
             }
             .disabled(model.desktopAgents.isEmpty || model.isConnecting)
 
             HStack {
-                Button(model.isConnecting ? "Connecting…" : "Watch") { Task { await model.startWatching() } }
-                    .disabled(model.selectedAgentID == nil || model.isConnecting)
-                Button("Refresh") { Task { await model.requestFullRefresh() } }
-                    .disabled(!model.canRefresh)
-                Button("Disconnect") { Task { await model.disconnect() } }
-                    .disabled(!model.canDisconnect)
+                Button {
+                    Task { await model.startWatching() }
+                } label: {
+                    Text(verbatim: model.isConnecting ? copy.connectingButton : copy.watchButton)
+                }
+                .disabled(model.selectedAgentID == nil || model.isConnecting)
+
+                Button {
+                    Task { await model.requestFullRefresh() }
+                } label: {
+                    Text(verbatim: copy.refreshButton)
+                }
+                .disabled(!model.canRefresh)
+
+                Button {
+                    Task { await model.disconnect() }
+                } label: {
+                    Text(verbatim: copy.disconnectButton)
+                }
+                .disabled(!model.canDisconnect)
             }
 
             if model.shouldShowStatusLine {
-                Text(model.status)
+                Text(verbatim: copy.statusText(model.statusState))
                     .font(.footnote)
                     .foregroundStyle(.secondary)
             }
@@ -229,12 +405,17 @@ public struct ReadOnlyDesktopViewerScreen: View {
             if let snapshot = model.snapshot, let image = Self.image(for: snapshot) {
                 VStack(alignment: .leading, spacing: 8) {
                     HStack {
-                        Text("\(snapshot.desktopName) · \(snapshot.width)×\(snapshot.height)")
+                        Text(verbatim: copy.frameCaption(snapshot.desktopName, snapshot.width, snapshot.height))
                             .font(.caption.weight(.medium))
                         Spacer()
                         if zoom != 1 || pan != .zero {
-                            Button("Reset view") { zoom = 1; pan = .zero }
-                                .font(.caption)
+                            Button {
+                                zoom = 1
+                                pan = .zero
+                            } label: {
+                                Text(verbatim: copy.resetViewButton)
+                            }
+                            .font(.caption)
                         }
                     }
                     GeometryReader { geometry in
@@ -260,16 +441,33 @@ public struct ReadOnlyDesktopViewerScreen: View {
                     .frame(minHeight: 200)
                     .background(Color.black)
                     .clipShape(RoundedRectangle(cornerRadius: 10))
-                    .accessibilityLabel("Read-only desktop image. Gestures only pan and zoom this image.")
+                    .accessibilityLabel(Text(verbatim: copy.canvasAccessibilityLabel))
                 }
             } else {
-                ContentUnavailableView(model.emptyStateTitle, systemImage: "display", description: Text(model.emptyStateGuidance))
-                    .frame(maxWidth: .infinity, minHeight: 200)
+                ContentUnavailableView {
+                    Label {
+                        Text(verbatim: copy.emptyStateTitle(model.emptyState))
+                    } icon: {
+                        Image(systemName: "display")
+                    }
+                } description: {
+                    Text(verbatim: copy.emptyStateGuidance(model.emptyState))
+                }
+                .frame(maxWidth: .infinity, minHeight: 200)
             }
 
             Spacer(minLength: 0)
         }
         .padding()
+        .onChange(of: agents) { _, updated in
+            Task { await model.updateAgents(updated) }
+        }
+        .onChange(of: model.snapshot == nil) { _, cleared in
+            if cleared {
+                zoom = 1
+                pan = .zero
+            }
+        }
         .onChange(of: scenePhase) { _, phase in
             guard phase != .active else { return }
             Task { await model.disconnect() }
