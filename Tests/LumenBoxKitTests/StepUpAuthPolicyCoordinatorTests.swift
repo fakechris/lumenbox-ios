@@ -3,6 +3,7 @@ import LocalAuthentication
 import Testing
 @testable import LumenBoxContract
 @testable import LumenBoxSecurity
+@testable import LumenBoxStorage
 
 private final class FakeLocalAuthGate: LocalAuthGateEvaluating, @unchecked Sendable {
     var capability: DeviceAuthCapability
@@ -149,5 +150,118 @@ struct StepUpAuthPolicyCoordinatorTests {
         #expect(proof.assuranceLevel == .appExplicitChallenge)
         #expect(proof.challengeConfirmationCode == challenge.expectedExplicitConfirmationCode)
         #expect(StepUpVerifier.verify(proof, against: challenge, publicKeySpki: try personalCoord.publicKeySpki()))
+    }
+
+    @Test("One coordinator, two policies: the organisation's refuses a phone with no screen lock, the personal Mac's asks for two digits, both with the same key (INV-2589)")
+    func boundToAPolicy() async throws {
+        let keyStore = InMemoryUserPresenceKeyStore(keyId: "up-ios-shared")
+        let gate = FakeLocalAuthGate(capability: .unsecured)
+        let coordinator = StepUpAuthPolicyCoordinator(keyStore: keyStore, authEvaluator: gate, explicitPrompter: FakeExplicitChallengePrompter(enteredValue: nil))
+        let challenge = try sampleChallenge()
+
+        let organisation = PolicyBoundStepUpSigning(coordinator: coordinator, policy: .organisationDefault)
+        #expect(organisation.keyId == "up-ios-shared")
+        await #expect(throws: StepUpPolicyError.screenLockRequiredByPolicy(settingsNavigationHint: SystemLocalAuthGateEvaluator.settingsPasscodeHint)) {
+            _ = try await organisation.sign(challenge, localizedReason: "Org approval")
+        }
+
+        let personal = PolicyBoundStepUpSigning(coordinator: coordinator, policy: .personalDefault)
+        #expect(personal.keyId == organisation.keyId)
+        let proof = try await personal.sign(challenge, localizedReason: "Personal approval")
+        #expect(proof.assuranceLevel == .appExplicitChallenge)
+        #expect(StepUpVerifier.verify(proof, against: challenge, publicKeySpki: try keyStore.publicKeySpki()))
+        #expect(try personal.publicKeySpki() == (try organisation.publicKeySpki()), "one key, registered once, signs for both")
+    }
+
+    @Test("UserPresenceStepUpKeyProvider selects one consistent key for unsecured devices and keeps it across passcode changes")
+    func userPresenceProviderUnsecuredConsistency() async throws {
+        final class Flag: @unchecked Sendable {
+            private let lock = NSLock()
+            private var value = false
+            func get() -> Bool { lock.withLock { value } }
+            func set(_ newValue: Bool) { lock.withLock { value = newValue } }
+        }
+        let keychain = InMemoryKeychainStore()
+        let hasPasscode = Flag()
+        let provider = UserPresenceStepUpKeyProvider(
+            keychain: keychain,
+            enclaveAvailable: true,
+            hasDevicePasscode: { hasPasscode.get() }
+        )
+        let gate = FakeLocalAuthGate(capability: .unsecured)
+        let coordinator = StepUpAuthPolicyCoordinator(
+            keyStore: provider,
+            authEvaluator: gate,
+            explicitPrompter: FakeExplicitChallengePrompter(enteredValue: nil),
+            defaultPolicy: .personalDefault
+        )
+        let challenge = try sampleChallenge()
+
+        let spkiAtPairing = try provider.publicKeySpki()
+        #expect(!provider.requiresDeviceAuthenticationToSign)
+
+        let proof = try await coordinator.sign(challenge, localizedReason: "Personal approval")
+        #expect(proof.assuranceLevel == .appExplicitChallenge)
+        #expect(StepUpVerifier.verify(proof, against: challenge, publicKeySpki: spkiAtPairing))
+
+        // Turning a passcode on later keeps the already-registered key instead of silently minting a new one.
+        hasPasscode.set(true)
+        #expect(try provider.publicKeySpki() == spkiAtPairing)
+        let passcodeGate = FakeLocalAuthGate(capability: .passcodeOnly(reason: .biometryNotEnrolled))
+        let passcodeCoord = StepUpAuthPolicyCoordinator(
+            keyStore: provider,
+            authEvaluator: passcodeGate,
+            defaultPolicy: .organisationDefault
+        )
+        let passcodeProof = try await passcodeCoord.sign(challenge, localizedReason: "Org approval")
+        #expect(passcodeProof.assuranceLevel == .deviceCredential)
+        #expect(StepUpVerifier.verify(passcodeProof, against: challenge, publicKeySpki: spkiAtPairing))
+    }
+
+    @Test("Existing enclave key refuses to silently sign with a mismatched software key when device becomes unsecured")
+    func existingEnclaveKeyDoesNotFallbackToSoftwareKey() async throws {
+        let keychain = InMemoryKeychainStore()
+        try keychain.write(namespace: "stepup.user-presence", key: "se-user-presence-p256", data: Data([0x01, 0x02, 0x03]))
+        let provider = UserPresenceStepUpKeyProvider(
+            keychain: keychain,
+            enclaveAvailable: true,
+            hasDevicePasscode: { false }
+        )
+        #expect(provider.requiresDeviceAuthenticationToSign)
+
+        #expect(throws: StepUpError.biometryUnavailable("Secure Enclave step-up key requires device authentication")) {
+            _ = try provider.signPreAuthenticated(Data("payload".utf8), authenticatedContext: nil)
+        }
+
+        // Coordinator fails cleanly before showing the explicit 2-digit prompt if the key requires device auth.
+        final class CountingPrompter: ExplicitStepUpChallengePrompting, @unchecked Sendable {
+            private let lock = NSLock()
+            private(set) var calls = 0
+            func confirmExplicitChallenge(expectedCode: String, summary: String) async throws -> String {
+                lock.withLock { calls += 1 }
+                return expectedCode
+            }
+        }
+        struct EnclaveStubKeyStore: UserPresenceStepUpKeyStoring {
+            let inner = InMemoryUserPresenceKeyStore(keyId: "up-enclave")
+            var keyId: String { inner.keyId }
+            var requiresDeviceAuthenticationToSign: Bool { true }
+            func publicKeySpki() throws -> Data { try inner.publicKeySpki() }
+            func signPreAuthenticated(_ payload: Data, authenticatedContext: LAContext?) throws -> Data {
+                try inner.signPreAuthenticated(payload, authenticatedContext: authenticatedContext)
+            }
+            func rotateKey() throws -> Data { try inner.rotateKey() }
+        }
+        let prompter = CountingPrompter()
+        let coordinator = StepUpAuthPolicyCoordinator(
+            keyStore: EnclaveStubKeyStore(),
+            authEvaluator: FakeLocalAuthGate(capability: .unsecured),
+            explicitPrompter: prompter,
+            defaultPolicy: .personalDefault
+        )
+        await #expect(throws: StepUpError.biometryUnavailable("Secure Enclave step-up key requires device authentication")) {
+            _ = try await coordinator.sign(try sampleChallenge(), localizedReason: "Personal approval")
+        }
+        #expect(prompter.calls == 0)
     }
 }
