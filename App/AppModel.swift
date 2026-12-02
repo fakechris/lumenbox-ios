@@ -22,6 +22,8 @@ final class AppModel {
     private let container: URL
     private let webAuth: any WebAuthPresenter
     private var sessions: [String: DeviceSession] = [:]
+    /// What waits in each installation, and the answers: one per installation, kept.
+    private var inboxes: [String: InboxFlow] = [:]
     /// Sessions that ended with something still to destroy.
     private var unfinished: [String: DeviceSession] = [:]
     private var watchers: [String: Task<Void, Never>] = [:]
@@ -126,6 +128,7 @@ final class AppModel {
                     unfinished[connection.id] = session
                 }
                 sessions[connection.id] = nil
+                forgetInbox(connection.id)
                 watchers[connection.id] = nil
                 reload()
             }
@@ -133,10 +136,66 @@ final class AppModel {
         return session
     }
 
+    /// What waits in one installation, and the person's answers from here (`InboxFlow`). The
+    /// step-up key is the one every sign-in on this phone registered (`stepUpRegistration`); the
+    /// device id is the credential's, which is the first line of every step-up text.
+    func inbox(for connection: InstallationConnection) -> InboxFlow {
+        // Keyed by the pairing too (`connId` changes with every pairing), so a Mac paired over
+        // another never answers with the one before it — whichever way the old one was forgotten.
+        let key = Self.inboxKey(connection)
+        if let flow = inboxes[key] { return flow }
+        forgetInbox(connection.id)
+        let signer = try? BiometricStepUpSigner(provider: BiometricStepUpKeyProvider.bestAvailable(keychain: keychain))
+        let flow: InboxFlow
+        if connection.kind == .personalMac {
+            flow = InboxFlow(
+                connectionId: connection.id,
+                store: store,
+                transportProvider: { @MainActor in try await self.personal.transport() },
+                deviceId: { @MainActor in await self.personal.session.deviceId },
+                signer: signer
+            )
+        } else {
+            let session = self.session(for: connection)
+            flow = InboxFlow(
+                connectionId: connection.id,
+                store: store,
+                transportProvider: { DeviceAuthenticatedTransport(session: session) },
+                deviceId: {
+                    let state = await session.state
+                    if case .signedIn(let deviceId, _) = state { return deviceId }
+                    return nil
+                },
+                signer: signer
+            )
+        }
+        inboxes[key] = flow
+        return flow
+    }
+
+    private static func inboxKey(_ connection: InstallationConnection) -> String {
+        connection.id + "@" + connection.connId
+    }
+
+    /// Forgets the installation's flow, whichever pairing it was made for — so nothing it read
+    /// outlives the session or the pairing it was read under.
+    private func forgetInbox(_ id: String) {
+        inboxes = inboxes.filter { !$0.key.hasPrefix(id + "@") }
+    }
+
+    /// The personal Mac's, whether or not the list of installations has been read since pairing.
+    func personalInbox() -> InboxFlow {
+        let id = PersonalRelaySession.installationId
+        let connection = store.connection(byId: id)
+            ?? InstallationConnection(id: id, connId: "", kind: .personalMac, displayName: String(localized: "Personal Mac"), serverOriginOrRelayURL: "")
+        return inbox(for: connection)
+    }
+
     /// `POST /api/v1/auth/logout`, then everything stored for the installation is removed.
     func signOut(_ connection: InstallationConnection) {
         if connection.kind == .personalMac {
             // There is no organisation to sign out of: the Mac is forgotten here, and nothing else.
+            forgetInbox(connection.id)
             Task {
                 await personal.unpair()
                 reload()
