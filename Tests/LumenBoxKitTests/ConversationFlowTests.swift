@@ -151,7 +151,7 @@ struct ConversationFlowTests {
 
         // The turn ends: the words stand in, not written down, until the server says the message is kept.
         await stream.push(turnEvent(.ended))
-        try await waitUntil { flow.messages.count == 2 && !flow.live.running }
+        try await waitUntil { flow.messages.count == 2 && !flow.live.running && world.server.reads(messagesPath + "?").count == 2 }
         let standIn = try #require(flow.messages.last)
         #expect(standIn.id.hasPrefix(ConversationFlow.standInPrefix))
         #expect(standIn.text == "Hello")
@@ -441,6 +441,7 @@ struct ConversationFlowTests {
         #expect(put.idempotencyKey?.hasPrefix("up_") == true)
         #expect(put.body == Data([1, 2, 3]))
         #expect(upload.id == "up-3")
+        #expect(upload.name == "notes & co.png")
         #expect(upload.conversationId == "c-1")
 
         world.server.refusalForAnswers = (413, "api-too-large")
@@ -642,5 +643,37 @@ struct ConversationFlowTests {
         #expect(flow.phase == .ready)
         #expect(flow.messages.map(\.id) == ["m-1"])
         try await waitUntil { world.server.opened.count == 1 }
+    }
+
+    @Test("Reconnecting retries queued offline messages and a person's .sent event does not prematurely drop an agent stand-in")
+    func reconnectFlushesQueuedAndStandInSurvivesUnrelatedSent() async throws {
+        let world = try makeWorld()
+        defer { try? FileManager.default.removeItem(at: world.root) }
+        world.server.messages["c-1"] = [message("m-seed", "Hello")]
+        let flow = makeFlow(world)
+        await flow.start()
+        defer { flow.stop() }
+        try await waitUntil { world.server.opened.count == 1 }
+        let stream = try #require(world.server.opened.first)
+
+        // Agent finishes a turn; its stand-in stays visible even if a person's .sent triggers a refresh before the agent message persists.
+        await stream.push(turnEvent(.started))
+        await stream.push(textEvent("Agent draft"))
+        await stream.push(turnEvent(.ended))
+        try await waitUntil { flow.messages.last?.id.hasPrefix(ConversationFlow.standInPrefix) == true && world.server.reads(messagesPath + "?").count == 2 }
+        world.server.messages["c-1"] = [message("m-seed", "Hello"), message("m-person", "Quick note", kind: .person)]
+        await stream.push(sentEvent("m-person"))
+        try await waitUntil { flow.messages.contains(where: { $0.id == "m-person" }) }
+        #expect(flow.messages.last?.id.hasPrefix(ConversationFlow.standInPrefix) == true, "unrelated .sent must not drop the agent's stand-in")
+
+        // Queue a message while offline, then drop the stream and restore connectivity: reconnect drains the queue automatically.
+        world.server.down = true
+        await flow.send("Queued while offline")
+        #expect(flow.queued == 1)
+        world.server.down = false
+        await stream.end()
+        try await waitUntil { flow.queued == 0 && world.server.opened.count == 2 }
+        #expect(flow.queued == 0)
+        #expect(flow.echoes.map(\.text) == ["Queued while offline"])
     }
 }

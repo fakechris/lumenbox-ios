@@ -66,6 +66,7 @@ struct ConversationsScreen: View {
         .navigationBarTitleDisplayMode(.inline)
         .task {
             await flow.load()
+            guard !Task.isCancelled else { return }
             await flow.watch()
         }
         .onDisappear { flow.unwatch() }
@@ -203,11 +204,20 @@ struct ConversationScreen: View {
                 ScrollView(.horizontal, showsIndicators: false) {
                     HStack {
                         ForEach(attachments) { upload in
-                            Label(upload.name, systemImage: "paperclip")
-                                .font(.caption)
-                                .padding(.horizontal, 8)
-                                .padding(.vertical, 4)
-                                .background(.fill.quaternary, in: Capsule())
+                            HStack(spacing: 4) {
+                                Label(upload.name, systemImage: "paperclip")
+                                Button {
+                                    attachments.removeAll { $0.id == upload.id }
+                                } label: {
+                                    Image(systemName: "xmark.circle.fill")
+                                }
+                                .buttonStyle(.plain)
+                                .accessibilityLabel("Remove")
+                            }
+                            .font(.caption)
+                            .padding(.horizontal, 8)
+                            .padding(.vertical, 4)
+                            .background(.fill.quaternary, in: Capsule())
                         }
                     }
                 }
@@ -324,11 +334,18 @@ struct ConversationScreen: View {
         guard !items.isEmpty else { return }
         uploadingCount += 1
         defer { uploadingCount -= 1 }
+        var loadFailed = false
         for (index, item) in items.enumerated() {
-            guard let data = try? await item.loadTransferable(type: Data.self) else { continue }
+            guard let data = try? await item.loadTransferable(type: Data.self) else {
+                loadFailed = true
+                continue
+            }
             let type = item.supportedContentTypes.first
             let ext = type?.preferredFilenameExtension ?? "jpg"
             await put(data, name: "photo-" + String(index + 1) + "." + ext, mimeType: type?.preferredMIMEType ?? "image/jpeg")
+        }
+        if loadFailed, problem == nil {
+            problem = .unexpected
         }
     }
 
@@ -368,11 +385,13 @@ final class VoiceMemo {
     private(set) var recording = false
     private var recorder: AVAudioRecorder?
     private var file: URL?
+    private var generation = 0
 
     func start() async {
         guard !recording else { return }
+        let token = generation
         let granted = await AVAudioApplication.requestRecordPermission()
-        guard granted else { return }
+        guard granted, token == generation else { return }
         let session = AVAudioSession.sharedInstance()
         do {
             try session.setCategory(.playAndRecord, mode: .default)
@@ -398,6 +417,7 @@ final class VoiceMemo {
     }
 
     func stop() -> (data: Data, name: String, mimeType: String)? {
+        generation += 1
         recorder?.stop()
         recorder = nil
         recording = false
@@ -410,6 +430,7 @@ final class VoiceMemo {
     }
 
     func cancel() {
+        generation += 1
         guard recording || recorder != nil || file != nil else { return }
         recorder?.stop()
         recorder = nil

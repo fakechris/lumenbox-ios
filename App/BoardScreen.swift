@@ -72,7 +72,7 @@ struct BoardScreen: View {
         .overlay {
             if flow.phase == .loading {
                 ProgressView()
-            } else if flow.phase == .ready, flow.board == nil {
+            } else if flow.phase == .ready, (flow.board?.columns ?? []).isEmpty, extraWork.isEmpty, flow.nextCursor == nil {
                 ContentUnavailableView("Nothing on the board", systemImage: "rectangle.3.group", description: Text("Work the agent is asked for shows here."))
             } else if case .failed(let problem) = flow.phase {
                 ContentUnavailableView {
@@ -131,7 +131,7 @@ struct WorkScreen: View {
     let conversations: ConversationsFlow
     @State private var current: Work?
     @State private var opening: String?
-    @State private var preview: BoardFlow.File?
+    @State private var preview: PreparedPreviewFile?
     @State private var problem: InstallationProblem?
 
     private var shown: Work { current ?? work }
@@ -217,22 +217,63 @@ struct WorkScreen: View {
         }
     }
 
-    /// A deliverable's record, then its bytes, then the preview.
+    /// A deliverable's record, then its bytes, written to a protected preview file before opening
+    /// QuickLook so filesystem failures surface in the existing alert instead of a blank preview.
     private func open(_ deliverable: DeliverableRef) async {
         opening = deliverable.id
         defer { opening = nil }
         do {
             let record = try await board.deliverable(deliverable.id)
-            preview = try await board.file(of: record)
+            let file = try await board.file(of: record)
+            preview = try PreparedPreviewFile(file: file)
+        } catch let installationProblem as InstallationProblem {
+            problem = installationProblem
         } catch {
-            problem = InstallationProblem.of(error)
+            problem = .unexpected
         }
     }
 }
 
-/// A deliverable's bytes in the system's preview (`QuickLook`): written to a file of its name.
+/// A deliverable's bytes prepared on disk under complete file protection for `QuickLookPreview`,
+/// removing its temporary directory automatically once the preview closes.
+final class PreparedPreviewFile: Identifiable {
+    let id: String
+    let directory: URL
+    let url: URL
+
+    init(file: BoardFlow.File) throws {
+        // Strip directory components and traversal segments; QuickLook goes by extension, so
+        // add one from the MIME type when the name has none.
+        let base = (file.name as NSString).lastPathComponent
+        var name = (base.isEmpty || base == "." || base == "..") ? file.id : base
+        name = name.replacingOccurrences(of: "/", with: "-")
+        if (name as NSString).pathExtension.isEmpty, let ext = UTType(mimeType: file.mimeType)?.preferredFilenameExtension {
+            name += "." + ext
+        }
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("previews", isDirectory: true)
+            .appendingPathComponent(UUID().uuidString, isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        let target = dir.appendingPathComponent(name)
+        do {
+            try file.data.write(to: target, options: .completeFileProtection)
+        } catch {
+            try? FileManager.default.removeItem(at: dir)
+            throw error
+        }
+        self.id = file.id
+        self.directory = dir
+        self.url = target
+    }
+
+    deinit {
+        try? FileManager.default.removeItem(at: directory)
+    }
+}
+
+/// A deliverable's bytes in the system's preview (`QuickLook`), backed by `PreparedPreviewFile`.
 struct QuickLookPreview: UIViewControllerRepresentable {
-    let file: BoardFlow.File
+    let file: PreparedPreviewFile
 
     func makeCoordinator() -> Coordinator {
         Coordinator(file: file)
@@ -247,35 +288,17 @@ struct QuickLookPreview: UIViewControllerRepresentable {
     func updateUIViewController(_ controller: QLPreviewController, context: Context) {}
 
     final class Coordinator: NSObject, QLPreviewControllerDataSource {
-        let directory: URL
-        let url: URL
+        let file: PreparedPreviewFile
 
-        init(file: BoardFlow.File) {
-            // Strip directory components and traversal segments; QuickLook goes by extension, so
-            // add one from the MIME type when the name has none.
-            let base = (file.name as NSString).lastPathComponent
-            var name = (base.isEmpty || base == "." || base == "..") ? file.id : base
-            name = name.replacingOccurrences(of: "/", with: "-")
-            if (name as NSString).pathExtension.isEmpty, let ext = UTType(mimeType: file.mimeType)?.preferredFilenameExtension {
-                name += "." + ext
-            }
-            directory = FileManager.default.temporaryDirectory
-                .appendingPathComponent("previews", isDirectory: true)
-                .appendingPathComponent(UUID().uuidString, isDirectory: true)
-            try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-            url = directory.appendingPathComponent(name)
-            try? file.data.write(to: url, options: .completeFileProtection)
+        init(file: PreparedPreviewFile) {
+            self.file = file
             super.init()
-        }
-
-        deinit {
-            try? FileManager.default.removeItem(at: directory)
         }
 
         func numberOfPreviewItems(in controller: QLPreviewController) -> Int { 1 }
 
         func previewController(_ controller: QLPreviewController, previewItemAt index: Int) -> QLPreviewItem {
-            url as NSURL
+            file.url as NSURL
         }
     }
 }

@@ -87,8 +87,9 @@ public final class ConversationFlow {
     private let now: @Sendable () -> Date
     private var stream: (any ServerEventStream)?
     private var streamTask: Task<Void, Never>?
-    /// A turn's words stand in for their message, and the server has not yet said it kept one.
-    private var awaitingKept = false
+    /// Server message ids already present when a stand-in was appended; the stand-in stays until
+    /// a newly persisted agent message (outside this baseline) appears in the record.
+    private var standInBaselineIds: Set<String>?
     /// Which streaming session stands: a new one starts with each `start()`.
     private var run = 0
     /// Which reading of the record stands (`load()`): an older page asked for before a reload is dropped.
@@ -143,7 +144,7 @@ public final class ConversationFlow {
             messages = cachedMessages()
             phase = messages.isEmpty ? .loading : .ready
         }
-        awaitingKept = false
+        standInBaselineIds = nil
         await flush()
         guard asked == generation else { return }
         do {
@@ -214,7 +215,14 @@ public final class ConversationFlow {
     private func merge(_ page: MessagePage, preserveExistingCursor: Bool) {
         let fetched = page.items
         let fetchedIds = Set(fetched.map(\.id))
-        let standIns = awaitingKept ? messages.filter { $0.id.hasPrefix(Self.standInPrefix) } : []
+        if let baseline = standInBaselineIds {
+            let agentMessagePersisted = fetched.contains { msg in
+                if case .known(.agent) = msg.kind, !baseline.contains(msg.id) { return true }
+                return false
+            }
+            if agentMessagePersisted { standInBaselineIds = nil }
+        }
+        let standIns = standInBaselineIds != nil ? messages.filter { $0.id.hasPrefix(Self.standInPrefix) } : []
         let older = messages.filter { !$0.id.hasPrefix(Self.standInPrefix) && !fetchedIds.contains($0.id) }
         messages = older + fetched + standIns
         if !preserveExistingCursor {
@@ -230,6 +238,7 @@ public final class ConversationFlow {
         echoes = []
         pending = []
         live = Live()
+        standInBaselineIds = nil
         olderCursor = nil
         hasOlder = false
         loadedOlder = false
@@ -339,10 +348,13 @@ public final class ConversationFlow {
         }
     }
 
-    /// Nothing is replayed on the stream: what was written while it was down is read from the record.
-    /// If more than one page arrived during the drop, walks backwards until the fetched pages meet
-    /// a known message (up to a bounded page limit) so no gap is left unreachable.
+    /// Nothing is replayed on the stream: retry any queued messages first, then read what was
+    /// written while it was down from the record. If more than one page arrived during the drop,
+    /// walks backwards until the fetched pages meet a known message (up to a bounded page limit)
+    /// so no gap is left unreachable.
     private func catchUpAfterDrop(run number: Int) async {
+        await flush()
+        guard streaming, number == run else { return }
         newestReadSeq += 1
         let ticket = newestReadSeq
         do {
@@ -437,11 +449,14 @@ public final class ConversationFlow {
             case .other:
                 break
             }
-        case .known(.sent), .known(.message):
-            // The server kept a message — the one a turn's words stand in for, or a person's. The
-            // record is read again: it shows them, and the stand-in and the echo go.
-            guard change.sent?.id != nil || change.message?.id != nil else { break }
-            awaitingKept = false
+        case .known(.sent):
+            // A person's message was persisted; refresh the record without clearing an unrelated
+            // agent stand-in that has not yet been written to the record.
+            guard change.sent?.id != nil else { break }
+            return .readRecord
+        case .known(.message):
+            // The server kept an agent/teammate message: read the record so it replaces any stand-in.
+            guard change.message?.id != nil else { break }
             return .readRecord
         case .other:
             break
@@ -457,7 +472,7 @@ public final class ConversationFlow {
         let shown = live
         live = Live()
         if !shown.text.isEmpty || !shown.steps.isEmpty {
-            awaitingKept = true
+            standInBaselineIds = Set(messages.filter { !$0.id.hasPrefix(Self.standInPrefix) }.map(\.id))
             messages.append(Message(
                 id: Self.standInPrefix + UUID().uuidString,
                 conversationId: conversationId,
@@ -691,7 +706,8 @@ public final class ConversationFlow {
     private func taken(_ sent: MessageSent, queued action: PendingOutboundAction) {
         let message = pending.first { $0.id == sent.clientMessageId }
         pending.removeAll { $0.id == sent.clientMessageId }
-        guard !echoes.contains(where: { $0.id == sent.messageId }) else { return }
+        guard !messages.contains(where: { $0.id == sent.messageId }),
+              !echoes.contains(where: { $0.id == sent.messageId }) else { return }
         let queued = try? JSONDecoder().decode(SendMessage.self, from: Data(action.payloadJSON.utf8))
         echoes.append(Message(
             id: sent.messageId, conversationId: conversationId, kind: .known(.person), at: sent.acceptedAt,

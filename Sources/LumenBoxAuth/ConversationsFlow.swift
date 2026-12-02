@@ -50,6 +50,8 @@ public final class ConversationsFlow {
     private var watchRun = 0
     /// Which reading of the list stands (`load()`): an older page asked for before a reload is dropped.
     private var generation = 0
+    /// Counts ledger resets so a list read that overlaps a reset never clears `mustReload`.
+    private var resetCount = 0
     /// Whether persisted `durableSeq` and `changed` markers have been restored for this flow.
     private var restoredPosition = false
 
@@ -100,13 +102,14 @@ public final class ConversationsFlow {
         }
         await flushQueued(over: transport)
         guard asked == generation else { return }
+        let resetsBefore = resetCount
         do {
             let page = try JSONDecoder().decode(ConversationPage.self, from: try await get("/api/v1/conversations?limit=50", over: transport))
             guard asked == generation else { return }
             conversations = page.items
             syncChildren(page.items)
             nextCursor = page.nextCursor
-            mustReload = false
+            if resetCount == resetsBefore { mustReload = false }
             phase = .ready
             lastProblem = nil
             remember()
@@ -202,6 +205,7 @@ public final class ConversationsFlow {
     /// The ledger no longer reaches back to where this phone was: everything is to be read anew.
     private func ledgerReset() {
         mustReload = true
+        resetCount += 1
         changed = Set(conversations.map(\.id))
         keepChanged()
     }

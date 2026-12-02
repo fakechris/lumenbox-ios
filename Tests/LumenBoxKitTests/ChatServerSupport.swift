@@ -220,11 +220,12 @@ final class ChatServer: StreamingTransport, @unchecked Sendable {
             if changes.count > 1 { changes.removeFirst() }
         } else if let (id, query) = Self.messagesRequest(path) {
             let cursor = Self.value(of: "cursor", in: query)
-            if let cursor, let scripted = olderByCursor[cursor] {
-                page = MessagePage(items: scripted.items, nextCursor: scripted.nextCursor)
-            } else {
+            page = lock.withLock {
+                if let cursor, let scripted = olderByCursor[cursor] {
+                    return MessagePage(items: scripted.items, nextCursor: scripted.nextCursor)
+                }
                 let items = (cursor == nil ? messages[id] : older[id]) ?? []
-                page = MessagePage(items: items, nextCursor: cursor == nil ? messageCursor : nil)
+                return MessagePage(items: items, nextCursor: cursor == nil ? messageCursor : nil)
             }
         } else if path.hasPrefix("/api/v1/board") {
             page = board ?? Board(columns: [])
@@ -295,14 +296,17 @@ final class ChatServer: StreamingTransport, @unchecked Sendable {
     private static func messagesRequest(_ path: String) -> (String, String)? {
         let parts = path.split(separator: "?", maxSplits: 1).map(String.init)
         let pieces = parts[0].split(separator: "/").map(String.init)
-        guard pieces.count == 5, pieces[2] == "conversations", pieces[4] == "messages" else { return nil }
+        guard pieces.count == 5, pieces[0] == "api", pieces[1] == "v1", pieces[2] == "conversations", pieces[4] == "messages" else { return nil }
         return (pieces[3].removingPercentEncoding ?? pieces[3], parts.count > 1 ? parts[1] : "")
     }
 
     private static func value(of name: String, in query: String) -> String? {
         for pair in query.split(separator: "&") {
             let pieces = pair.split(separator: "=", maxSplits: 1).map(String.init)
-            if pieces.first == name { return pieces.count > 1 ? pieces[1] : "" }
+            if pieces.first == name {
+                let raw = pieces.count > 1 ? pieces[1] : ""
+                return raw.removingPercentEncoding ?? raw
+            }
         }
         return nil
     }
