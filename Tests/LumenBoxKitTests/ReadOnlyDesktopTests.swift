@@ -524,6 +524,20 @@ struct ReadOnlyDesktopTests {
         #expect(transport.requests[0].path == "/api/v1/agents?limit=100")
         #expect(transport.requests[1].path == "/api/v1/agents?limit=100&cursor=cursor%2Bpage%2F2")
         #expect(!flow.isLoading)
+
+        // Reaching maxPages while distinct pages still remain must report incomplete loading instead of publishing a truncated list as .ready.
+        let truncatedTransport = ScriptedDesktopTransport(responses: [
+            TransportResponse(statusCode: 200, body: try encoder.encode(AgentPage(items: page1.items, nextCursor: "c-2"))),
+            TransportResponse(statusCode: 200, body: try encoder.encode(AgentPage(items: page2.items, nextCursor: "c-3"))),
+        ])
+        let boundedFlow = ReadOnlyDesktopAgentsFlow(
+            client: client,
+            transportProvider: { truncatedTransport },
+            maxPages: 2
+        )
+        await boundedFlow.load()
+        #expect(boundedFlow.phase == .failed(.unexpected))
+        #expect(boundedFlow.agents.isEmpty)
     }
 
     @Test("Agents flow classifies access-removed, offline, disconnected, and custom errors")
@@ -679,6 +693,52 @@ struct ReadOnlyDesktopTests {
         _ = ReadOnlyDesktopViewerScreen(client: client, agents: model.agents, copy: customCopy)
         #expect(customCopy.statusText(.chooseDesktop) == "中文状态")
         #expect(customCopy.emptyStateTitle(.noDesktop) == "无画面")
+    }
+
+    @Test("A slow disconnect closing an old stream does not wipe a newer watch's frame or status")
+    @MainActor
+    func staleDisconnectDoesNotClearNewerWatch() async {
+        let slowClosing = SlowClosingDesktopByteStream()
+        let freshStream = ControlledDesktopByteStream()
+        let transport = RecordingTransport(response: TransportResponse(statusCode: 200, body: ticketJSON()))
+        let opener = QueueDesktopStreamOpener(streams: [slowClosing, freshStream])
+        let client = ReadOnlyDesktopClient(
+            transport: transport,
+            route: .organization(origin: URL(string: "https://example.test")!),
+            streamOpener: opener
+        )
+        let model = ReadOnlyDesktopViewerModel(
+            client: client,
+            agents: [
+                ReadOnlyDesktopAgent(id: "ag-1", name: "First", hasDesktop: true),
+                ReadOnlyDesktopAgent(id: "ag-2", name: "Second", hasDesktop: true),
+            ]
+        )
+
+        await model.startWatching()
+        await slowClosing.waitUntilReceiving()
+
+        // Disconnect suspends inside slowClosing.close().
+        let disconnecting = Task { await model.disconnect() }
+        await slowClosing.waitUntilClosing()
+
+        // While the old stream is still closing, the user switches to ag-2 and receives a live frame.
+        model.selectedAgentID = "ag-2"
+        await model.startWatching()
+        await freshStream.waitUntilReceiving()
+        await freshStream.emit(frameUpdate(name: "Second Desktop"))
+        await freshStream.waitUntilReceiving()
+        for _ in 0..<100 where model.snapshot == nil {
+            try? await Task.sleep(for: .milliseconds(5))
+        }
+        #expect(model.snapshot?.desktopName == "Second Desktop")
+
+        // Now let the older disconnect finish closing the old stream.
+        await slowClosing.finishClose()
+        await disconnecting.value
+        #expect(model.snapshot?.desktopName == "Second Desktop")
+        #expect(model.statusState == .watching(desktopName: "Second Desktop", frameNumber: 1))
+        await model.disconnect()
     }
 
     private func frameUpdate(name: String) -> Data {
@@ -867,6 +927,54 @@ private actor RecordingByteStream: ReadOnlyDesktopByteStream {
     func send(_ message: ReadOnlyRFBClientMessage) async throws { sent.append(message) }
     func receive() async throws -> Data? { nil }
     func close() async {}
+}
+
+private actor SlowClosingDesktopByteStream: ReadOnlyDesktopByteStream {
+    private var receiver: CheckedContinuation<Data?, Error>?
+    private var receiveWaiters: [CheckedContinuation<Void, Never>] = []
+    private var closingWaiters: [CheckedContinuation<Void, Never>] = []
+    private var closeRelease: CheckedContinuation<Void, Never>?
+    private var isClosing = false
+    private var closed = false
+
+    func send(_ message: ReadOnlyRFBClientMessage) async throws {}
+
+    func receive() async throws -> Data? {
+        if closed || isClosing { return nil }
+        return try await withCheckedThrowingContinuation { continuation in
+            receiver = continuation
+            let pending = receiveWaiters
+            receiveWaiters.removeAll()
+            pending.forEach { $0.resume() }
+        }
+    }
+
+    func close() async {
+        guard !isClosing else { return }
+        isClosing = true
+        receiver?.resume(returning: nil)
+        receiver = nil
+        let pending = closingWaiters
+        closingWaiters.removeAll()
+        pending.forEach { $0.resume() }
+        await withCheckedContinuation { closeRelease = $0 }
+        closed = true
+    }
+
+    func waitUntilReceiving() async {
+        if receiver != nil { return }
+        await withCheckedContinuation { receiveWaiters.append($0) }
+    }
+
+    func waitUntilClosing() async {
+        if isClosing { return }
+        await withCheckedContinuation { closingWaiters.append($0) }
+    }
+
+    func finishClose() {
+        closeRelease?.resume()
+        closeRelease = nil
+    }
 }
 
 private final class ScriptedDesktopTransport: APITransport, @unchecked Sendable {

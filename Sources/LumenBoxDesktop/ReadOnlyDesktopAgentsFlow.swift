@@ -35,20 +35,21 @@ public final class ReadOnlyDesktopAgentsFlow {
     private let transportProvider: @Sendable () async throws -> any APITransport
     private let classifyError: @Sendable (Error) -> Problem?
     private let pageLimit: Int
+    private let maxPages: Int
     private var generation = 0
-
-    private static let maxPages = 20
 
     public init(
         client: ReadOnlyDesktopClient,
         transportProvider: @escaping @Sendable () async throws -> any APITransport,
         classifyError: @escaping @Sendable (Error) -> Problem? = { _ in nil },
-        pageLimit: Int = 100
+        pageLimit: Int = 100,
+        maxPages: Int = 100
     ) {
         self.client = client
         self.transportProvider = transportProvider
         self.classifyError = classifyError
         self.pageLimit = max(1, min(pageLimit, 100))
+        self.maxPages = max(1, maxPages)
     }
 
     /// Reads `/api/v1/agents` across its cursor pages so every agent with a desktop is listed.
@@ -71,8 +72,10 @@ public final class ReadOnlyDesktopAgentsFlow {
             var seenAgentIDs = Set<String>()
             var seenCursors = Set<String>()
             var cursor: String?
+            var pagesRead = 0
+            var truncated = false
 
-            for _ in 0..<Self.maxPages {
+            while true {
                 try Task.checkCancellation()
                 let path = Self.agentsPath(limit: pageLimit, cursor: cursor)
                 let response = try await transport.send(TransportRequest(method: "GET", path: path))
@@ -95,13 +98,22 @@ public final class ReadOnlyDesktopAgentsFlow {
                         )
                     )
                 }
+                pagesRead += 1
                 guard let next = page.nextCursor, !next.isEmpty, seenCursors.insert(next).inserted else {
+                    break
+                }
+                if pagesRead >= maxPages {
+                    truncated = true
                     break
                 }
                 cursor = next
             }
 
             guard current == generation else { return }
+            if truncated {
+                phase = .failed(.unexpected)
+                return
+            }
             agents = loaded
             phase = .ready
         } catch is CancellationError {

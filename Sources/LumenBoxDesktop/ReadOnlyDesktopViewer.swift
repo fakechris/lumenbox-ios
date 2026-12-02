@@ -278,6 +278,7 @@ public final class ReadOnlyDesktopViewerModel {
 
     public func disconnect() async {
         watchGeneration &+= 1
+        let disconnectGeneration = watchGeneration
         isConnecting = false
         watchingAgentID = nil
         connectionTask?.cancel()
@@ -287,6 +288,7 @@ public final class ReadOnlyDesktopViewerModel {
         let currentSession = session
         session = nil
         await currentSession?.close()
+        guard watchGeneration == disconnectGeneration else { return }
         snapshot = nil
         if client != nil {
             statusState = desktopAgents.isEmpty ? .noDesktopAvailable : .disconnected
