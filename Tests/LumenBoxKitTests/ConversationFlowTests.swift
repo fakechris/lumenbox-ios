@@ -179,6 +179,38 @@ struct ConversationFlowTests {
         #expect(await stream.closed)
     }
 
+    @Test("The stream says whether it stands open: not before it opens, not while the server is down, not after it stops")
+    func streamConnectedFollowsTheStream() async throws {
+        let world = try makeWorld()
+        defer { try? FileManager.default.removeItem(at: world.root) }
+        world.server.messages["c-1"] = [message("m-1", "Hello")]
+        let flow = makeFlow(world)
+        #expect(!flow.streamConnected)
+        #expect(!flow.isPersonalMac, "an organisation's conversation is not a personal Mac's")
+        await flow.start()
+        defer { flow.stop() }
+        try await waitUntil { world.server.opened.count == 1 }
+        try await waitUntil { flow.streamConnected }
+        #expect(flow.streaming)
+
+        // The line drops while the server cannot be reached: not open, and it says so at once,
+        // whatever the stream last said.
+        world.server.down = true
+        await world.server.opened[0].close()
+        try await waitUntil { !flow.streamConnected }
+        try await Task.sleep(for: .milliseconds(50))
+        #expect(!flow.streamConnected)
+
+        flow.stop()
+        #expect(!flow.streamConnected)
+
+        let personal = ConversationFlow(
+            connectionId: PersonalRelaySession.installationId, conversationId: "c-1", canWrite: true,
+            store: world.store, transportProvider: { world.server as any StreamingTransport }, reconnectDelay: { _ in 0 }
+        )
+        #expect(personal.isPersonalMac)
+    }
+
     @Test("A turn that ends with nothing said leaves nothing behind")
     func emptyTurn() async throws {
         let world = try makeWorld()

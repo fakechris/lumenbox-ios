@@ -73,6 +73,10 @@ public final class ConversationFlow {
     public private(set) var pending: [Pending] = []
     public private(set) var live = Live()
     public private(set) var streaming = false
+    /// Whether the conversation's live SSE stream is currently open and reachable.
+    /// Immediately flips to `false` when the stream drops, fails, or stops so honest working
+    /// indicators never animate while disconnected (`INV-2281`).
+    public private(set) var streamConnected = false
     public private(set) var hasOlder = false
     public private(set) var canWrite: Bool
     public private(set) var lastProblem: InstallationProblem?
@@ -80,6 +84,8 @@ public final class ConversationFlow {
     public private(set) var queued = 0
 
     public let conversationId: String
+    /// Whether this conversation belongs to the paired personal Mac installation.
+    public var isPersonalMac: Bool { connectionId == PersonalRelaySession.installationId }
     private let connectionId: String
     private let store: InstallationStore
     private let transportProvider: @Sendable () async throws -> any StreamingTransport
@@ -251,6 +257,7 @@ public final class ConversationFlow {
         echoes = []
         pending = []
         live = Live()
+        streamConnected = false
         standInBaselineIds = nil
         olderCursor = nil
         hasOlder = false
@@ -279,6 +286,7 @@ public final class ConversationFlow {
 
     public func stop() {
         streaming = false
+        streamConnected = false
         run += 1
         streamTask?.cancel()
         streamTask = nil
@@ -293,6 +301,7 @@ public final class ConversationFlow {
         var needsCatchUp = false
         while streaming, number == run, !Task.isCancelled {
             guard let transport = try? await transportProvider() else {
+                if number == run { streamConnected = false }
                 needsCatchUp = true
                 await pause(attempt: &attempt)
                 continue
@@ -312,12 +321,18 @@ public final class ConversationFlow {
                     let caughtUp = await catchUpAfterDrop(run: number)
                     guard streaming, number == run else {
                         await events.close()
-                        if number == run { stream = nil }
+                        if number == run {
+                            stream = nil
+                            streamConnected = false
+                        }
                         return
                     }
                     if !caughtUp {
                         await events.close()
-                        if number == run { stream = nil }
+                        if number == run {
+                            stream = nil
+                            streamConnected = false
+                        }
                         openedStream = nil
                         await pause(attempt: &attempt)
                         continue
@@ -325,6 +340,7 @@ public final class ConversationFlow {
                     needsCatchUp = false
                 }
                 attempt = 0
+                streamConnected = true
                 while let event = try await events.next() {
                     guard streaming, number == run else { break }
                     switch apply(event) {
@@ -347,11 +363,13 @@ public final class ConversationFlow {
                     case .turnEnded: await settle(run: number)
                     }
                 }
+                if number == run { streamConnected = false }
                 await events.close()
                 if number == run { stream = nil }
                 openedStream = nil
                 needsCatchUp = true
             } catch {
+                if number == run { streamConnected = false }
                 if let openedStream {
                     await openedStream.close()
                     if number == run { stream = nil }
