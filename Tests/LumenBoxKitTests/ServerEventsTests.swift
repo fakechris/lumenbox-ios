@@ -49,10 +49,10 @@ struct ServerSentEventsTests {
         #expect(parser.feed("") == ServerEvent(name: "", data: "", id: nil))
         // The id stays with the stream once set; the name and the data are the event's own.
         var kept = Parser()
-        kept.feed("id: 7")
-        kept.feed("data: first")
+        _ = kept.feed("id: 7")
+        _ = kept.feed("data: first")
         #expect(kept.feed("") == ServerEvent(name: nil, data: "first", id: "7"))
-        kept.feed("data: second")
+        _ = kept.feed("data: second")
         #expect(kept.feed("") == ServerEvent(name: nil, data: "second", id: "7"))
     }
 
@@ -102,7 +102,7 @@ struct ServerSentEventsTests {
 
     @Test("Over a wire's bytes: the events in the order they came, the wire's end ending them, and the source closed with the stream")
     func overChunks() async throws {
-        let wire = try ChunkSource([
+        let wire = ChunkSource([
             data(": connected\n\nevent: a\ndata: 1\n\nevent: b\ndata: {"),
             data("\"kind\":\"b\"}\n\n"),
         ])
