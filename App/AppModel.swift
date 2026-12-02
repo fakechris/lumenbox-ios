@@ -273,15 +273,18 @@ final class AppModel {
         board(for: personalConnection())
     }
 
+    /// Evicts every personal flow and watcher, unpairs the Mac, and refreshes the installation list.
+    func forgetPersonalMac() async {
+        forgetFlows(PersonalRelaySession.installationId)
+        await personal.unpair()
+        reload()
+    }
+
     /// `POST /api/v1/auth/logout`, then everything stored for the installation is removed.
     func signOut(_ connection: InstallationConnection) {
         if connection.kind == .personalMac {
             // There is no organisation to sign out of: the Mac is forgotten here, and nothing else.
-            forgetFlows(connection.id)
-            Task {
-                await personal.unpair()
-                reload()
-            }
+            Task { await forgetPersonalMac() }
             return
         }
         let session = self.session(for: connection)

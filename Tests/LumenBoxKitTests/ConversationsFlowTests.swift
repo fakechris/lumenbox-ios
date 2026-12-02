@@ -70,19 +70,23 @@ struct ConversationsFlowTests {
         #expect(try offline(world).durableSeq() == 4)
         #expect(flow.cachedConversations().map(\.id) == ["c-1", "c-2", "c-3"])
 
-        // The next launch: from where the ledger was left.
+        // The next launch: from where the ledger was left, keeping unread markers that were never read.
         world.server.changes = [Changes(items: [change(5, .conversation, id: "c-3")], durableSeq: 5, hasMore: false, reset: false)]
         let relaunched = makeFlow(world)
         await relaunched.load()
         #expect(ledger(world).last == "/api/v1/changes?since=4&limit=500")
-        #expect(relaunched.changed == ["c-3"])
+        #expect(relaunched.changed == ["c-1", "c-2", "c-3", "c-unknown"], "persisted unread markers survive relaunch until read")
         #expect(relaunched.durableSeq == 5)
         #expect(try offline(world).durableSeq() == 5)
 
-        // Read: nothing is new in it any more.
+        // Read: nothing is new in it any more, and markRead persists across relaunch too.
         #expect(relaunched.hasChanged(relaunched.conversations[2]))
         relaunched.markRead("c-3")
         #expect(!relaunched.hasChanged(relaunched.conversations[2]))
+        world.server.changes = [Changes(items: [], durableSeq: 5, hasMore: false, reset: false)]
+        let thirdLaunch = makeFlow(world)
+        await thirdLaunch.load()
+        #expect(!thirdLaunch.hasChanged(thirdLaunch.conversations[2]), "markRead persists across relaunch")
     }
 
     @Test("The ledger is read until it has no more; one that no longer reaches back means everything is read anew")
@@ -148,6 +152,7 @@ struct ConversationsFlowTests {
         #expect(away.lastCatchUp == nil, "the ledger could not be read")
 
         let other = try makeWorld()
+        defer { try? FileManager.default.removeItem(at: other.root) }
         other.server.down = true
         let fresh = makeFlow(other)
         await fresh.load()
@@ -192,8 +197,9 @@ struct ConversationsFlowTests {
         let flow = makeFlow(world)
         await flow.load()
         await flow.watch()
+        defer { flow.unwatch() }
         #expect(flow.watching)
-        await waitUntil { world.server.opened.count == 1 }
+        try await waitUntil { world.server.opened.count == 1 }
         let opened = try #require(world.server.requests.last)
         #expect(opened.path == "/api/v1/events")
         #expect(opened.headers["accept"] == "text/event-stream")
@@ -203,21 +209,22 @@ struct ConversationsFlowTests {
         await stream.push(ServerEvent(name: "ready", data: "{}", id: "12"))
         await stream.push(changeEvent(change(13, .message, id: "m-1", conversation: "c-2")))
         await stream.push(changeEvent(change(14, .work, id: "w-1")))
-        await waitUntil { flow.durableSeq == 14 }
+        try await waitUntil { flow.durableSeq == 14 }
         #expect(flow.durableSeq == 14, "the ledger's latest at `ready`, then each change")
         #expect(flow.changed == ["c-2"], "a change to work is not this list's")
         #expect(try offline(world).durableSeq() == 14, "kept as it goes: a cut loses nothing")
 
         // The stream ends: it is opened again from where it got to.
         await stream.end()
-        await waitUntil { world.server.opened.count == 2 }
+        try await waitUntil { world.server.opened.count == 2 }
         let again = try #require(world.server.requests.last { $0.path == "/api/v1/events" })
         #expect(again.headers["last-event-id"] == "14")
         #expect(flow.watching)
 
         // The ledger no longer reaches back: everything is to be read anew.
-        await world.server.opened[1].push(ServerEvent(name: "reset", data: "{\"durableSeq\":900}"))
-        await waitUntil { flow.mustReload }
+        let secondStream = try #require(world.server.opened.last)
+        await secondStream.push(ServerEvent(name: "reset", data: "{\"durableSeq\":900}"))
+        try await waitUntil { flow.mustReload }
         #expect(flow.mustReload)
         #expect(flow.changed == ["c-1", "c-2"])
         #expect(flow.durableSeq == 900)
@@ -225,30 +232,37 @@ struct ConversationsFlowTests {
 
         flow.unwatch()
         #expect(!flow.watching)
-        await world.server.opened[1].waitUntilClosed()
+        await secondStream.waitUntilClosed()
         try await Task.sleep(for: .milliseconds(30))
         #expect(world.server.requests.filter { $0.path == "/api/v1/events" }.count == 2, "and opened no more")
     }
 
-    @Test("An events stream refused for good is said once and left; one that dropped is opened again")
+    @Test("An events stream refused for good is said once and left; access-removed clears the list; one that dropped is opened again")
     func watchRefusals() async throws {
         let world = try makeWorld()
         defer { try? FileManager.default.removeItem(at: world.root) }
+        world.server.conversations = [conversation(id: "c-1")]
+        let gone = makeFlow(world)
+        await gone.load()
+        #expect(gone.conversations.map(\.id) == ["c-1"])
+
         let removed = envelope("access-removed")
         world.server.streamRefusals = [StreamRefusal(status: 401, body: removed)]
-        let gone = makeFlow(world)
         await gone.watch()
-        await waitUntil { !gone.watching }
+        defer { gone.unwatch() }
+        try await waitUntil { !gone.watching }
         #expect(gone.watchProblem == .accessRemoved)
+        #expect(gone.phase == .failed(.accessRemoved))
+        #expect(gone.conversations.isEmpty, "visible list is cleared on stream access-removed")
         #expect(world.server.opened.isEmpty)
 
         world.server.streamRefusals = [StreamRefusal(status: 503, body: "{\"code\":\"api-unavailable\",\"error\":\"refused for the test\",\"requestId\":\"r-1\"}")]
         let flow = makeFlow(world)
         await flow.watch()
-        await waitUntil { world.server.opened.count == 1 }
+        defer { flow.unwatch() }
+        try await waitUntil { world.server.opened.count == 1 }
         #expect(flow.watching, "the server failed: asked again")
         #expect(flow.watchProblem == .refused(code: "api-unavailable", message: "refused for the test", status: 503))
-        flow.unwatch()
     }
 
     // MARK: - What waited
@@ -332,8 +346,24 @@ struct ConversationsFlowTests {
         world.server.streamErrors = [PersonalRelaySession.SessionError.streamRefused(status: 403, code: "api-forbidden")]
         let flow = makeFlow(world)
         await flow.watch()
-        await waitUntil { !flow.watching }
+        defer { flow.unwatch() }
+        try await waitUntil { !flow.watching }
         #expect(flow.watchProblem == .refused(code: "api-forbidden", message: "", status: 403))
         #expect(world.server.requests.filter { $0.path == "/api/v1/events" }.count == 1)
+    }
+
+    @Test("HTTP catchUp never rewinds durableSeq when /events has already advanced ahead")
+    func catchUpDoesNotRewindCursor() async throws {
+        let world = try makeWorld()
+        defer { try? FileManager.default.removeItem(at: world.root) }
+        let flow = makeFlow(world)
+        flow.apply(change(15, .message, id: "m-15", conversation: "c-1"))
+        #expect(flow.durableSeq == 15)
+
+        // An older HTTP catch-up snapshot reporting durableSeq 12 must not rewind the cursor to 12.
+        world.server.changes = [Changes(items: [], durableSeq: 12, hasMore: false, reset: false)]
+        _ = await flow.catchUp()
+        #expect(flow.durableSeq == 15)
+        #expect(try offline(world).durableSeq() == 15)
     }
 }

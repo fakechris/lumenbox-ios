@@ -62,6 +62,18 @@ public extension InstallationProblem {
         case let envelope as ApiErrorEnvelope:
             if envelope.isAccessRemoved { return .accessRemoved }
             return .refused(code: envelope.code, message: envelope.error, status: 401)
+        case let sessionError as DeviceSessionError:
+            switch sessionError {
+            case .accessRemoved:
+                return .accessRemoved
+            case .signInRequired:
+                return .notSignedIn
+            case .refused(let code, let message):
+                if code == "step-up-invalid" { return .stepUpRejected }
+                return .refused(code: code, message: message, status: 403)
+            case .pairingOfferForAnotherServer, .unexpectedResponse:
+                return .unexpected
+            }
         case let refusal as StreamRefusal:
             return check(TransportResponse(statusCode: refusal.status, body: Data(refusal.body.utf8))) ?? .unexpected
         case PersonalRelaySession.SessionError.streamRefused(let status, let code):

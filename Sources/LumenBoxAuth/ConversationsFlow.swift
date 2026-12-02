@@ -50,6 +50,8 @@ public final class ConversationsFlow {
     private var watchRun = 0
     /// Which reading of the list stands (`load()`): an older page asked for before a reload is dropped.
     private var generation = 0
+    /// Whether persisted `durableSeq` and `changed` markers have been restored for this flow.
+    private var restoredPosition = false
 
     public let connectionId: String
     private let store: InstallationStore
@@ -140,6 +142,7 @@ public final class ConversationsFlow {
     /// are not sent — the list and the conversation are read again.
     @discardableResult
     public func catchUp() async -> CatchUp? {
+        readPosition()
         guard let transport = try? await transportProvider() else { return nil }
         var since = durableSeq
         var count = 0
@@ -158,8 +161,13 @@ public final class ConversationsFlow {
                 since = page.durableSeq
                 guard page.hasMore else { break }
             }
-            durableSeq = since
-            keepPosition()
+            // Only advance the shared cursor forward on normal catch-up so a concurrent `/events`
+            // stream that already moved ahead is never rewound; an explicit ledger reset sets the
+            // new server baseline.
+            if reset || since > durableSeq {
+                durableSeq = since
+                keepPosition()
+            }
             let found = CatchUp(changes: count, reset: reset)
             lastCatchUp = found
             return found
@@ -174,11 +182,17 @@ public final class ConversationsFlow {
     /// One change as the ledger tells of it: its conversation, or its messages, are new; and the
     /// ledger's position moves to it.
     public func apply(_ change: ChangeRecord) {
+        var changedUpdated = false
         switch change.type {
-        case .known(.conversation): changed.insert(change.id)
-        case .known(.message): if let conversation = change.conversationId { changed.insert(conversation) }
+        case .known(.conversation):
+            changedUpdated = changed.insert(change.id).inserted
+        case .known(.message):
+            if let conversation = change.conversationId {
+                changedUpdated = changed.insert(conversation).inserted
+            }
         default: break
         }
+        if changedUpdated { keepChanged() }
         if change.seq > durableSeq {
             durableSeq = change.seq
             keepPosition()
@@ -189,6 +203,7 @@ public final class ConversationsFlow {
     private func ledgerReset() {
         mustReload = true
         changed = Set(conversations.map(\.id))
+        keepChanged()
     }
 
     /// Whether the conversation has something new since it was last read.
@@ -253,8 +268,7 @@ public final class ConversationsFlow {
                     case "reset":
                         // Before `ready`, the replay of what was missed is a `reset` instead.
                         if let data = event.data.data(using: .utf8),
-                           let position = try? JSONDecoder().decode(DurablePosition.self, from: data),
-                           position.durableSeq > durableSeq {
+                           let position = try? JSONDecoder().decode(DurablePosition.self, from: data) {
                             durableSeq = position.durableSeq
                             keepPosition()
                         }
@@ -277,11 +291,17 @@ public final class ConversationsFlow {
                     await openedStream.close()
                     if number == watchRun { watcher = nil }
                 }
+                guard number == watchRun else { return }
                 let problem = InstallationProblem.of(error)
                 watchProblem = problem
+                if case .accessRemoved = problem {
+                    failed(.accessRemoved)
+                    watching = false
+                    return
+                }
                 if InstallationProblem.isFinal(problem) {
                     // No credential to read it with, or none left: said once.
-                    if number == watchRun { watching = false }
+                    watching = false
                     return
                 }
             }
@@ -301,7 +321,9 @@ public final class ConversationsFlow {
 
     /// Read now: nothing is new in it any more.
     public func markRead(_ conversationId: String) {
-        changed.remove(conversationId)
+        if changed.remove(conversationId) != nil {
+            keepChanged()
+        }
     }
 
     /// The conversation's own flow: its messages and the person's words in it.
@@ -322,7 +344,11 @@ public final class ConversationsFlow {
     }
 
     private func failed(_ problem: InstallationProblem) {
-        if case .accessRemoved = problem { conversations = []; nextCursor = nil }
+        if case .accessRemoved = problem {
+            conversations = []
+            nextCursor = nil
+            changed = []
+        }
         lastProblem = problem
         if conversations.isEmpty { phase = .failed(problem) }
     }
@@ -333,14 +359,25 @@ public final class ConversationsFlow {
     }
 
     private func readPosition() {
-        guard durableSeq == 0, let offline = try? store.offlineStore(forConnectionId: connectionId),
-              let kept = try? offline.durableSeq() else { return }
-        durableSeq = kept
+        guard !restoredPosition else { return }
+        restoredPosition = true
+        guard let offline = try? store.offlineStore(forConnectionId: connectionId) else { return }
+        if durableSeq == 0, let kept = try? offline.durableSeq() {
+            durableSeq = kept
+        }
+        if let savedChanged = try? offline.value([String].self, table: "conversations", key: "changed") {
+            changed.formUnion(savedChanged)
+        }
     }
 
     private func keepPosition() {
         guard let offline = try? store.offlineStore(forConnectionId: connectionId) else { return }
         try? offline.advanceDurableSeq(durableSeq)
+    }
+
+    private func keepChanged() {
+        guard let offline = try? store.offlineStore(forConnectionId: connectionId) else { return }
+        try? offline.put(Array(changed).sorted(), table: "conversations", key: "changed")
     }
 
     /// Keeps already-instantiated child flows in sync with the server's latest write permission.
@@ -350,16 +387,19 @@ public final class ConversationsFlow {
         }
     }
 
-    /// The words kept from before go first, each under its own key, preserving per-conversation
-    /// order if an earlier message hits a transient failure.
+    /// The words kept from before go first, each under its own key, routed through each
+    /// conversation's own serialized drain so a stall in one conversation never blocks another.
     private func flushQueued(over transport: any APITransport) async {
         guard let offline = try? store.offlineStore(forConnectionId: connectionId) else { return }
-        var stalled: Set<String> = []
+        var seen: Set<String> = []
+        var ids: [String] = []
         for action in (try? offline.pendingOutboundActions()) ?? [] where action.kind == "message" {
-            guard let id = ConversationFlow.conversationId(inMessagesPath: action.path),
-                  !stalled.contains(id) else { continue }
-            let keepGoing = await conversation(id).flushOne(action, over: transport, offline: offline)
-            if !keepGoing { stalled.insert(id) }
+            if let id = ConversationFlow.conversationId(inMessagesPath: action.path), seen.insert(id).inserted {
+                ids.append(id)
+            }
+        }
+        for id in ids {
+            await conversation(id).flush(over: transport)
         }
     }
 

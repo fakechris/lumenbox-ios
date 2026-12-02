@@ -64,6 +64,35 @@ actor ScriptedStream: ServerEventStream {
     }
 }
 
+/// A reusable async gate for deterministically overlapping in-flight requests in tests.
+actor ChatGate {
+    private var open = false
+    private var arrivedCount = 0
+    private var waiters: [CheckedContinuation<Void, Never>] = []
+    private var arrivalWaiters: [CheckedContinuation<Void, Never>] = []
+
+    func wait() async {
+        arrivedCount += 1
+        let arrivals = arrivalWaiters
+        arrivalWaiters = []
+        arrivals.forEach { $0.resume() }
+        guard !open else { return }
+        await withCheckedContinuation { waiters.append($0) }
+    }
+
+    func waitUntilArrived() async {
+        guard arrivedCount == 0 else { return }
+        await withCheckedContinuation { arrivalWaiters.append($0) }
+    }
+
+    func release() {
+        open = true
+        let pending = waiters
+        waiters = []
+        pending.forEach { $0.resume() }
+    }
+}
+
 /// The `/api/v1` of a server with conversations, scripted by the test: the list, each
 /// conversation's record, the change ledger, the streams (fed by hand) and what the POSTs answer.
 final class ChatServer: StreamingTransport, @unchecked Sendable {
@@ -77,6 +106,8 @@ final class ChatServer: StreamingTransport, @unchecked Sendable {
     /// Each conversation's newest page, and the page behind its cursor.
     var messages: [String: [Message]] = [:]
     var older: [String: [Message]] = [:]
+    /// Optional multi-page cursor map `(items, nextCursor)` for gap-recovery tests.
+    var olderByCursor: [String: (items: [Message], nextCursor: String?)] = [:]
     var messageCursor: String?
     /// What `GET /changes` answers, in order; the last one repeats.
     var changes: [Changes] = []
@@ -84,6 +115,14 @@ final class ChatServer: StreamingTransport, @unchecked Sendable {
     var refusal = ""
     /// A refusal for POSTs only, while reads still work.
     var refusalForAnswers: (status: Int, code: String)?
+    /// Optional refusal specifically for `/api/v1/work` reads so `/api/v1/board` can succeed.
+    var workStatus: (status: Int, code: String)?
+    /// Optional error thrown on the next `send` call (consumed once).
+    var nextSendError: (any Error)?
+    /// Optional one-shot gate that holds the next POST `/messages` request.
+    var holdNextAnswer: ChatGate?
+    /// Optional one-shot gate that holds the next GET `/messages` request.
+    var holdNextMessagesRead: ChatGate?
     /// What each `openEvents` throws, in order; once used up, the stream opens.
     var streamRefusals: [StreamRefusal] = []
     /// Arbitrary errors each `openEvents` throws, in order (checked after `streamRefusals`).
@@ -118,7 +157,23 @@ final class ChatServer: StreamingTransport, @unchecked Sendable {
 
     func send(_ request: TransportRequest) async throws -> TransportResponse {
         lock.withLock { asked.append(request) }
+        if request.method == "POST", let gate = lock.withLock({ let g = holdNextAnswer; holdNextAnswer = nil; return g }) {
+            await gate.wait()
+        }
+        if request.method == "GET", Self.messagesRequest(request.path) != nil,
+           let gate = lock.withLock({ let g = holdNextMessagesRead; holdNextMessagesRead = nil; return g }) {
+            let snapshot = try read(request)
+            await gate.wait()
+            return snapshot
+        }
+        if let err = lock.withLock({ let e = nextSendError; nextSendError = nil; return e }) {
+            throw err
+        }
         if down { throw URLError(.notConnectedToInternet) }
+        if request.method == "GET", request.path.hasPrefix("/api/v1/work"), let workRefusal = workStatus {
+            let envelope = ["code": workRefusal.code, "error": "refused for the test", "requestId": "r-1"] as [String: Any]
+            return TransportResponse(statusCode: workRefusal.status, body: try JSONSerialization.data(withJSONObject: envelope))
+        }
         let refused = request.method == "POST" ? refusalForAnswers : nil
         if status != 200 || refused != nil {
             let envelope = ["code": refused?.code ?? refusal, "error": "refused for the test", "requestId": "r-1"] as [String: Any]
@@ -165,8 +220,12 @@ final class ChatServer: StreamingTransport, @unchecked Sendable {
             if changes.count > 1 { changes.removeFirst() }
         } else if let (id, query) = Self.messagesRequest(path) {
             let cursor = Self.value(of: "cursor", in: query)
-            let items = (cursor == nil ? messages[id] : older[id]) ?? []
-            page = MessagePage(items: items, nextCursor: cursor == nil ? messageCursor : nil)
+            if let cursor, let scripted = olderByCursor[cursor] {
+                page = MessagePage(items: scripted.items, nextCursor: scripted.nextCursor)
+            } else {
+                let items = (cursor == nil ? messages[id] : older[id]) ?? []
+                page = MessagePage(items: items, nextCursor: cursor == nil ? messageCursor : nil)
+            }
         } else if path.hasPrefix("/api/v1/board") {
             page = board ?? Board(columns: [])
         } else if path.hasPrefix("/api/v1/work?") {
@@ -281,10 +340,26 @@ func jsonString(_ string: String) -> String {
     return String(decoding: data.dropFirst().dropLast(), as: UTF8.self)
 }
 
-/// Lets the main actor run until the condition holds.
+struct WaitTimeoutError: Error, CustomStringConvertible {
+    let description: String
+}
+
+/// Lets the main actor run until the condition holds, throwing on deadline instead of letting
+/// downstream indexing crash on an unmet expectation.
 @MainActor
-func waitUntil(_ condition: @MainActor () -> Bool) async {
-    for _ in 0..<4_000 where !condition() { await Task.yield() }
+func waitUntil(
+    timeout: Duration = .seconds(5),
+    file: String = #fileID,
+    line: Int = #line,
+    _ condition: @MainActor () -> Bool
+) async throws {
+    let deadline = ContinuousClock.now + timeout
+    while !condition() {
+        if ContinuousClock.now >= deadline {
+            throw WaitTimeoutError(description: "waitUntil timed out at \(file):\(line)")
+        }
+        await Task.yield()
+    }
 }
 
 /// A change as the ledger's stream carries it.

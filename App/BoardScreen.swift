@@ -12,6 +12,11 @@ struct BoardScreen: View {
     let conversations: ConversationsFlow
     @State private var readingMore = false
 
+    private var extraWork: [Work] {
+        let onBoard = Set((flow.board?.columns ?? []).flatMap(\.cards).map(\.id))
+        return flow.work.filter { !onBoard.contains($0.id) }
+    }
+
     var body: some View {
         List {
             ForEach(flow.board?.columns ?? [], id: \.id.rawValue) { column in
@@ -31,6 +36,17 @@ struct BoardScreen: View {
                 } header: {
                     LabeledContent(column.title) {
                         Text(column.total.formatted())
+                    }
+                }
+            }
+            if !extraWork.isEmpty {
+                Section("More work") {
+                    ForEach(extraWork) { work in
+                        NavigationLink {
+                            WorkScreen(work: work, board: flow, conversations: conversations)
+                        } label: {
+                            card(work)
+                        }
                     }
                 }
             }

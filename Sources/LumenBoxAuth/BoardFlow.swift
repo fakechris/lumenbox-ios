@@ -64,6 +64,7 @@ public final class BoardFlow {
     }
 
     /// The board, then the newest work. With nothing to reach, what was last read shows.
+    /// If `/board` succeeds and `/work` fails transiently, the fresh board still shows.
     public func load() async {
         generation += 1
         let asked = generation
@@ -72,14 +73,12 @@ public final class BoardFlow {
             work = cachedWork()
             phase = board == nil ? .loading : .ready
         }
+        let transport: any APITransport
         do {
-            let transport = try await transportProvider()
-            let board = try JSONDecoder().decode(Board.self, from: try await get("/api/v1/board?limit=200", over: transport))
-            let page = try JSONDecoder().decode(WorkPage.self, from: try await get("/api/v1/work?limit=100", over: transport))
+            transport = try await transportProvider()
+            let fetchedBoard = try JSONDecoder().decode(Board.self, from: try await get("/api/v1/board?limit=200", over: transport))
             guard asked == generation else { return }
-            self.board = board
-            work = page.items
-            nextCursor = page.nextCursor
+            board = fetchedBoard
             phase = .ready
             lastProblem = nil
             remember()
@@ -88,6 +87,24 @@ public final class BoardFlow {
             let problem = InstallationProblem.of(error)
             if case .accessRemoved = problem { board = nil; work = []; nextCursor = nil }
             if board == nil { phase = .failed(problem) }
+            lastProblem = problem
+            return
+        }
+        do {
+            let page = try JSONDecoder().decode(WorkPage.self, from: try await get("/api/v1/work?limit=100", over: transport))
+            guard asked == generation else { return }
+            work = page.items
+            nextCursor = page.nextCursor
+            remember()
+        } catch {
+            guard asked == generation else { return }
+            let problem = InstallationProblem.of(error)
+            if case .accessRemoved = problem {
+                board = nil
+                work = []
+                nextCursor = nil
+                phase = .failed(problem)
+            }
             lastProblem = problem
         }
     }
@@ -112,18 +129,28 @@ public final class BoardFlow {
         }
     }
 
-    /// One card: as the lists hold it, else read (`GET /work/{id}`), and kept with the rest.
+    /// One card: as the lists hold it, else read (`GET /work/{id}`), kept with the rest, and cached.
     public func card(_ id: String) async -> Work? {
         if let known = work.first(where: { $0.id == id }) { return known }
+        let asked = generation
         do {
             let transport = try await transportProvider()
             let read = try JSONDecoder().decode(Work.self, from: try await get("/api/v1/work/\(Self.component(id))", over: transport))
+            guard asked == generation else { return nil }
+            if let existing = work.first(where: { $0.id == id }) { return existing }
             work.append(read)
+            remember()
             return read
-        } catch let problem as InstallationProblem {
-            lastProblem = problem
-            return nil
         } catch {
+            guard asked == generation else { return nil }
+            let problem = InstallationProblem.of(error)
+            if case .accessRemoved = problem {
+                board = nil
+                work = []
+                nextCursor = nil
+                phase = .failed(problem)
+            }
+            lastProblem = problem
             return nil
         }
     }

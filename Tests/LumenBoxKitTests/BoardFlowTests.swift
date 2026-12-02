@@ -77,6 +77,7 @@ struct BoardFlowTests {
         #expect(away.lastProblem == .offline)
 
         let other = try makeWorld()
+        defer { try? FileManager.default.removeItem(at: other.root) }
         other.server.down = true
         let fresh = makeFlow(other)
         await fresh.load()
@@ -88,9 +89,35 @@ struct BoardFlowTests {
         await away.load()
         #expect(away.phase == .failed(.accessRemoved))
         #expect(away.board == nil, "what was read is not the person's to see any more")
+
+        // DeviceSessionError.accessRemoved also clears the visible board instead of falling back to .offline.
+        world.server.status = 200
+        world.server.board = Board(columns: [BoardColumn(id: .known(.doing), title: "In progress", total: 1, cards: [work("w-1", title: "Live")])])
+        await away.load()
+        #expect(away.board != nil)
+        world.server.nextSendError = DeviceSessionError.accessRemoved
+        await away.load()
+        #expect(away.phase == .failed(.accessRemoved))
+        #expect(away.board == nil)
     }
 
-    @Test("A card is had from the list, or read; one that is gone is said so")
+    @Test("A fresh board still shows when the work-list request fails transiently")
+    func boardSurvivesWorkFailure() async throws {
+        let world = try makeWorld()
+        defer { try? FileManager.default.removeItem(at: world.root) }
+        world.server.board = Board(columns: [
+            BoardColumn(id: .known(.doing), title: "In progress", total: 1, cards: [work("w-1", title: "Release notes")]),
+        ])
+        world.server.workStatus = (503, "api-unavailable")
+        let flow = makeFlow(world)
+
+        await flow.load()
+        #expect(flow.phase == .ready)
+        #expect(flow.board?.columns.count == 1)
+        #expect(flow.lastProblem == .refused(code: "api-unavailable", message: "refused for the test", status: 503))
+    }
+
+    @Test("A card is had from the list, or read and cached; one that is gone is said so")
     func readingOne() async throws {
         let world = try makeWorld()
         defer { try? FileManager.default.removeItem(at: world.root) }
@@ -106,6 +133,7 @@ struct BoardFlowTests {
         #expect(read?.title == "Read on demand")
         #expect(world.server.requests.last?.path == "/api/v1/work/w-9")
         #expect(flow.work.map(\.id) == ["w-1", "w-9"], "kept with the rest")
+        #expect(flow.cachedWork().map(\.id) == ["w-1", "w-9"], "persisted for offline relaunch")
 
         let missing = await flow.card("w-missing")
         #expect(missing == nil)
@@ -152,17 +180,21 @@ struct BoardFlowTests {
         }
     }
 
-    @Test("A card the agent drew is read as far as its text and its buttons; what is not understood is passed over")
+    @Test("A card the agent drew (A2UI v0.9 updateComponents envelopes) is read as far as its text and its buttons; scalar context never crashes")
     func cardMessages() {
         let a2ui = """
         [
-          {"id": "root", "component": "Column", "children": ["title", "pick"]},
-          {"id": "title", "component": "Text", "text": "Which cover?", "variant": "h3"},
-          {"id": "body", "component": "Text", "text": "Pick one; the rest is set."},
-          {"id": "pick", "component": "Button", "child": "pick-label", "action": {"event": {"name": "pick", "context": {"choice": "blue"}}}},
-          {"id": "plain", "component": "Button", "text": "Skip", "action": {"event": {"name": "skip"}}},
-          {"id": "pick-label", "component": "Text", "text": "Blue"},
-          {"id": "later", "component": "Slider", "value": 3}
+          {"createSurface": {"surfaceId": "s-1", "catalogId": "v0.9"}},
+          {"updateComponents": {"surfaceId": "s-1", "components": [
+            {"id": "root", "component": "Column", "children": ["title", "pick"]},
+            {"id": "title", "component": "Text", "text": "Which cover?", "variant": "h3"},
+            {"id": "body", "component": "Text", "text": "Pick one; the rest is set."},
+            {"id": "pick", "component": "Button", "child": "pick-label", "action": {"event": {"name": "pick", "context": {"choice": "blue"}}}},
+            {"id": "plain", "component": "Button", "text": "Skip", "action": {"event": {"name": "skip"}}},
+            {"id": "pick-label", "component": "Text", "text": "Blue"},
+            {"id": "later", "component": "Slider", "value": 3}
+          ]}},
+          {"updateDataModel": {"surfaceId": "s-1", "path": "/", "value": {}}}
         ]
         """
         let card = CardMessages(a2ui: a2ui)
@@ -172,9 +204,14 @@ struct BoardFlowTests {
             CardMessages.Button(label: "Skip", action: "skip", contextJson: nil),
         ])
 
-        // A button whose label is missing says its action; a button with no event is no button.
-        let odd = CardMessages(a2ui: #"[{"id":"b","component":"Button","child":"gone","action":{"event":{"name":"go"}}},{"id":"c","component":"Button","text":"Nothing"}]"#)
+        // A button whose label is missing says its action; a scalar event.context is ignored safely
+        // instead of crashing JSONSerialization; a button with no event is no button.
+        let odd = CardMessages(a2ui: #"[{"updateComponents":{"surfaceId":"s-2","components":[{"id":"b","component":"Button","child":"gone","action":{"event":{"name":"go","context":"scalar"}}},{"id":"c","component":"Button","text":"Nothing"}]}}]"#)
         #expect(odd.buttons == [CardMessages.Button(label: "go", action: "go", contextJson: nil)])
+
+        // deleteSurface clears earlier components before a replacement updateComponents.
+        let replaced = CardMessages(a2ui: #"[{"updateComponents":{"surfaceId":"s-3","components":[{"id":"old","component":"Text","text":"Old"}]}},{"deleteSurface":{"surfaceId":"s-3"}},{"updateComponents":{"surfaceId":"s-3","components":[{"id":"new","component":"Text","text":"Fresh"}]}}]"#)
+        #expect(replaced.texts == [CardMessages.Text(text: "Fresh", heading: false)])
 
         // Not a card this app can read: nothing in it, and nothing thrown.
         #expect(CardMessages(a2ui: "{not json").texts.isEmpty)

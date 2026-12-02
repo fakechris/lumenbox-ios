@@ -112,9 +112,10 @@ struct ConversationScreen: View {
     let list: ConversationsFlow
     @State private var drafting = ""
     @State private var attachments: [Upload] = []
+    @State private var knownUploads: [String: Upload] = [:]
     @State private var photos: [PhotosPickerItem] = []
     @State private var importing = false
-    @State private var uploading = false
+    @State private var uploadingCount = 0
     @State private var sending = false
     @State private var problem: InstallationProblem?
     @State private var voice = VoiceMemo()
@@ -136,7 +137,7 @@ struct ConversationScreen: View {
                     MessageView(message: echo, flow: flow)
                 }
                 ForEach(flow.pending) { pending in
-                    PendingView(pending: pending, flow: flow) { drafting = $0 }
+                    PendingView(pending: pending, flow: flow) { restore(pending) }
                 }
                 if flow.live.running || !flow.live.text.isEmpty || !flow.live.steps.isEmpty {
                     LiveView(live: flow.live)
@@ -211,7 +212,7 @@ struct ConversationScreen: View {
                     }
                 }
             }
-            if uploading {
+            if uploadingCount > 0 {
                 ProgressView("Uploading…")
             }
             if let problem {
@@ -225,7 +226,13 @@ struct ConversationScreen: View {
                         .foregroundStyle(.red)
                     Spacer()
                     Button("Stop and attach") {
-                        if let memo = voice.stop() { Task { await put(memo.data, name: memo.name, mimeType: memo.mimeType) } }
+                        if let memo = voice.stop() {
+                            Task {
+                                uploadingCount += 1
+                                defer { uploadingCount -= 1 }
+                                await put(memo.data, name: memo.name, mimeType: memo.mimeType)
+                            }
+                        }
                     }
                 }
             }
@@ -266,7 +273,7 @@ struct ConversationScreen: View {
                         } label: {
                             Image(systemName: "arrow.up.circle.fill")
                         }
-                        .disabled(sending || (trimmed.isEmpty && attachments.isEmpty))
+                        .disabled(sending || uploadingCount > 0 || (trimmed.isEmpty && attachments.isEmpty))
                         .accessibilityLabel("Send")
                     }
                 }
@@ -277,7 +284,7 @@ struct ConversationScreen: View {
     }
 
     private func send() {
-        guard !sending else { return }
+        guard !sending, uploadingCount == 0 else { return }
         let words = trimmed
         let sentAttachments = attachments
         let ids = sentAttachments.map(\.id)
@@ -288,16 +295,35 @@ struct ConversationScreen: View {
         Task {
             defer { sending = false }
             let failure = await flow.send(words, attachmentIds: ids)
-            // Restore what was written and attached if nothing was sent or queued.
+            // Keep newer user edits intact; if the composer is still untouched, restore the whole
+            // failed message, otherwise PendingView lets the user restore both text and attachments.
             if let failure {
                 problem = failure
-                if drafting.isEmpty { drafting = words }
-                if attachments.isEmpty { attachments = sentAttachments }
+                if drafting.isEmpty, attachments.isEmpty {
+                    drafting = words
+                    attachments = sentAttachments
+                }
+            }
+        }
+    }
+
+    /// Restores a failed message's text and attachments into the composer without dropping existing ones.
+    private func restore(_ failed: ConversationFlow.Pending) {
+        if !failed.text.isEmpty {
+            drafting = drafting.isEmpty ? failed.text : (drafting + "\n" + failed.text)
+        }
+        let existingIds = Set(attachments.map(\.id))
+        for id in failed.attachmentIds where !existingIds.contains(id) {
+            if let upload = knownUploads[id] {
+                attachments.append(upload)
             }
         }
     }
 
     private func upload(_ items: [PhotosPickerItem]) async {
+        guard !items.isEmpty else { return }
+        uploadingCount += 1
+        defer { uploadingCount -= 1 }
         for (index, item) in items.enumerated() {
             guard let data = try? await item.loadTransferable(type: Data.self) else { continue }
             let type = item.supportedContentTypes.first
@@ -307,6 +333,8 @@ struct ConversationScreen: View {
     }
 
     private func importFile(_ result: Result<URL, Error>) async {
+        uploadingCount += 1
+        defer { uploadingCount -= 1 }
         guard case .success(let url) = result else {
             problem = .unexpected
             return
@@ -322,10 +350,10 @@ struct ConversationScreen: View {
     }
 
     private func put(_ data: Data, name: String, mimeType: String) async {
-        uploading = true
-        defer { uploading = false }
         do {
-            attachments.append(try await flow.upload(data, name: name, mimeType: mimeType))
+            let uploaded = try await flow.upload(data, name: name, mimeType: mimeType)
+            knownUploads[uploaded.id] = uploaded
+            attachments.append(uploaded)
             problem = nil
         } catch {
             problem = InstallationProblem.of(error)
@@ -628,12 +656,14 @@ struct LiveView: View {
 struct PendingView: View {
     let pending: ConversationFlow.Pending
     let flow: ConversationFlow
-    let redraft: (String) -> Void
+    let restore: () -> Void
 
     var body: some View {
         VStack(alignment: .leading, spacing: 4) {
-            Text(pending.text)
-                .foregroundStyle(.secondary)
+            if !pending.text.isEmpty {
+                Text(pending.text)
+                    .foregroundStyle(.secondary)
+            }
             switch pending.state {
             case .sending:
                 ProgressView()
@@ -651,7 +681,7 @@ struct PendingView: View {
                 problem.message
                     .font(.caption)
                     .foregroundStyle(.red)
-                Button("Put the words back") { redraft(pending.text) }
+                Button("Put the words back") { restore() }
                     .font(.caption)
             }
         }

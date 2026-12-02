@@ -285,10 +285,7 @@ struct PersonalMacScreen: View {
             titleVisibility: .visible
         ) {
             Button("Forget", role: .destructive) {
-                Task {
-                    await flow.unpair()
-                    model.reload()
-                }
+                Task { await model.forgetPersonalMac() }
             }
             Button("Cancel", role: .cancel) { confirmingForget = false }
         } message: {

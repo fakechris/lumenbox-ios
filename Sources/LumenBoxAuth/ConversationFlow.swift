@@ -93,10 +93,14 @@ public final class ConversationFlow {
     private var run = 0
     /// Which reading of the record stands (`load()`): an older page asked for before a reload is dropped.
     private var generation = 0
+    /// Monotonic ticket across all newest-page reads so a slower earlier snapshot never overwrites a newer one.
+    private var newestReadSeq = 0
+    private var committedNewestSeq = 0
     /// Whether an earlier page has been loaded; `refreshNewest()` must not overwrite `olderCursor` then.
     private var loadedOlder = false
-    /// Client message ids currently in flight over the network, so concurrent `send`/`flush` never double-sends.
-    private var inFlight: Set<String> = []
+    /// Active per-conversation outbound drain so sends and flushes stay strictly serialized in FIFO order.
+    private var activeDrain: Task<Bool, Never>?
+    private var drainRequestedAgain = false
 
     /// - Parameter reconnectDelay: how long to wait before the `attempt`th reconnect in a row (from 1).
     public init(
@@ -143,23 +147,19 @@ public final class ConversationFlow {
         await flush()
         guard asked == generation else { return }
         do {
-            try await refreshNewest(expectedGeneration: asked)
+            try await refreshNewest(expectedGeneration: asked, expectedRun: nil)
             guard asked == generation else { return }
             phase = .ready
+            lastProblem = nil
         } catch {
             guard asked == generation else { return }
             let problem = InstallationProblem.of(error)
             if case .accessRemoved = problem {
-                messages = []
-                echoes = []
-                pending = []
-                live = Live()
-                olderCursor = nil
-                hasOlder = false
-                loadedOlder = false
+                clearForAccessRemoved()
+            } else {
+                if messages.isEmpty { phase = .failed(problem) }
+                lastProblem = problem
             }
-            if messages.isEmpty { phase = .failed(problem) }
-            lastProblem = problem
         }
     }
 
@@ -177,11 +177,14 @@ public final class ConversationFlow {
             hasOlder = page.nextCursor != nil
             loadedOlder = true
             remember()
-        } catch let problem as InstallationProblem {
-            guard asked == generation else { return }
-            lastProblem = problem
         } catch {
-            // Asked for again.
+            guard asked == generation else { return }
+            let problem = InstallationProblem.of(error)
+            if case .accessRemoved = problem {
+                clearForAccessRemoved()
+            } else {
+                lastProblem = problem
+            }
         }
     }
 
@@ -189,23 +192,32 @@ public final class ConversationFlow {
     /// before it; a stand-in gives way to the record, once the server kept the message it stands
     /// for; an echo the record now shows leaves.
     public func refreshNewest() async throws {
-        try await refreshNewest(expectedGeneration: nil)
+        try await refreshNewest(expectedGeneration: nil, expectedRun: nil)
     }
 
-    private func refreshNewest(expectedGeneration: Int?) async throws {
+    private func refreshNewest(expectedGeneration: Int?, expectedRun: Int?) async throws {
+        newestReadSeq += 1
+        let ticket = newestReadSeq
         let transport = try await transportProvider()
         let page = try JSONDecoder().decode(MessagePage.self, from: try await get("\(Self.messagesPath(conversationId))?limit=50", over: transport))
         if let expectedGeneration, expectedGeneration != generation { return }
-        merge(page)
+        if let expectedRun, (!streaming || expectedRun != run) { return }
+        guard ticket > committedNewestSeq else { return }
+        committedNewestSeq = ticket
+        merge(page, preserveExistingCursor: loadedOlder)
+        if phase != .ready {
+            phase = .ready
+            lastProblem = nil
+        }
     }
 
-    private func merge(_ page: MessagePage) {
+    private func merge(_ page: MessagePage, preserveExistingCursor: Bool) {
         let fetched = page.items
         let fetchedIds = Set(fetched.map(\.id))
         let standIns = awaitingKept ? messages.filter { $0.id.hasPrefix(Self.standInPrefix) } : []
         let older = messages.filter { !$0.id.hasPrefix(Self.standInPrefix) && !fetchedIds.contains($0.id) }
         messages = older + fetched + standIns
-        if !loadedOlder {
+        if !preserveExistingCursor {
             olderCursor = page.nextCursor
             hasOlder = page.nextCursor != nil
         }
@@ -213,12 +225,28 @@ public final class ConversationFlow {
         remember()
     }
 
+    private func clearForAccessRemoved() {
+        messages = []
+        echoes = []
+        pending = []
+        live = Live()
+        olderCursor = nil
+        hasOlder = false
+        loadedOlder = false
+        phase = .failed(.accessRemoved)
+        lastProblem = .accessRemoved
+    }
+
     // MARK: - The stream
 
     /// Reads the record, then the stream, and keeps reading it — reconnecting after a drop, and
     /// reading the record's newest page after each reconnect — until `stop()`.
+    /// Calling `start()` again while already streaming retries the record if the initial load failed.
     public func start() async {
-        guard !streaming else { return }
+        if streaming {
+            if case .failed = phase { await load() }
+            return
+        }
         streaming = true
         run += 1
         let number = run
@@ -256,14 +284,33 @@ public final class ConversationFlow {
                 }
                 openedStream = events
                 stream = events
-                if attempt > 0 { await catchUpAfterDrop() }
+                if attempt > 0 { await catchUpAfterDrop(run: number) }
+                guard streaming, number == run else {
+                    await events.close()
+                    if number == run { stream = nil }
+                    return
+                }
                 attempt = 0
                 while let event = try await events.next() {
                     guard streaming, number == run else { break }
                     switch apply(event) {
                     case .none: break
-                    case .readRecord: try? await refreshNewest()
-                    case .turnEnded: await settle()
+                    case .readRecord:
+                        do {
+                            try await refreshNewest(expectedGeneration: nil, expectedRun: number)
+                        } catch {
+                            guard streaming, number == run else { break }
+                            let problem = InstallationProblem.of(error)
+                            if case .accessRemoved = problem {
+                                clearForAccessRemoved()
+                                streaming = false
+                                await events.close()
+                                stream = nil
+                                return
+                            }
+                            lastProblem = problem
+                        }
+                    case .turnEnded: await settle(run: number)
                     }
                 }
                 await events.close()
@@ -274,11 +321,17 @@ public final class ConversationFlow {
                     await openedStream.close()
                     if number == run { stream = nil }
                 }
+                guard streaming, number == run else { return }
                 let problem = InstallationProblem.of(error)
+                if case .accessRemoved = problem {
+                    clearForAccessRemoved()
+                    streaming = false
+                    return
+                }
                 lastProblem = problem
                 if InstallationProblem.isFinal(problem) {
                     // Not a conversation this credential may stream, or no credential to: said once.
-                    if number == run { streaming = false }
+                    streaming = false
                     return
                 }
             }
@@ -287,8 +340,50 @@ public final class ConversationFlow {
     }
 
     /// Nothing is replayed on the stream: what was written while it was down is read from the record.
-    private func catchUpAfterDrop() async {
-        try? await refreshNewest()
+    /// If more than one page arrived during the drop, walks backwards until the fetched pages meet
+    /// a known message (up to a bounded page limit) so no gap is left unreachable.
+    private func catchUpAfterDrop(run number: Int) async {
+        newestReadSeq += 1
+        let ticket = newestReadSeq
+        do {
+            let transport = try await transportProvider()
+            let first = try JSONDecoder().decode(MessagePage.self, from: try await get("\(Self.messagesPath(conversationId))?limit=50", over: transport))
+            guard streaming, number == run, ticket > committedNewestSeq else { return }
+            let existingIds = Set(messages.filter { !$0.id.hasPrefix(Self.standInPrefix) }.map(\.id))
+            var combined = first.items
+            var cursor = first.nextCursor
+            var reachedOverlap = existingIds.isEmpty || combined.contains(where: { existingIds.contains($0.id) })
+            var extraPages = 0
+            let maxGapPages = 10
+            while !reachedOverlap, let next = cursor, extraPages < maxGapPages {
+                let page = try JSONDecoder().decode(MessagePage.self, from: try await get("\(Self.messagesPath(conversationId))?limit=50&cursor=\(Self.query(next))", over: transport))
+                guard streaming, number == run, ticket > committedNewestSeq else { return }
+                let seen = Set(combined.map(\.id))
+                combined = page.items.filter { !seen.contains($0.id) } + combined
+                cursor = page.nextCursor
+                extraPages += 1
+                if page.items.isEmpty || page.items.contains(where: { existingIds.contains($0.id) }) {
+                    reachedOverlap = true
+                }
+            }
+            committedNewestSeq = ticket
+            merge(MessagePage(items: combined, nextCursor: first.nextCursor), preserveExistingCursor: loadedOlder && reachedOverlap)
+            if !reachedOverlap, cursor != nil {
+                olderCursor = cursor
+                hasOlder = true
+            }
+            phase = .ready
+            lastProblem = nil
+        } catch {
+            guard streaming, number == run else { return }
+            let problem = InstallationProblem.of(error)
+            if case .accessRemoved = problem {
+                clearForAccessRemoved()
+                streaming = false
+                return
+            }
+            lastProblem = problem
+        }
     }
 
     private func pause(attempt: inout Int) async {
@@ -357,7 +452,8 @@ public final class ConversationFlow {
     /// A turn ended: what came off the stream stands in for the message that keeps it, until the
     /// server says that message is kept; the record is read again meanwhile, even when nothing
     /// streamed (e.g. a card or error status kept by the server).
-    private func settle() async {
+    private func settle(run number: Int) async {
+        guard streaming, number == run else { return }
         let shown = live
         live = Live()
         if !shown.text.isEmpty || !shown.steps.isEmpty {
@@ -371,7 +467,18 @@ public final class ConversationFlow {
                 steps: shown.steps.isEmpty ? nil : shown.steps.map(\.phrase)
             ))
         }
-        try? await refreshNewest()
+        do {
+            try await refreshNewest(expectedGeneration: nil, expectedRun: number)
+        } catch {
+            guard streaming, number == run else { return }
+            let problem = InstallationProblem.of(error)
+            if case .accessRemoved = problem {
+                clearForAccessRemoved()
+                streaming = false
+                return
+            }
+            lastProblem = problem
+        }
     }
 
     // MARK: - The person's words
@@ -404,16 +511,27 @@ public final class ConversationFlow {
         return nil
     }
 
-    /// Sends what waited in this conversation, each under its own key, stopping at the first
-    /// transient failure so message order is preserved.
+    /// Sends what waited in this conversation, serialized through one FIFO drain per conversation so
+    /// a later message never overtakes an earlier in-flight message or jumps past a transient failure.
     public func flush() async {
-        guard let offline = try? store.offlineStore(forConnectionId: connectionId) else { return }
-        let waiting = ownWaiting(offline).filter { !inFlight.contains($0.clientMessageId) }
-        queued = ownWaiting(offline).count
-        guard !waiting.isEmpty, let transport = try? await transportProvider() else { return }
-        for action in waiting {
-            let keepGoing = await flushOne(action, over: transport, offline: offline)
-            if !keepGoing { break }
+        await flush(over: nil)
+    }
+
+    func flush(over preferredTransport: (any APITransport)?) async {
+        if let existing = activeDrain {
+            drainRequestedAgain = true
+            let stalled = await existing.value
+            if stalled || !drainRequestedAgain { return }
+        }
+        while true {
+            drainRequestedAgain = false
+            let task = Task<Bool, Never> { @MainActor in
+                await self.drainOnce(over: preferredTransport)
+            }
+            activeDrain = task
+            let stalled = await task.value
+            if activeDrain == task { activeDrain = nil }
+            if stalled || !drainRequestedAgain { break }
         }
     }
 
@@ -452,6 +570,7 @@ public final class ConversationFlow {
         lastProblem = nil
         guard let offline = try? store.offlineStore(forConnectionId: connectionId) else {
             set(message.id, .failed(.unexpected))
+            lastProblem = .unexpected
             return
         }
         let body = try? JSONEncoder().encode(SendMessage(
@@ -459,6 +578,7 @@ public final class ConversationFlow {
         ))
         guard let body, let payload = String(data: body, encoding: .utf8) else {
             set(message.id, .failed(.unexpected))
+            lastProblem = .unexpected
             return
         }
         do {
@@ -471,31 +591,57 @@ public final class ConversationFlow {
                 enqueuedAtEpochMillis: Int64(now().timeIntervalSince1970 * 1_000)
             ))
         } catch {
-            // Already waiting with this id.
+            // Only proceed if the exact message is already durably present in the queue; otherwise
+            // report failure so the composer does not discard the draft.
+            let confirmed = ownWaiting(offline).contains { $0.clientMessageId == message.id }
+            guard confirmed else {
+                set(message.id, .failed(.unexpected))
+                lastProblem = .unexpected
+                return
+            }
         }
         queued = ownWaiting(offline).count
-        guard let transport = try? await transportProvider() else {
+        await flush(over: nil)
+        // If an earlier message stalled on a transient error before reaching this one, mark it queued.
+        if case .sending? = pending.first(where: { $0.id == message.id })?.state {
             set(message.id, .queued)
-            return
         }
-        guard let action = (try? offline.pendingOutboundActions())?.first(where: { $0.clientMessageId == message.id }) else {
-            set(message.id, .failed(.unexpected))
-            return
+    }
+
+    /// Runs one FIFO drain pass for this conversation. Returns `true` if draining stalled on a
+    /// transient failure or unavailable transport (so callers do not immediately hammer or reorder).
+    private func drainOnce(over preferredTransport: (any APITransport)?) async -> Bool {
+        guard let offline = try? store.offlineStore(forConnectionId: connectionId) else { return false }
+        let initial = ownWaiting(offline)
+        queued = initial.count
+        guard !initial.isEmpty else { return false }
+        let transport: any APITransport
+        if let preferredTransport {
+            transport = preferredTransport
+        } else if let fetched = try? await transportProvider() {
+            transport = fetched
+        } else {
+            for action in initial { set(action.clientMessageId, .queued) }
+            return true
         }
-        _ = await flushOne(action, over: transport, offline: offline)
+        while true {
+            let waiting = ownWaiting(offline)
+            queued = waiting.count
+            guard let next = waiting.first else { return false }
+            let keepGoing = await sendOne(next, over: transport, offline: offline)
+            if !keepGoing {
+                for action in ownWaiting(offline) { set(action.clientMessageId, .queued) }
+                return true
+            }
+        }
     }
 
     /// One waiting message of this conversation: sent under the key it was made with; acknowledged
-    /// when taken, kept when not, and dropped with its failure when refused. The list of
-    /// conversations sends what waited in one never opened.
+    /// when taken, kept when not, and dropped with its failure when refused.
     ///
     /// Returns `true` when flushing may continue to subsequent queued messages in this conversation,
     /// or `false` on a transient failure so FIFO ordering is preserved.
-    @discardableResult
-    func flushOne(_ action: PendingOutboundAction, over transport: any APITransport, offline: ConnectionOfflineStore) async -> Bool {
-        guard !inFlight.contains(action.clientMessageId) else { return true }
-        inFlight.insert(action.clientMessageId)
-        defer { inFlight.remove(action.clientMessageId) }
+    private func sendOne(_ action: PendingOutboundAction, over transport: any APITransport, offline: ConnectionOfflineStore) async -> Bool {
         queued = ownWaiting(offline).count
         do {
             let response = try await transport.send(TransportRequest(
@@ -505,6 +651,11 @@ public final class ConversationFlow {
             if let problem = InstallationProblem.check(response) {
                 if InstallationProblem.isFinal(problem) {
                     _ = try? offline.acknowledgeOutboundAction(clientMessageId: action.clientMessageId)
+                    if case .accessRemoved = problem {
+                        clearForAccessRemoved()
+                        queued = ownWaiting(offline).count
+                        return false
+                    }
                     set(action.clientMessageId, .failed(problem))
                     lastProblem = problem
                     queued = ownWaiting(offline).count
@@ -521,6 +672,13 @@ public final class ConversationFlow {
             queued = ownWaiting(offline).count
             return true
         } catch {
+            let problem = InstallationProblem.of(error)
+            if case .accessRemoved = problem {
+                _ = try? offline.acknowledgeOutboundAction(clientMessageId: action.clientMessageId)
+                clearForAccessRemoved()
+                queued = ownWaiting(offline).count
+                return false
+            }
             // Not sent, or not understood: it waits here, under the same key.
             set(action.clientMessageId, .queued)
             return false

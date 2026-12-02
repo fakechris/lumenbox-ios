@@ -716,6 +716,17 @@
         }
       }
     },
+    "More work": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "更多工作"
+          }
+        }
+      }
+    },
     "My devices": {
       "extractionState": "manual",
       "localizations": {

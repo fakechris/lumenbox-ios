@@ -16,61 +16,132 @@ struct ServerSentEventsTests {
     // MARK: - Parsing
 
     @Test("An event is its lines until a blank one: the name, the data lines joined, and the id")
-    func parsing() {
+    func parsing() throws {
         var parser = Parser()
-        #expect(parser.feed(": ping") == nil, "a comment")
-        #expect(parser.feed("event: text") == nil)
-        #expect(parser.feed("data: {\"kind\":\"text\",") == nil)
-        #expect(parser.feed("data: \"text\":{\"delta\":\"Hi\"}}") == nil)
-        #expect(parser.feed("id: 42") == nil)
-        #expect(parser.feed("") == ServerEvent(name: "text", data: "{\"kind\":\"text\",\n\"text\":{\"delta\":\"Hi\"}}", id: "42"))
-        #expect(parser.feed("") == nil, "nothing gathered since")
+        #expect(try parser.feed(": ping") == nil, "a comment")
+        #expect(try parser.feed("event: text") == nil)
+        #expect(try parser.feed("data: {\"kind\":\"text\",") == nil)
+        #expect(try parser.feed("data: \"text\":{\"delta\":\"Hi\"}}") == nil)
+        #expect(try parser.feed("id: 42") == nil)
+        #expect(try parser.feed("") == ServerEvent(name: "text", data: "{\"kind\":\"text\",\n\"text\":{\"delta\":\"Hi\"}}", id: "42"))
+        #expect(try parser.feed("") == nil, "nothing gathered since")
     }
 
     @Test("The stream's first line may carry a BOM, lines may end with \\r\\n, one space after the colon goes and no more")
-    func lineEndings() {
+    func lineEndings() throws {
         var parser = Parser()
-        #expect(parser.feed("\u{FEFF}data: one\r") == nil)
-        #expect(parser.feed("data:  two: three\r") == nil, "the rest is the data's")
-        #expect(parser.feed("data:four\r") == nil)
-        #expect(parser.feed("\r") == ServerEvent(name: nil, data: "one\n two: three\nfour", id: nil))
+        #expect(try parser.feed("\u{FEFF}data: one\r") == nil)
+        #expect(try parser.feed("data:  two: three\r") == nil, "the rest is the data's")
+        #expect(try parser.feed("data:four\r") == nil)
+        #expect(try parser.feed("\r") == ServerEvent(name: nil, data: "one\n two: three\nfour", id: nil))
         // The BOM is the stream's, not a line's.
-        #expect(parser.feed("\u{FEFF}data: later") == nil)
-        #expect(parser.feed("") == nil, "no field in it: nothing")
+        #expect(try parser.feed("\u{FEFF}data: later") == nil)
+        #expect(try parser.feed("") == nil, "no field in it: nothing")
     }
 
     @Test("A field without a colon has an empty value; an id with a NUL is dropped; what is unknown is nothing")
-    func fields() {
+    func fields() throws {
         var parser = Parser()
-        #expect(parser.feed("event") == nil)
-        #expect(parser.feed("data") == nil)
-        #expect(parser.feed("retry: 3000") == nil)
-        #expect(parser.feed("id: a\0b") == nil)
-        #expect(parser.feed("") == ServerEvent(name: "", data: "", id: nil))
+        #expect(try parser.feed("event") == nil)
+        #expect(try parser.feed("data") == nil)
+        #expect(try parser.feed("retry: 3000") == nil)
+        #expect(try parser.feed("id: a\0b") == nil)
+        #expect(try parser.feed("") == ServerEvent(name: "", data: "", id: nil))
         // The id stays with the stream once set; the name and the data are the event's own.
         var kept = Parser()
-        _ = kept.feed("id: 7")
-        _ = kept.feed("data: first")
-        #expect(kept.feed("") == ServerEvent(name: nil, data: "first", id: "7"))
-        _ = kept.feed("data: second")
-        #expect(kept.feed("") == ServerEvent(name: nil, data: "second", id: "7"))
+        _ = try kept.feed("id: 7")
+        _ = try kept.feed("data: first")
+        #expect(try kept.feed("") == ServerEvent(name: nil, data: "first", id: "7"))
+        _ = try kept.feed("data: second")
+        #expect(try kept.feed("") == ServerEvent(name: nil, data: "second", id: "7"))
     }
 
     // MARK: - Cutting bytes into lines
 
     @Test("Chunks are cut into lines; what follows the last newline waits for the rest of it")
-    func splitting() {
+    func splitting() throws {
         var splitter = ServerSentEvents.LineSplitter()
-        #expect(splitter.feed(data("event: text\nda")) == ["event: text"])
-        #expect(splitter.feed(data("ta: 1\n\n: pi")) == ["data: 1", ""])
-        #expect(splitter.feed(data("ng\n")) == [": ping"])
+        #expect(try splitter.feed(data("event: text\nda")) == ["event: text"])
+        #expect(try splitter.feed(data("ta: 1\n\n: pi")) == ["data: 1", ""])
+        #expect(try splitter.feed(data("ng\n")) == [": ping"])
 
         // A character cut across chunks is whole in its line: a newline is a byte of its own.
         let bytes = Array(data("é 😀\n"))
-        #expect(splitter.feed(Data(bytes[0..<1])) == [])
-        #expect(splitter.feed(Data(bytes[1..<5])) == [], "inside the emoji")
-        #expect(splitter.feed(Data(bytes[5...])) == ["é 😀"])
-        #expect(splitter.feed(Data()) == [])
+        #expect(try splitter.feed(Data(bytes[0..<1])) == [])
+        #expect(try splitter.feed(Data(bytes[1..<5])) == [], "inside the emoji")
+        #expect(try splitter.feed(Data(bytes[5...])) == ["é 😀"])
+        #expect(try splitter.feed(Data()) == [])
+    }
+
+    @Test("LineSplitter bounds pending line length in both chunk and byte modes; Parser bounds aggregate event bytes")
+    func wireLimits() async throws {
+        var chunkSplitter = ServerSentEvents.LineSplitter(maxLineBytes: 8)
+        #expect(throws: ServerEventStreamError.lineTooLong) {
+            _ = try chunkSplitter.feed(data("0123456789"))
+        }
+
+        var byteSplitter = ServerSentEvents.LineSplitter(maxLineBytes: 4)
+        for byte in Array(data("abcd")) {
+            #expect(try byteSplitter.feed(byte) == nil)
+        }
+        #expect(throws: ServerEventStreamError.lineTooLong) {
+            _ = try byteSplitter.feed(UInt8(ascii: "e"))
+        }
+
+        // Over chunks: oversized line fails the stream and closes the source.
+        let badWire = ChunkSource([data("0123456789")])
+        let limited = LineSourceEventStream.overChunks(badWire, maxLineBytes: 8)
+        await #expect(throws: ServerEventStreamError.lineTooLong) {
+            _ = try await limited.next()
+        }
+        #expect(await badWire.closed)
+
+        // Repeated short `data:` lines without a blank line fail once aggregate event bytes exceed the bound.
+        let bigEventWire = ChunkSource([data("data: 12345\ndata: 67890\n\n")])
+        let boundedEvent = LineSourceEventStream.overChunks(bigEventWire, maxEventBytes: 8)
+        await #expect(throws: ServerEventStreamError.eventTooLarge) {
+            _ = try await boundedEvent.next()
+        }
+        #expect(await bigEventWire.closed)
+    }
+
+    @Test("LineSourceEventStream applies lossless backpressure when full and unblocks producers on read or close")
+    func backpressure() async throws {
+        final class Progress: @unchecked Sendable {
+            private let lock = NSLock()
+            private var _yielded = 0
+            private var _finished = false
+            var yielded: Int { lock.withLock { _yielded } }
+            var finished: Bool { lock.withLock { _finished } }
+            func markYielded() { lock.withLock { _yielded += 1 } }
+            func markFinished() { lock.withLock { _finished = true } }
+        }
+        let progress = Progress()
+        let stream = LineSourceEventStream(maxBufferedLines: 2, produce: { yield, finish in
+            for i in 1...6 {
+                await yield("data: \(i)")
+                progress.markYielded()
+                await yield("")
+                progress.markYielded()
+            }
+            progress.markFinished()
+            await finish(nil)
+        })
+
+        // Reading one event starts the producer; with maxBufferedLines=2 it must suspend well before all 12 lines.
+        let first = try await stream.next()
+        #expect(first == ServerEvent(name: nil, data: "1"))
+        try await Task.sleep(for: .milliseconds(30))
+        #expect(progress.yielded < 12, "producer must suspend under backpressure instead of buffering unboundedly")
+        #expect(!progress.finished)
+
+        // Reading another event drains room and preserves exact lossless order.
+        let second = try await stream.next()
+        #expect(second == ServerEvent(name: nil, data: "2"))
+
+        // Closing releases any suspended producer cleanly without leaking its task.
+        await stream.close()
+        try await waitUntil { progress.finished }
     }
 
     // MARK: - Reading
