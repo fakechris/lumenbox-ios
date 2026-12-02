@@ -3,7 +3,7 @@ import LumenBoxContract
 import LumenBoxStorage
 import SwiftUI
 
-/// One installation on this phone (`docs/110 §0.2`): its devices, and leaving it.
+/// One installation on this phone (`docs/110 §0.2`): what waits there, its devices, and leaving it.
 struct InstallationScreen: View {
     let installation: InstallationConnection
     @Environment(AppModel.self) private var model
@@ -12,6 +12,23 @@ struct InstallationScreen: View {
     var body: some View {
         List {
             Section {
+                NavigationLink {
+                    NeedsYouScreen(flow: model.inbox(for: installation))
+                } label: {
+                    HStack {
+                        Text("Needs you")
+                        Spacer()
+                        if installation.needsYouCount > 0 {
+                            Text(installation.needsYouCount.formatted())
+                                .font(.caption.weight(.semibold))
+                                .monospacedDigit()
+                                .padding(.horizontal, 8)
+                                .padding(.vertical, 3)
+                                .background(.fill.tertiary, in: Capsule())
+                                .accessibilityLabel(L10n.format("%lld waiting", installation.needsYouCount))
+                        }
+                    }
+                }
                 NavigationLink("My devices") {
                     MyDevicesScreen(installation: installation)
                 }

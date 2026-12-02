@@ -209,27 +209,52 @@ struct PersonalMacScreen: View {
             Section {
                 status
             }
-            Section {
-                let items = flow.cachedInbox()
-                if items.isEmpty {
-                    Text(flow.isAsleepOrAway ? "Nothing was waiting when the Mac was last seen." : "Nothing is waiting.")
-                        .foregroundStyle(.secondary)
-                }
-                ForEach(items) { item in
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text(item.title)
-                        Text(item.detail)
-                            .font(.caption)
+            if flow.isAsleepOrAway {
+                // Nothing can be asked of the Mac: what it had waiting is read from the cache.
+                Section {
+                    let items = flow.cachedInbox()
+                    if items.isEmpty {
+                        Text(flow.isAsleep ? "Nothing was waiting when the Mac was last seen." : "Nothing is waiting.")
                             .foregroundStyle(.secondary)
                     }
-                    .accessibilityValue(item.decision ? String(localized: "Needs your decision") : String(localized: "To know"))
+                    ForEach(items) { item in
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(item.title)
+                            Text(item.detail)
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        }
+                        .accessibilityValue(item.decision ? "Needs your decision" : "To know")
+                    }
+                } header: {
+                    Text(L10n.format("Needs you · %lld", flow.needsYouCount))
+                } footer: {
+                    Text("What was waiting when the Mac was last seen, from this phone's own encrypted copy.")
                 }
-            } header: {
-                Text(L10n.format("Needs you · %lld", flow.needsYouCount))
-            } footer: {
-                Text(flow.isAsleepOrAway
-                    ? "What was waiting when the Mac was last seen, from this phone's own encrypted copy."
-                    : "Approving and answering from here is not built yet; open the Mac for those.")
+            } else {
+                Section {
+                    NavigationLink {
+                        NeedsYouScreen(flow: model.personalInbox())
+                    } label: {
+                        HStack {
+                            Text("Needs you")
+                            Spacer()
+                            if flow.needsYouCount > 0 {
+                                Text(flow.needsYouCount.formatted())
+                                    .font(.caption.weight(.semibold))
+                                    .monospacedDigit()
+                                    .padding(.horizontal, 8)
+                                    .padding(.vertical, 3)
+                                    .background(.fill.tertiary, in: Capsule())
+                                    .accessibilityLabel(L10n.format("%lld waiting", flow.needsYouCount))
+                            }
+                        }
+                    }
+                } header: {
+                    Text(L10n.format("Needs you · %lld", flow.needsYouCount))
+                } footer: {
+                    Text("Approve, answer and decide from here; a high-risk answer asks for Face ID first.")
+                }
             }
             Section {
                 Button("Forget this Mac", role: .destructive) {
@@ -309,6 +334,12 @@ struct PersonalMacScreen: View {
 }
 
 extension PersonalMacFlow {
+    /// The Mac said it is going to sleep, as against merely being out of reach.
+    var isAsleep: Bool {
+        if case .sleeping = phase { return true }
+        return false
+    }
+
     /// Nothing can be asked of the Mac right now, so what it had is read from the cache.
     var isAsleepOrAway: Bool {
         switch phase {

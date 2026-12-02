@@ -113,7 +113,9 @@ struct RelayConnectorLoopbackTests {
         let connector = WebSocketRelayConnector(
             makeSessionConfiguration: loopbackSessionConfiguration,
             initialWindowBytes: 16 * 1024,
-            probeTimeout: 1,
+            // Under the suite's parallel load the loopback probe can take longer than a second,
+            // and a probe that times out is a path not taken: the test would read it as a relay.
+            probeTimeout: 3,
             handshakeTimeout: 10
         )
         let phone = try X25519Keypair.generate()

@@ -103,3 +103,41 @@ extension PairingCamera.Event.Unavailable {
         }
     }
 }
+
+extension InboxFlow.Problem {
+    /// A sentence for the person. A refusal's own message is the server's, in the person's language.
+    var message: Text {
+        switch self {
+        case .offline:
+            Text("Could not reach the server. What you answered is kept to be sent later, unless it was a secret.")
+        case .accessRemoved:
+            Text("This device no longer has access to the organisation.")
+        case .refused(let code, let message, _):
+            if message.isEmpty {
+                Text(L10n.format("The server refused it (%@).", code))
+            } else {
+                Text(verbatim: message)
+            }
+        case .notSignedIn:
+            Text("Sign in again to answer from here.")
+        case .stepUpUnavailable:
+            Text("This phone has no key for confirming high-risk answers. Sign out and in again to get one.")
+        case .stepUpCancelled:
+            Text("Cancelled. Nothing was sent.")
+        case .screenLockRequired(let hint):
+            Text(L10n.format("This phone has no screen lock, which the organisation requires. Set one in %@, then try again.", hint))
+        case .keyChanged:
+            Text("Face ID or Touch ID changed since you signed in. Sign out and in again to answer high-risk requests.")
+        case .challengeMismatch:
+            Text("The digits did not match. Try again.")
+        case .wordsMissing:
+            Text("Write something first.")
+        case .notAllowedHere:
+            Text("This cannot be done from the phone. Handle it where it lives: on the Mac, or in the browser.")
+        case .busy:
+            Text("Another answer is still on its way. Wait for it, then try again.")
+        case .unexpected:
+            Text("That did not go through. Try again.")
+        }
+    }
+}
