@@ -1,4 +1,5 @@
 import LumenBoxAuth
+import LumenBoxDesktop
 import SwiftUI
 
 /// The app's words in the person's language (`App/Localizable.xcstrings`: English is the source,
@@ -141,5 +142,95 @@ extension InboxFlow.Problem {
         case .unexpected:
             Text("That did not go through. Try again.")
         }
+    }
+}
+
+extension ReadOnlyDesktopAgentsFlow.Problem {
+    /// A sentence for the person. A refusal's own message is the server's, in the person's language.
+    var message: Text {
+        switch self {
+        case .accessRemoved:
+            Text("This device no longer has access to the organisation.")
+        case .notSignedIn:
+            Text("Sign in again to load desktops from this installation.")
+        case .disconnected:
+            Text("The Mac is not connected right now. Wait for it to reconnect, then try again.")
+        case .refused(let code, let message):
+            if message.isEmpty {
+                Text(L10n.format("The server refused it (%@).", code))
+            } else {
+                Text(verbatim: message)
+            }
+        case .offline:
+            Text("Could not reach the server. Check your connection and try again.")
+        case .unexpected:
+            Text("Could not load the list of desktops. Try again.")
+        }
+    }
+}
+
+extension ReadOnlyDesktopViewerCopy {
+    /// Localised copy backed by `App/Localizable.xcstrings` (`INV-2614`).
+    static var localized: ReadOnlyDesktopViewerCopy {
+        ReadOnlyDesktopViewerCopy(
+            simulatedTitle: String(localized: "Simulated desktop fixture"),
+            liveTitle: String(localized: "Live desktop"),
+            agentPickerLabel: String(localized: "Agent"),
+            watchButton: String(localized: "Watch"),
+            connectingButton: String(localized: "Connecting…"),
+            refreshButton: String(localized: "Refresh"),
+            disconnectButton: String(localized: "Disconnect"),
+            resetViewButton: String(localized: "Reset view"),
+            canvasAccessibilityLabel: String(localized: "Read-only desktop image. Gestures only pan and zoom this image."),
+            frameCaption: { desktopName, width, height in
+                L10n.format("%@ · %lld×%lld", desktopName, width, height)
+            },
+            statusText: { status in
+                switch status {
+                case .chooseDesktop:
+                    String(localized: "Choose a desktop to watch.")
+                case .noDesktopAvailable:
+                    String(localized: "No desktop available.")
+                case .simulatedPreview:
+                    String(localized: "Simulated preview · view only")
+                case .requestingTicket:
+                    String(localized: "Requesting a 60-second view ticket…")
+                case .connecting:
+                    String(localized: "Connecting to the read-only desktop…")
+                case .watching(let desktopName, let frameNumber):
+                    L10n.format("Watching · %@ · frame %llu", desktopName, frameNumber)
+                case .streamEnded:
+                    String(localized: "Desktop stream ended. Select Watch to reconnect.")
+                case .streamFailed:
+                    String(localized: "Could not read the desktop stream. Select Watch to reconnect.")
+                case .ticketFailed:
+                    String(localized: "Could not request a desktop view ticket. Confirm the agent is available, then try again.")
+                case .refreshFailed:
+                    String(localized: "Could not refresh the read-only desktop.")
+                case .disconnected:
+                    String(localized: "Desktop disconnected. Select Watch to reconnect.")
+                }
+            },
+            emptyStateTitle: { state in
+                switch state {
+                case .noAgents:
+                    String(localized: "No agents available")
+                case .noDesktop:
+                    String(localized: "No desktop available")
+                case .readyToWatch:
+                    String(localized: "No desktop frame")
+                }
+            },
+            emptyStateGuidance: { state in
+                switch state {
+                case .noAgents:
+                    String(localized: "Connect an agent with a desktop to start a read-only session.")
+                case .noDesktop:
+                    String(localized: "None of the available agents currently has a desktop. Connect a desktop-capable agent to start a read-only session.")
+                case .readyToWatch:
+                    String(localized: "Choose a desktop and select Watch. Disconnect is available while connecting.")
+                }
+            }
+        )
     }
 }

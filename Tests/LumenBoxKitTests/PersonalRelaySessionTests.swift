@@ -637,4 +637,40 @@ struct PersonalRelaySessionTests {
         #expect(try world.store.readRefreshToken(forConnectionId: "personal-mac") == nil)
         #expect(FileManager.default.fileExists(atPath: world.root.appendingPathComponent("personal-mac").path) == false)
     }
+
+    @Test("relayMux() follows the open session lifecycle for read-only desktop streams")
+    func relayMuxFollowsSessionLifecycle() async throws {
+        let world = try await makeWorld()
+        defer { Task { await self.tearDown(world) } }
+        let session = makeSession(world)
+        await #expect(throws: PersonalRelaySession.SessionError.disconnected) {
+            _ = try await session.relayMux()
+        }
+
+        _ = try await session.pair(
+            offerURI: try await offerURI(world),
+            displayName: "Studio MacBook Pro",
+            deviceName: "Loopback iPhone",
+            stepUp: StepUpKeyRegistration(signer: world.signer)
+        )
+        await #expect(throws: PersonalRelaySession.SessionError.disconnected) {
+            _ = try await session.relayMux()
+        }
+
+        try await session.connect()
+        let firstMux = try await session.relayMux()
+        await session.disconnect()
+        await #expect(throws: PersonalRelaySession.SessionError.disconnected) {
+            _ = try await session.relayMux()
+        }
+
+        try await session.connect()
+        let secondMux = try await session.relayMux()
+        #expect(firstMux !== secondMux)
+
+        try await session.unpair()
+        await #expect(throws: PersonalRelaySession.SessionError.disconnected) {
+            _ = try await session.relayMux()
+        }
+    }
 }

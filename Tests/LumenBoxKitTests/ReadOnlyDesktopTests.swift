@@ -483,6 +483,204 @@ struct ReadOnlyDesktopTests {
         #expect(model.canRefresh)
     }
 
+    @Test("Agents flow loads paginated /api/v1/agents, filters desktop-capable agents, and guards cursor loops")
+    @MainActor
+    func agentsFlowPaginationAndFiltering() async throws {
+        let page1 = AgentPage(
+            items: [
+                Agent(id: "ag-1", name: "Builder", boxId: "box-1", boxName: "Main", teams: [], status: .known(.working), isHome: true, hasDesktop: true),
+                Agent(id: "ag-2", name: "TextOnly", boxId: "box-1", boxName: "Main", teams: [], status: .known(.idle), isHome: false, hasDesktop: false),
+            ],
+            nextCursor: "cursor+page/2"
+        )
+        let page2 = AgentPage(
+            items: [
+                Agent(id: "ag-2", name: "TextOnly", boxId: "box-1", boxName: "Main", teams: [], status: .known(.idle), isHome: false, hasDesktop: false),
+                Agent(id: "ag-3", name: "Browser", boxId: "box-1", boxName: "Main", teams: [], status: .known(.idle), isHome: false, hasDesktop: true),
+                Agent(id: "ag-4", name: "Unknown", boxId: "box-1", boxName: "Main", teams: [], status: .known(.idle), isHome: false, hasDesktop: nil),
+            ],
+            // Server repeats its own cursor — flow must stop instead of looping.
+            nextCursor: "cursor+page/2"
+        )
+        let encoder = JSONEncoder()
+        let transport = ScriptedDesktopTransport(responses: [
+            TransportResponse(statusCode: 200, body: try encoder.encode(page1)),
+            TransportResponse(statusCode: 200, body: try encoder.encode(page2)),
+        ])
+        let client = ReadOnlyDesktopClient(
+            transport: transport,
+            route: .organization(origin: URL(string: "https://org.example")!)
+        )
+        let flow = ReadOnlyDesktopAgentsFlow(client: client, transportProvider: { transport })
+
+        await flow.load()
+        #expect(flow.phase == .ready)
+        #expect(flow.agents.map(\.id) == ["ag-1", "ag-2", "ag-3", "ag-4"])
+        #expect(flow.desktopAgents == [
+            ReadOnlyDesktopAgent(id: "ag-1", name: "Builder", hasDesktop: true),
+            ReadOnlyDesktopAgent(id: "ag-3", name: "Browser", hasDesktop: true),
+        ])
+        #expect(transport.requests.count == 2)
+        #expect(transport.requests[0].path == "/api/v1/agents?limit=100")
+        #expect(transport.requests[1].path == "/api/v1/agents?limit=100&cursor=cursor%2Bpage%2F2")
+        #expect(!flow.isLoading)
+    }
+
+    @Test("Agents flow classifies access-removed, offline, disconnected, and custom errors")
+    @MainActor
+    func agentsFlowErrorHandling() async throws {
+        let page = AgentPage(
+            items: [
+                Agent(id: "ag-1", name: "Builder", boxId: "box-1", boxName: "Main", teams: [], status: .known(.idle), isHome: true, hasDesktop: true),
+            ],
+            nextCursor: nil
+        )
+        let accessRemovedBody = try JSONEncoder().encode(
+            ApiErrorEnvelope(code: "access-removed", error: "Removed")
+        )
+        let transport = ScriptedDesktopTransport(responses: [
+            TransportResponse(statusCode: 200, body: try JSONEncoder().encode(page)),
+            TransportResponse(statusCode: 401, body: accessRemovedBody),
+        ])
+        let client = ReadOnlyDesktopClient(
+            transport: transport,
+            route: .organization(origin: URL(string: "https://org.example")!)
+        )
+        let flow = ReadOnlyDesktopAgentsFlow(client: client, transportProvider: { transport })
+
+        await flow.load()
+        #expect(flow.phase == .ready)
+        #expect(flow.desktopAgents.count == 1)
+
+        // 401 access-removed must clear cached agents so revoked installation data does not linger.
+        await flow.load()
+        #expect(flow.phase == .failed(.accessRemoved))
+        #expect(flow.agents.isEmpty)
+
+        let offlineFlow = ReadOnlyDesktopAgentsFlow(
+            client: client,
+            transportProvider: { throw URLError(.notConnectedToInternet) }
+        )
+        await offlineFlow.load()
+        #expect(offlineFlow.phase == .failed(.offline))
+
+        let disconnectedFlow = ReadOnlyDesktopAgentsFlow(
+            client: client,
+            transportProvider: { throw RelayMuxError.muxClosed }
+        )
+        await disconnectedFlow.load()
+        #expect(disconnectedFlow.phase == .failed(.disconnected))
+
+        let customFlow = ReadOnlyDesktopAgentsFlow(
+            client: client,
+            transportProvider: { throw ControlledDesktopStreamError.failed },
+            classifyError: { error in
+                (error as? ControlledDesktopStreamError) == .failed ? .notSignedIn : nil
+            }
+        )
+        await customFlow.load()
+        #expect(customFlow.phase == .failed(.notSignedIn))
+    }
+
+    @Test("Personal relay route resolves its live RelayMux provider and validates /vnc-ro/ ticket path")
+    func personalRelayRouteUsesProviderAndReadOnlyTicket() async throws {
+        let transport = RecordingTransport(response: TransportResponse(statusCode: 200, body: ticketJSON()))
+        let stream = RecordingByteStream()
+        let opener = RecordingStreamOpener(stream: stream)
+        let client = ReadOnlyDesktopClient(
+            transport: transport,
+            route: .personalRelay { throw RelayMuxError.muxClosed },
+            streamOpener: opener
+        )
+
+        _ = try await client.connect(agentID: "agent-1")
+        #expect(await opener.openedRoute == "personal")
+        #expect(transport.requests.first?.path == "/api/v1/desktops/agent-1/tickets")
+
+        // Real NetworkReadOnlyDesktopStreamOpener invokes the personalRelay provider when opening the stream.
+        let realClient = ReadOnlyDesktopClient(
+            transport: transport,
+            route: .personalRelay { throw RelayMuxError.muxClosed }
+        )
+        await #expect(throws: RelayMuxError.muxClosed) {
+            _ = try await realClient.connect(agentID: "agent-1")
+        }
+    }
+
+    @Test("Viewer statusState, updateAgents, and custom localized copy follow desktop availability")
+    @MainActor
+    func viewerStatusEnumUpdateAgentsAndCopy() async {
+        let stream = ControlledDesktopByteStream()
+        let transport = RecordingTransport(response: TransportResponse(statusCode: 200, body: ticketJSON()))
+        let opener = QueueDesktopStreamOpener(streams: [stream])
+        let client = ReadOnlyDesktopClient(
+            transport: transport,
+            route: .organization(origin: URL(string: "https://example.test")!),
+            streamOpener: opener
+        )
+        let model = ReadOnlyDesktopViewerModel(
+            client: client,
+            agents: [ReadOnlyDesktopAgent(id: "ag-1", name: "Builder", hasDesktop: true)]
+        )
+        #expect(model.statusState == .chooseDesktop)
+        #expect(model.emptyState == .readyToWatch)
+
+        await model.startWatching()
+        await stream.waitUntilReceiving()
+        #expect(model.statusState == .connecting)
+        await stream.emit(frameUpdate(name: "Box Desktop"))
+        await stream.waitUntilReceiving()
+        for _ in 0..<100 where model.snapshot == nil {
+            try? await Task.sleep(for: .milliseconds(5))
+        }
+        #expect(model.statusState == .watching(desktopName: "Box Desktop", frameNumber: 1))
+
+        // Refreshing agents while the watched agent still has a desktop keeps the live stream open.
+        await model.updateAgents([
+            ReadOnlyDesktopAgent(id: "ag-1", name: "Builder", hasDesktop: true),
+            ReadOnlyDesktopAgent(id: "ag-2", name: "Designer", hasDesktop: true),
+        ])
+        #expect(model.canDisconnect)
+        #expect(model.selectedAgentID == "ag-1")
+        #expect(await stream.closeCount() == 0)
+
+        // When the watched agent loses its desktop, the viewer disconnects cleanly and selects the remaining desktop.
+        await model.updateAgents([
+            ReadOnlyDesktopAgent(id: "ag-1", name: "Builder", hasDesktop: false),
+            ReadOnlyDesktopAgent(id: "ag-2", name: "Designer", hasDesktop: true),
+        ])
+        #expect(!model.canDisconnect)
+        #expect(model.snapshot == nil)
+        #expect(model.selectedAgentID == "ag-2")
+        #expect(model.statusState == .disconnected)
+        #expect(await stream.closeCount() == 1)
+
+        // Dropping all desktop agents switches to noDesktopAvailable / noDesktop.
+        await model.updateAgents([ReadOnlyDesktopAgent(id: "ag-1", name: "Builder", hasDesktop: false)])
+        #expect(model.selectedAgentID == nil)
+        #expect(model.statusState == .noDesktopAvailable)
+        #expect(model.emptyState == .noDesktop)
+
+        let customCopy = ReadOnlyDesktopViewerCopy(
+            simulatedTitle: "模拟",
+            liveTitle: "实时桌面",
+            agentPickerLabel: "智能体",
+            watchButton: "观看",
+            connectingButton: "连接中…",
+            refreshButton: "刷新",
+            disconnectButton: "断开",
+            resetViewButton: "重置视图",
+            canvasAccessibilityLabel: "只读桌面",
+            frameCaption: { "\($0) · \($1)×\($2)" },
+            statusText: { _ in "中文状态" },
+            emptyStateTitle: { _ in "无画面" },
+            emptyStateGuidance: { _ in "请选择桌面" }
+        )
+        _ = ReadOnlyDesktopViewerScreen(client: client, agents: model.agents, copy: customCopy)
+        #expect(customCopy.statusText(.chooseDesktop) == "中文状态")
+        #expect(customCopy.emptyStateTitle(.noDesktop) == "无画面")
+    }
+
     private func frameUpdate(name: String) -> Data {
         var data = serverHandshake(width: 1, height: 1, name: name)
         data.append(updateHeader(rectangles: 1))
@@ -671,6 +869,26 @@ private actor RecordingByteStream: ReadOnlyDesktopByteStream {
     func close() async {}
 }
 
+private final class ScriptedDesktopTransport: APITransport, @unchecked Sendable {
+    private let lock = NSLock()
+    private var queue: [TransportResponse]
+    private var recorded: [TransportRequest] = []
+
+    init(responses: [TransportResponse]) { queue = responses }
+
+    var requests: [TransportRequest] { lock.withLock { recorded } }
+
+    func send(_ request: TransportRequest) async throws -> TransportResponse {
+        lock.withLock {
+            recorded.append(request)
+            guard !queue.isEmpty else {
+                return TransportResponse(statusCode: 500, body: Data())
+            }
+            return queue.removeFirst()
+        }
+    }
+}
+
 private actor RecordingStreamOpener: ReadOnlyDesktopStreamOpening {
     private let stream: any ReadOnlyDesktopByteStream
     private(set) var openedRoute: String?
@@ -680,7 +898,7 @@ private actor RecordingStreamOpener: ReadOnlyDesktopStreamOpening {
     func open(ticket: DesktopTicket, route: ReadOnlyDesktopRoute) async throws -> any ReadOnlyDesktopByteStream {
         switch route {
         case .organization: openedRoute = "organization"
-        case .personal: openedRoute = "personal"
+        case .personal, .personalRelay: openedRoute = "personal"
         }
         return stream
     }

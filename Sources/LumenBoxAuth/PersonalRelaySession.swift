@@ -479,6 +479,14 @@ public actor PersonalRelaySession {
         }
     }
 
+    /// The open session's `RelayMux`, for read-only desktop binary streams whose single-use view
+    /// ticket in the path is their credential (`docs/110 §3.2.1`, `INV-2614`).
+    public func relayMux() throws -> RelayMux {
+        guard let relay else { throw SessionError.disconnected }
+        guard store.connection(byId: connectionId) != nil else { throw SessionError.notPaired }
+        return relay.mux
+    }
+
     /// Opens a stream of the session (`events`, a conversation's) with the device's bearer, as every
     /// request of it carries one: the Mac's frame answers a stream as it answers a request.
     ///

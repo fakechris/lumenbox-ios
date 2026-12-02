@@ -29,6 +29,9 @@ struct InstallationScreen: View {
                         }
                     }
                 }
+                NavigationLink("Read-only desktop") {
+                    DesktopScreen(flow: model.makeDesktopsFlow(for: installation), installationId: installation.id)
+                }
                 NavigationLink("My devices") {
                     MyDevicesScreen(installation: installation)
                 }

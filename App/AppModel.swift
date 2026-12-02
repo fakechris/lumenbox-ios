@@ -2,6 +2,7 @@ import AuthenticationServices
 import Foundation
 import LumenBoxAuth
 import LumenBoxContract
+import LumenBoxDesktop
 import LumenBoxRelay
 import LumenBoxSecurity
 import LumenBoxStorage
@@ -209,6 +210,75 @@ final class AppModel {
         return inbox(for: connection)
     }
 
+    /// Loads `/api/v1/agents` and opens read-only desktop streams for an installation (`INV-2614`):
+    /// organisations go over `DeviceAuthenticatedTransport` + WSS, while a personal Mac resolves
+    /// its live `PersonalRelaySession` transport and `RelayMux` binary stream on each request.
+    func makeDesktopsFlow(for connection: InstallationConnection) -> ReadOnlyDesktopAgentsFlow {
+        if connection.kind == .personalMac {
+            return makePersonalDesktopsFlow()
+        }
+        let session = self.session(for: connection)
+        let transport = DeviceAuthenticatedTransport(session: session)
+        let origin = URL(string: connection.serverOriginOrRelayURL) ?? URL(string: "https://unreachable.invalid")!
+        let client = ReadOnlyDesktopClient(
+            transport: transport,
+            route: .organization(origin: origin)
+        )
+        return ReadOnlyDesktopAgentsFlow(
+            client: client,
+            transportProvider: { transport },
+            classifyError: Self.desktopProblem(from:)
+        )
+    }
+
+    /// Loads `/api/v1/agents` and opens read-only desktop streams over the personal Mac's live
+    /// `PersonalRelaySession` (`RelayMux` binary sub-streams; `INV-2614`).
+    func makePersonalDesktopsFlow() -> ReadOnlyDesktopAgentsFlow {
+        let personalSession = personal.session
+        let transport = DeferredAPITransport {
+            try await personalSession.transport()
+        }
+        let client = ReadOnlyDesktopClient(
+            transport: transport,
+            route: .personalRelay {
+                try await personalSession.relayMux()
+            }
+        )
+        return ReadOnlyDesktopAgentsFlow(
+            client: client,
+            transportProvider: { transport },
+            classifyError: Self.desktopProblem(from:)
+        )
+    }
+
+    private nonisolated static func desktopProblem(from error: Error) -> ReadOnlyDesktopAgentsFlow.Problem? {
+        if let deviceError = error as? DeviceSessionError {
+            switch deviceError {
+            case .accessRemoved:
+                return .accessRemoved
+            case .signInRequired:
+                return .notSignedIn
+            case .refused(let code, let message):
+                return .refused(code: code, message: message)
+            case .pairingOfferForAnotherServer, .unexpectedResponse:
+                return .unexpected
+            }
+        }
+        if let relayError = error as? PersonalRelaySession.SessionError {
+            switch relayError {
+            case .disconnected, .notPaired, .endpointMissing, .pairingInProgress, .pairingSuperseded:
+                return .disconnected
+            case .credentialLost:
+                return .notSignedIn
+            case .streamRefused(_, let code):
+                return .refused(code: code ?? "stream_refused", message: "")
+            case .alreadyPaired:
+                return .unexpected
+            }
+        }
+        return nil
+    }
+
     /// `POST /api/v1/auth/logout`, then everything stored for the installation is removed.
     func signOut(_ connection: InstallationConnection) {
         if connection.kind == .personalMac {
@@ -284,4 +354,15 @@ struct SignInSheet: Identifiable {
     let id = UUID()
     let flow: OrganisationSignInFlow
     var pairing: OrganisationPairingOffer?
+}
+
+/// Resolves the active `APITransport` on each call so long-lived desktop clients follow personal Mac
+/// reconnects instead of holding onto a closed relay multiplexer.
+private struct DeferredAPITransport: APITransport {
+    let provider: @Sendable () async throws -> any APITransport
+
+    func send(_ request: TransportRequest) async throws -> TransportResponse {
+        let transport = try await provider()
+        return try await transport.send(request)
+    }
 }

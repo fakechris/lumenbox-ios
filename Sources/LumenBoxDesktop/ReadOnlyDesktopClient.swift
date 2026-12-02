@@ -6,6 +6,9 @@ import LumenBoxTransport
 public enum ReadOnlyDesktopRoute: Sendable {
     case organization(origin: URL)
     case personal(relayMux: RelayMux)
+    /// Resolves the live `RelayMux` of a `PersonalRelaySession` on each watch attempt so reconnecting
+    /// to the personal Mac does not hold onto a closed multiplexer.
+    case personalRelay(@Sendable () async throws -> RelayMux)
 }
 
 public protocol ReadOnlyDesktopByteStream: Sendable {
@@ -28,6 +31,11 @@ public struct NetworkReadOnlyDesktopStreamOpener: ReadOnlyDesktopStreamOpening {
             return WebSocketReadOnlyDesktopStream(url: try ReadOnlyDesktopTicketPath.webSocketURL(origin: origin, path: path))
         case .personal(let relayMux):
             let request = try Self.relayRequest(ticket: ticket)
+            let stream = try await relayMux.openStream(request)
+            return RelayReadOnlyDesktopStream(stream: stream)
+        case .personalRelay(let muxProvider):
+            let request = try Self.relayRequest(ticket: ticket)
+            let relayMux = try await muxProvider()
             let stream = try await relayMux.openStream(request)
             return RelayReadOnlyDesktopStream(stream: stream)
         }
@@ -78,7 +86,7 @@ public struct ReadOnlyDesktopClient: Sendable {
         switch route {
         case .organization:
             _ = try ReadOnlyDesktopTicketPath.validate(ticket.path, ticket: ticket.ticket, relay: false)
-        case .personal:
+        case .personal, .personalRelay:
             _ = try ReadOnlyDesktopTicketPath.validate(ticket.relayPath, ticket: ticket.ticket, relay: true)
         }
         let stream = try await streamOpener.open(ticket: ticket, route: route)
