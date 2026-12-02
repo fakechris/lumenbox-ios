@@ -14,7 +14,7 @@ struct ConversationTimelineTests {
     }
 
     @Test("Consecutive steps, notices, and status lines fold into one capsule")
-    func consecutiveProcessFolds() {
+    func consecutiveProcessFolds() throws {
         let items = ConversationTimeline.build(from: [
             message("m-1", .steps, steps: ["Reading the notes", "", "Writing the draft"]),
             message("m-2", .notice, text: "A turn started"),
@@ -24,7 +24,7 @@ struct ConversationTimelineTests {
             message("m-6", .steps, steps: ["Packing up"]),
         ])
 
-        #expect(items.map(\.id) == ["proc:m-1", "msg:m-4", "msg:m-5", "proc:m-6"])
+        try #require(items.map(\.id) == ["proc:m-1", "msg:m-4", "msg:m-5", "proc:m-6"])
         guard case .processGroup(let first) = items[0], case .processGroup(let last) = items[3] else {
             Issue.record("the steps fold into capsules")
             return
@@ -45,24 +45,26 @@ struct ConversationTimelineTests {
     }
 
     @Test("A notice's label stands in for its words")
-    func noticeLabel() {
+    func noticeLabel() throws {
         let items = ConversationTimeline.build(from: [
             Message(id: "m-1", conversationId: "c-1", kind: .known(.notice), text: "ignored", label: "Turn 2"),
             message("m-2", .notice, text: "   "),
         ])
-        guard case .processGroup(let group) = items[0] else {
+        let first = try #require(items.first)
+        guard case .processGroup(let group) = first else {
             Issue.record("a notice folds into a capsule")
             return
         }
-        #expect(group.entries.map(\.text) == ["Turn 2"], "a blank notice is no entry")
+        #expect(items.count == 1, "a blank notice is no entry")
+        #expect(group.entries.map(\.text) == ["Turn 2"])
     }
 
     @Test("Reasoning in the agent's words goes into the capsule above the answer, which keeps only what was said")
-    func thinkingGoesIntoTheCapsule() {
+    func thinkingGoesIntoTheCapsule() throws {
         let items = ConversationTimeline.build(from: [
             message("m-1", .agent, text: "<think>\nLet me see.\n</think>\n\nThe answer is **four**.", steps: ["Checking"]),
         ])
-        #expect(items.map(\.id) == ["proc:m-1", "msg:m-1"])
+        try #require(items.map(\.id) == ["proc:m-1", "msg:m-1"])
         guard case .processGroup(let group) = items[0], case .message(let answer) = items[1] else {
             Issue.record("one capsule, then the answer")
             return
@@ -76,8 +78,34 @@ struct ConversationTimelineTests {
         #expect(answer.from == nil)
     }
 
+    @Test("A tag that held nothing is taken out all the same, and the words around it kept")
+    func emptyThinkIsNotRestored() throws {
+        let items = ConversationTimeline.build(from: [message("m-1", .agent, text: "Answer<think> </think>")])
+        try #require(items.map(\.id) == ["msg:m-1"])
+        guard case .message(let answer) = items[0] else {
+            Issue.record("no capsule for an empty thought")
+            return
+        }
+        #expect(answer.text == "Answer", "the empty tag is not put back")
+        #expect(items.count == 1)
+    }
+
+    @Test("Reasoning cut off when the turn stopped is over in the record: nothing breathes in history")
+    func cutOffReasoningIsFinishedInTheRecord() throws {
+        let items = ConversationTimeline.build(from: [message("m-1", .agent, text: "<think>Checking the file")])
+        let first = try #require(items.first)
+        guard case .processGroup(let group) = first else {
+            Issue.record("the cut-off reasoning folds into a capsule")
+            return
+        }
+        #expect(items.count == 1, "nothing was answered")
+        #expect(group.entries.map(\.text) == ["Checking the file"])
+        #expect(group.entries.allSatisfy { $0.finished }, "the record's reasoning is over, whatever its tags say")
+        #expect(!group.isActive)
+    }
+
     @Test("Words that are only reasoning, or only an aside, are the capsule and nothing else")
-    func pureReasoningIsOnlyTheCapsule() {
+    func pureReasoningIsOnlyTheCapsule() throws {
         let reasoning = ConversationTimeline.build(from: [message("m-1", .agent, text: "<think>Only thinking.</think>")])
         #expect(reasoning.map(\.id) == ["proc:m-1"])
 
@@ -86,7 +114,7 @@ struct ConversationTimelineTests {
             message("m-2", .agent, text: "The file.", aside: true, files: ["notes.md"]),
             message("m-3", .agent, text: "Beside the point.", aside: false),
         ])
-        #expect(aside.map(\.id) == ["proc:m-1", "msg:m-2", "msg:m-3"], "an aside with files is an answer")
+        try #require(aside.map(\.id) == ["proc:m-1", "msg:m-2", "msg:m-3"], "an aside with files is an answer")
         guard case .processGroup(let group) = aside[0] else {
             Issue.record("the aside folds into a capsule")
             return
@@ -95,38 +123,54 @@ struct ConversationTimelineTests {
         #expect(group.isActive == false)
     }
 
+    @Test("Steps recorded on an aside are the capsule's too")
+    func asideKeepsItsSteps() throws {
+        let items = ConversationTimeline.build(from: [message("m-1", .agent, text: "Checking", aside: true, steps: ["Read notes"])])
+        let first = try #require(items.first)
+        guard case .processGroup(let group) = first else {
+            Issue.record("the aside folds into a capsule")
+            return
+        }
+        #expect(items.count == 1)
+        #expect(group.entries.map(\.kind) == [.toolStep, .thinking])
+        #expect(group.entries.map(\.text) == ["Read notes", "Checking"], "what it did, then what it said")
+        #expect(group.latestSummary == "Checking")
+    }
+
     @Test("An answer with nothing to fold stays exactly as it was")
     func plainAnswerIsUntouched() {
         let plain = message("m-1", .agent, text: "Plain words.")
         #expect(ConversationTimeline.build(from: [plain]) == [.message(plain)])
+        let spaced = message("m-1", .agent, text: "  Plain words.  ")
+        #expect(ConversationTimeline.build(from: [spaced]) == [.message(spaced)], "untouched, spaces and all")
         let teammate = message("m-2", .teammate, text: "From a teammate.", from: "Ada")
         #expect(ConversationTimeline.build(from: [teammate]) == [.message(teammate)])
     }
 
     @Test("The person's words and the record's cards and questions are never folded")
-    func questionsAreNeverFolded() {
+    func questionsAreNeverFolded() throws {
         let question = Message(id: "m-2", conversationId: "c-1", kind: .known(.question), question: MessageQuestion(question: "Which?", options: ["A", "B"]))
         let card = Message(id: "m-3", conversationId: "c-1", kind: .known(.card), card: MessageCard(surfaceId: "s-1", a2ui: "{}"))
         let items = ConversationTimeline.build(from: [
             message("m-1", .steps, steps: ["Looking"]), question, card, message("m-4", .person, text: "A"),
         ])
-        #expect(items.map(\.id) == ["proc:m-1", "msg:m-2", "msg:m-3", "msg:m-4"])
+        try #require(items.map(\.id) == ["proc:m-1", "msg:m-2", "msg:m-3", "msg:m-4"])
         #expect(items[1] == .message(question))
         #expect(items[2] == .message(card))
     }
 
     @Test("A kind the app does not know is shown as it is, and ends the capsule before it")
-    func unknownKindIsShown() {
+    func unknownKindIsShown() throws {
         let unknown = Message(id: "m-2", conversationId: "c-1", kind: .other("mystery"), text: "?")
         let items = ConversationTimeline.build(from: [message("m-1", .steps, steps: ["Looking"]), unknown])
-        #expect(items.map(\.id) == ["proc:m-1", "msg:m-2"])
+        try #require(items.map(\.id) == ["proc:m-1", "msg:m-2"])
         #expect(items[1] == .message(unknown))
     }
 
     @Test("Steps recorded on the answer fold into the capsule above it, without reasoning")
-    func stepsOnTheAnswer() {
+    func stepsOnTheAnswer() throws {
         let items = ConversationTimeline.build(from: [message("m-1", .agent, text: "Done.", steps: ["One", "Two"])])
-        #expect(items.map(\.id) == ["proc:m-1", "msg:m-1"])
+        try #require(items.map(\.id) == ["proc:m-1", "msg:m-1"])
         guard case .processGroup(let group) = items[0], case .message(let answer) = items[1] else {
             Issue.record("one capsule, then the answer")
             return
@@ -162,15 +206,21 @@ struct ConversationTimelineTests {
 
         let leading = ConversationTimeline.splitThinking(from: "before<think>mid</think>after")
         #expect(leading == .init(thoughts: ["mid"], visibleText: "beforeafter", hasUnclosedThinking: false))
+
+        let emptyClosed = ConversationTimeline.splitThinking(from: "Answer<think> </think>")
+        #expect(emptyClosed == .init(thoughts: [], visibleText: "Answer", hasUnclosedThinking: false), "a closed tag that held nothing is no thought")
     }
 
-    @Test("Reasoning still streaming is kept, and marked as not finished")
+    @Test("Reasoning still streaming is kept as the last thought, blank or not, and marked as not finished")
     func unclosedThinking() {
         let split = ConversationTimeline.splitThinking(from: "<think>still going")
         #expect(split == .init(thoughts: ["still going"], visibleText: "", hasUnclosedThinking: true))
 
-        let empty = ConversationTimeline.splitThinking(from: "<think>   ")
-        #expect(empty == .init(thoughts: [], visibleText: "", hasUnclosedThinking: true), "nothing to show yet, but not finished")
+        let blank = ConversationTimeline.splitThinking(from: "<think>   ")
+        #expect(blank == .init(thoughts: [""], visibleText: "", hasUnclosedThinking: true), "nothing said yet, but a thought is open")
+
+        let afterOne = ConversationTimeline.splitThinking(from: "<think>Done.</think><think> ")
+        #expect(afterOne == .init(thoughts: ["Done.", ""], visibleText: "", hasUnclosedThinking: true), "the open tail is the last thought, so the closed one before it is over")
     }
 
     // MARK: - The turn under way
@@ -224,6 +274,13 @@ struct ConversationTimelineTests {
         #expect(open.group?.entries.map(\.text) == ["Let me see.", "and again"])
         #expect(open.group?.entries.map(\.finished) == [true, false], "the open one is still streaming")
         #expect(open.group?.isActive == true)
+
+        // An open tail that says nothing yet: the capsule breathes over a blank line, and the
+        // closed thought before it is over.
+        live.text = "<think>Done.</think><think> "
+        let blankTail = ConversationTimeline.liveProcessGroup(from: live, isWorking: true)
+        #expect(blankTail.group?.entries.map(\.finished) == [true, false])
+        #expect(blankTail.group?.isActive == true)
     }
 
     // MARK: - The capsule
@@ -242,6 +299,23 @@ struct ConversationTimelineTests {
         let blank = ProcessGroup(id: "p", entries: [ProcessEntry(id: "a", kind: .thinking, text: " \n", finished: true)])
         #expect(blank.latestSummary.isEmpty, "a blank line is no summary")
         #expect(blank.thinkingCount == 1)
+    }
+
+    @Test("As it stood: the steps of a turn the host left off, with nothing under way")
+    func asItStood() {
+        var live = ConversationFlow.Live()
+        live.steps = [.init(phrase: "Reading the notes", ended: true, ok: true), .init(phrase: "Packing up")]
+        live.text = "<think>Let me see.</think>Partly said<think>and more"
+        let result = ConversationTimeline.liveProcessGroup(from: live, isWorking: true)
+        let standing = result.group?.asItStood()
+        #expect(standing?.isActive == false, "nothing breathes while the host is out of reach")
+        #expect(standing?.entries.map(\.finished) == [true, true, true, true])
+        #expect(standing?.entries.map(\.ok) == [true, nil, nil, nil], "a step cut off was neither done nor failed")
+        #expect(standing?.entries.map(\.text) == result.group?.entries.map(\.text), "what was done is still shown")
+        #expect(standing?.id == result.group?.id)
+
+        let finished = ProcessGroup(id: "p", entries: [ProcessEntry(id: "a", kind: .toolStep, text: "done", finished: true, ok: false)], sourceMessageIDs: ["m-1"])
+        #expect(finished.asItStood() == finished, "a group with nothing under way is already as it stood")
     }
 
     @Test("A timeline item is known by its message or its capsule")
@@ -305,28 +379,62 @@ struct ConversationScrollAnchorTests {
     }
 }
 
-/// The machine's hold, by hand: each wait is recorded and released when the test says so, and a
-/// wait that was cancelled is still released, so the test can prove the cancellation counts.
+/// The machine's hold, by hand: each wait is recorded and released when the test says so; a wait
+/// that was cancelled is still released, so the test can prove the cancellation counts; and the
+/// fixture is closed when the test ends, whatever it reached, so no hold is left waiting.
 private final class HeldSleep: @unchecked Sendable {
+    private enum Failure: Error { case waitFailed }
+
     private let lock = NSLock()
+    private var recorded: [TimeInterval] = []
     private var waits: [CheckedContinuation<Void, any Error>] = []
-    private(set) var durations: [TimeInterval] = []
+    private var closed = false
+
+    /// The durations asked for so far.
+    var durations: [TimeInterval] {
+        lock.lock()
+        defer { lock.unlock() }
+        return recorded
+    }
 
     func sleep(_ duration: TimeInterval) async throws {
-        try await withCheckedThrowingContinuation { continuation in
+        try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, any Error>) in
             lock.lock()
-            durations.append(duration)
+            if closed {
+                lock.unlock()
+                continuation.resume(throwing: CancellationError())
+                return
+            }
+            recorded.append(duration)
             waits.append(continuation)
             lock.unlock()
         }
     }
 
+    /// Lets every wait run out.
     func releaseAll() {
+        resumeAll { $0.resume() }
+    }
+
+    /// Fails every wait, as a sleeper that broke would, without the task being cancelled.
+    func failAll() {
+        resumeAll { $0.resume(throwing: Failure.waitFailed) }
+    }
+
+    /// Ends the waits that stand and turns away any that come after.
+    func close() {
+        lock.lock()
+        closed = true
+        lock.unlock()
+        releaseAll()
+    }
+
+    private func resumeAll(_ resume: (CheckedContinuation<Void, any Error>) -> Void) {
         lock.lock()
         let pending = waits
         waits = []
         lock.unlock()
-        pending.forEach { $0.resume() }
+        pending.forEach(resume)
     }
 }
 
@@ -336,6 +444,7 @@ struct HonestWorkingStateMachineTests {
     @Test("Working only while the host is reachable and a turn runs; out of reach, the banner says so")
     func workingOnlyWhileRunning() {
         let held = HeldSleep()
+        defer { held.close() }
         let machine = HonestWorkingStateMachine(sleep: { try await held.sleep($0) })
         #expect(machine.phase == .idle)
         #expect(!machine.isWorkingIndicatorVisible && !machine.isOfflineBannerVisible)
@@ -359,6 +468,7 @@ struct HonestWorkingStateMachineTests {
     @Test("A host that drops or sleeps while a turn runs stops the indicator at once, with no hold")
     func offlineAtOnce() {
         let held = HeldSleep()
+        defer { held.close() }
         let machine = HonestWorkingStateMachine(sleep: { try await held.sleep($0) })
         machine.update(isHostReachable: true, isTurnRunning: true)
         machine.update(isHostReachable: false, isTurnRunning: true)
@@ -382,6 +492,7 @@ struct HonestWorkingStateMachineTests {
     @Test("A turn that ends while the host is reachable holds 2.5 seconds, then settles")
     func holdsThenSettles() async throws {
         let held = HeldSleep()
+        defer { held.close() }
         let machine = HonestWorkingStateMachine(sleep: { try await held.sleep($0) })
         machine.update(isHostReachable: true, isTurnRunning: true)
         machine.update(isHostReachable: true, isTurnRunning: false)
@@ -392,9 +503,10 @@ struct HonestWorkingStateMachineTests {
         #expect(held.durations == [HonestWorkingStateMachine.defaultHoldDuration])
         #expect(HonestWorkingStateMachine.defaultHoldDuration == 2.5)
         #expect(machine.phase == .settling, "until the hold is over")
+        #expect(machine.finishedHolds == 0)
 
         held.releaseAll()
-        await settle()
+        try await holdRanOut(machine, count: 1)
         #expect(machine.phase == .idle)
         #expect(!machine.isWorkingIndicatorVisible)
     }
@@ -402,6 +514,7 @@ struct HonestWorkingStateMachineTests {
     @Test("The hold is cancelled when the host drops, and its end changes nothing after that")
     func droppedHoldChangesNothing() async throws {
         let held = HeldSleep()
+        defer { held.close() }
         let machine = HonestWorkingStateMachine(sleep: { try await held.sleep($0) })
         machine.update(isHostReachable: true, isTurnRunning: true)
         machine.update(isHostReachable: true, isTurnRunning: false)
@@ -412,7 +525,7 @@ struct HonestWorkingStateMachineTests {
         #expect(machine.phase == .offline)
         // Released late, as a cancelled sleep that already returned would be.
         held.releaseAll()
-        await settle()
+        try await holdRanOut(machine, count: 1)
         #expect(machine.phase == .offline, "a hold that was cancelled does not settle to idle")
         #expect(machine.isOfflineBannerVisible)
     }
@@ -420,6 +533,7 @@ struct HonestWorkingStateMachineTests {
     @Test("A turn that starts again during the hold goes back to working, and its hold begins anew")
     func workingAgainDuringHold() async throws {
         let held = HeldSleep()
+        defer { held.close() }
         let machine = HonestWorkingStateMachine(sleep: { try await held.sleep($0) })
         machine.update(isHostReachable: true, isTurnRunning: true)
         machine.update(isHostReachable: true, isTurnRunning: false)
@@ -429,20 +543,22 @@ struct HonestWorkingStateMachineTests {
 
         // The first hold is released late: it must not settle the machine out of its new turn.
         held.releaseAll()
-        await settle()
+        try await holdRanOut(machine, count: 1)
         #expect(machine.phase == .working)
 
         machine.update(isHostReachable: true, isTurnRunning: false)
         #expect(machine.phase == .settling)
         try await holdStarted(held, count: 2)
         held.releaseAll()
-        await settle()
+        try await holdRanOut(machine, count: 2)
         #expect(machine.phase == .idle)
+        #expect(held.durations.count == 2)
     }
 
     @Test("Leaving the screen stops the indicator, and a hold that was under way ends nothing")
     func stopCancelsTheHold() async throws {
         let held = HeldSleep()
+        defer { held.close() }
         let machine = HonestWorkingStateMachine(sleep: { try await held.sleep($0) })
         machine.update(isHostReachable: true, isTurnRunning: true)
         machine.update(isHostReachable: true, isTurnRunning: false)
@@ -450,8 +566,26 @@ struct HonestWorkingStateMachineTests {
         machine.stop()
         #expect(machine.phase == .idle)
         held.releaseAll()
-        await settle()
+        try await holdRanOut(machine, count: 1)
         #expect(machine.phase == .idle)
+    }
+
+    @Test("A wait that fails while its hold still stands ends the hold: the indicator does not stay on")
+    func failedWaitSettles() async throws {
+        let held = HeldSleep()
+        defer { held.close() }
+        let machine = HonestWorkingStateMachine(sleep: { try await held.sleep($0) })
+        machine.update(isHostReachable: true, isTurnRunning: true)
+        machine.update(isHostReachable: true, isTurnRunning: false)
+        try await holdStarted(held)
+        held.failAll()
+        try await holdRanOut(machine, count: 1)
+        #expect(machine.phase == .idle)
+        #expect(!machine.isWorkingIndicatorVisible, "not stuck settling")
+
+        // And the machine still works after.
+        machine.update(isHostReachable: true, isTurnRunning: true)
+        #expect(machine.phase == .working)
     }
 
     @Test("With no hold to give, a turn that ends settles at once")
@@ -463,14 +597,22 @@ struct HonestWorkingStateMachineTests {
     }
 
     @Test("Told nothing changed, a settling machine keeps settling and an idle one stays idle")
-    func repeatedUpdates() {
-        let machine = HonestWorkingStateMachine()
+    func repeatedUpdates() async throws {
+        let held = HeldSleep()
+        defer { held.close() }
+        let machine = HonestWorkingStateMachine(sleep: { try await held.sleep($0) })
         machine.update(isHostReachable: true, isTurnRunning: false)
         #expect(machine.phase == .idle)
         machine.update(isHostReachable: true, isTurnRunning: false)
         #expect(machine.phase == .idle)
         machine.update(isHostReachable: false, isTurnRunning: false)
         #expect(machine.phase == .offline)
+        machine.update(isHostReachable: true, isTurnRunning: true)
+        machine.update(isHostReachable: true, isTurnRunning: false)
+        try await holdStarted(held)
+        machine.update(isHostReachable: true, isTurnRunning: false)
+        #expect(machine.phase == .settling, "the wind-down runs its course")
+        #expect(held.durations.count == 1, "and is not begun again")
     }
 
     /// Runs the main actor until the machine has asked for its `count`th hold.
@@ -478,9 +620,10 @@ struct HonestWorkingStateMachineTests {
         try await waitUntil { held.durations.count >= count }
     }
 
-    /// Lets a released hold run out on the main actor.
-    private func settle() async {
-        for _ in 0..<20 { await Task.yield() }
+    /// Runs the main actor until `count` holds have run out — settled or cut short — so that
+    /// what a hold left behind has happened by the time the test looks.
+    private func holdRanOut(_ machine: HonestWorkingStateMachine, count: Int) async throws {
+        try await waitUntil { machine.finishedHolds >= count }
     }
 }
 
@@ -504,6 +647,30 @@ struct MarkdownBlockParserTests {
         #expect(MarkdownBlockParser.parse("```txt\n```") == [.code(language: "txt", code: "")])
     }
 
+    @Test("A fence closes on its own marker, as long, with nothing after it")
+    func fenceClosingRule() {
+        // A longer fence holds a shorter one inside it.
+        #expect(MarkdownBlockParser.parse("````md\n```js\ninner\n```\n````\nafter") == [
+            .code(language: "md", code: "```js\ninner\n```"),
+            .prose("after"),
+        ])
+        // Tildes are fences too, and a backtick line does not close a tilde one.
+        #expect(MarkdownBlockParser.parse("~~~swift\nlet a = `x`\n~~~\nafter") == [
+            .code(language: "swift", code: "let a = `x`"),
+            .prose("after"),
+        ])
+        #expect(MarkdownBlockParser.parse("~~~\n```\nstill inside\n~~~") == [.code(language: nil, code: "```\nstill inside")])
+        // A closing marker with words after it is a code line, and the fence runs on.
+        #expect(MarkdownBlockParser.parse("```\ncode\n``` not a close\n```\nafter") == [
+            .code(language: nil, code: "code\n``` not a close"),
+            .prose("after"),
+        ])
+        // What follows a backtick fence has no backtick in it: this line is prose.
+        #expect(MarkdownBlockParser.parse("`` ` ``\nplain") == [.prose("`` ` ``\nplain")])
+        // Two marks are not a fence.
+        #expect(MarkdownBlockParser.parse("``\nplain") == [.prose("``\nplain")])
+    }
+
     @Test("What is inside a fence is not read as Markdown")
     func fenceContentsAreKept() {
         let blocks = MarkdownBlockParser.parse("```\n| a | b |\n|---|---|\n```\n```md\n# not a heading\n```")
@@ -511,6 +678,18 @@ struct MarkdownBlockParserTests {
             .code(language: nil, code: "| a | b |\n|---|---|"),
             .code(language: "md", code: "# not a heading"),
         ])
+    }
+
+    @Test("Lines are split as written, whether the text ends them with LF, CRLF, or CR")
+    func lineEndings() {
+        let expected: [MarkdownBlockParser.Block] = [
+            .prose("Before"),
+            .code(language: "swift", code: "let x = 1"),
+            .prose("After"),
+        ]
+        #expect(MarkdownBlockParser.parse("Before\r\n```swift\r\nlet x = 1\r\n```\r\nAfter") == expected)
+        #expect(MarkdownBlockParser.parse("Before\r```swift\rlet x = 1\r```\rAfter") == expected)
+        #expect(MarkdownBlockParser.parse("a\r\n| b | c |\r\n|---|---|\r\n| 1 | 2 |") == [.prose("a"), .table(headers: ["b", "c"], rows: [["1", "2"]])])
     }
 
     @Test("A pipe table with its alignment row, escaped pipes, and rows made even")
@@ -542,12 +721,43 @@ struct MarkdownBlockParserTests {
         ])
     }
 
+    @Test("The delimiter row takes one dash, with its colons; and no less than that")
+    func delimiterRow() {
+        #expect(MarkdownBlockParser.parse("| a | b |\n|:-:|---:|\n| 1 | 2 |") == [
+            .table(headers: ["a", "b"], rows: [["1", "2"]]),
+        ])
+        #expect(MarkdownBlockParser.parse("| a | b |\n| - x | - |") == [.prose("| a | b |\n| - x | - |")], "a dash, and only dashes")
+        #expect(MarkdownBlockParser.parse("| a | b |\n| :: | - |") == [.prose("| a | b |\n| :: | - |")], "colons alone are no dashes")
+        #expect(MarkdownBlockParser.parse("| a | b |\n| - | - | - |") == [.prose("| a | b |\n| - | - | - |")], "as many as the headers")
+        #expect(MarkdownBlockParser.parse("only one\n|---|---|") == [.prose("only one\n|---|---|")], "a header has two cells")
+    }
+
     @Test("Pipes without a delimiter row under them are prose")
     func notATable() {
         #expect(MarkdownBlockParser.parse("| a | b |\na | b") == [.prose("| a | b |\na | b")])
-        #expect(MarkdownBlockParser.parse("| a | b |\n| - | - |") == [.prose("| a | b |\n| - | - |")], "a delimiter is three dashes at least")
-        #expect(MarkdownBlockParser.parse("| a | b | c |\n|---|---|") == [.prose("| a | b | c |\n|---|---|")], "as many as the headers")
-        #expect(MarkdownBlockParser.parse("only one\n|---|---|") == [.prose("only one\n|---|---|")])
+    }
+
+    @Test("A paragraph that follows a table without a blank line stays prose")
+    func proseAfterTableStaysProse() {
+        #expect(MarkdownBlockParser.parse("| a | b |\n|---|---|\n| 1 | 2 |\nOnly one\nMore words") == [
+            .table(headers: ["a", "b"], rows: [["1", "2"]]),
+            .prose("Only one\nMore words"),
+        ])
+        #expect(MarkdownBlockParser.parse("| a | b |\n|---|---|\n| 1 | 2 |\n```\ncode\n```") == [
+            .table(headers: ["a", "b"], rows: [["1", "2"]]),
+            .code(language: nil, code: "code"),
+        ], "a fence ends the table")
+    }
+
+    @Test("Backslashes are the cell's own unless they escape a pipe")
+    func backslashesInCells() {
+        #expect(MarkdownBlockParser.parse("| Path | Note |\n|---|---|\n| C:\\temp\\notes | a \\| b |\n| two \\\\ | end \\|") == [
+            .table(headers: ["Path", "Note"], rows: [["C:\\temp\\notes", "a | b"], ["two \\\\", "end |"]]),
+        ], "a path keeps its backslashes; an escaped pipe is the cell's, at the end too")
+        // Two backslashes before a pipe: the pipe is a separator, and both backslashes stay.
+        #expect(MarkdownBlockParser.parse("| a \\\\| b |\n|---|---|\n| 1 | 2 |") == [
+            .table(headers: ["a \\\\", "b"], rows: [["1", "2"]]),
+        ])
     }
 
     @Test("Nothing in, nothing out; whitespace alone is no block")

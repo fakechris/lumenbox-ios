@@ -6,20 +6,21 @@ import SwiftUI
 /// breathes; one that ended shows whether it went well.
 struct ProcessCapsule: View {
     let group: ProcessGroup
+    /// The capsules open, kept by the screen: opened by hand or by a search hit, closed by either.
     @Binding var expandedGroups: Set<String>
-    @State private var expanded = false
 
-    private var isOpen: Bool { expanded || expandedGroups.contains(group.id) }
+    private var isOpen: Bool { expandedGroups.contains(group.id) }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
             Button {
                 ChatHaptics.tap()
-                withAnimation(.easeInOut(duration: 0.22)) { expanded.toggle() }
-                if expanded {
-                    expandedGroups.insert(group.id)
-                } else {
-                    expandedGroups.remove(group.id)
+                withAnimation(.easeInOut(duration: 0.22)) {
+                    if expandedGroups.contains(group.id) {
+                        expandedGroups.remove(group.id)
+                    } else {
+                        expandedGroups.insert(group.id)
+                    }
                 }
             } label: {
                 HStack(spacing: 6) {

@@ -152,7 +152,10 @@ struct ConversationScreen: View {
     }
 
     private var liveProcess: (group: ProcessGroup?, visibleText: String) {
-        ConversationTimeline.liveProcessGroup(from: flow.live, isWorking: working.phase == .working)
+        var result = ConversationTimeline.liveProcessGroup(from: flow.live, isWorking: working.phase == .working)
+        // Out of reach, nothing is under way: the steps are shown as they stood, without the breath.
+        if !hostIsReachable { result.group = result.group?.asItStood() }
+        return result
     }
 
     private var searchMatches: [ConversationSearch.Match] {
@@ -172,8 +175,11 @@ struct ConversationScreen: View {
 
     var body: some View {
         ScrollViewReader { proxy in
-            timelineList(proxy)
-                .onAppear { scrollProxy = proxy }
+            // The list's own height, against which the bottom sentinel is measured.
+            GeometryReader { viewport in
+                timelineList(proxy, viewportHeight: viewport.size.height)
+            }
+            .onAppear { scrollProxy = proxy }
         }
         .overlay(alignment: .bottom) { jumpToBottom }
         .overlay {
@@ -213,6 +219,9 @@ struct ConversationScreen: View {
             }
         }
         .task {
+            ChatHaptics.prepare()
+            // What the record already holds is not news; only what comes after it is.
+            lastKnownMessageID = flow.messages.last?.id
             await flow.start()
             list.markRead(flow.conversationId)
             updateWorking()
@@ -235,7 +244,10 @@ struct ConversationScreen: View {
         }
     }
 
-    private func timelineList(_ proxy: ScrollViewProxy) -> some View {
+    /// The list's coordinate space, in which the bottom sentinel is measured.
+    private static let timelineSpace = "timeline"
+
+    private func timelineList(_ proxy: ScrollViewProxy, viewportHeight: CGFloat) -> some View {
         List {
             if flow.hasOlder {
                 Section {
@@ -260,32 +272,31 @@ struct ConversationScreen: View {
                 AgentWordsView(text: liveProcess.visibleText, files: nil, from: nil)
                     .id("live:text")
             }
-            ForEach(flow.echoes) { echo in
-                MessageView(message: echo, flow: flow)
-                    .id("echo:" + echo.id)
-            }
             ForEach(flow.pending) { pending in
                 PendingView(pending: pending, flow: flow) { restore(pending) }
                     .id("pending:" + pending.id)
             }
             // Whether the list stands at its bottom: the sentinel sits under the last row, so it
-            // is on screen only while the person reads the newest words.
+            // is in the list's viewport only while the person reads the newest words.
             GeometryReader { geometry in
                 Color.clear.preference(
                     key: ConversationBottomPreferenceKey.self,
-                    value: geometry.frame(in: .global).maxY <= UIScreen.main.bounds.height + 24
+                    value: geometry.frame(in: .named(Self.timelineSpace)).maxY <= viewportHeight + 24
                 )
             }
             .frame(height: 1)
             .id("bottom")
         }
+        .coordinateSpace(.named(Self.timelineSpace))
         .onChange(of: flow.messages.last?.id) { _, _ in
             feelNewQuestions()
             follow(proxy)
         }
         .onChange(of: flow.echoes.count) { _, _ in follow(proxy) }
-        .onChange(of: flow.pending.last?.id) { _, id in
-            if id != nil { anchor.userSentMessage() }
+        .onChange(of: flow.pending.map(\.id)) { old, new in
+            // One's own words just queued bring the person back to the bottom; one that the server
+            // took and removed does not pull them away from what they are reading.
+            if new.count > old.count { anchor.userSentMessage() }
             follow(proxy)
         }
         .onChange(of: flow.live.text) { old, new in
@@ -374,17 +385,19 @@ struct ConversationScreen: View {
     }
 
     /// The honest word on the connection: offline or asleep at once, working while a turn really
-    /// runs, and a smooth 2.5s hold after it ends.
+    /// runs, and a smooth 2.5s hold after it ends. The search shows whatever the connection says:
+    /// what is already read can be searched without the host.
     private var statusBanner: some View {
-        Group {
+        VStack(spacing: 0) {
+            if searching {
+                searchBanner
+            }
             if working.isOfflineBannerVisible {
                 if hostIsSleeping {
                     offlineBanner("The Mac is asleep. Nothing moves until it is back.", systemImage: "moon.zzz")
                 } else {
                     offlineBanner("Not connected. Nothing moves until the line is back.", systemImage: "wifi.slash")
                 }
-            } else if searching {
-                searchBanner
             } else if working.phase == .working {
                 HStack(spacing: 6) {
                     BreathingDot()
@@ -715,9 +728,11 @@ final class VoiceMemo {
 
 // MARK: - Messages
 
-/// Whether the list's bottom sentinel is on screen, so the person is reading the newest words.
+/// Whether the list's bottom sentinel is in the list's viewport, so the person is reading the
+/// newest words. `false` is the identity of the OR it is reduced with: a sentinel out of view, or
+/// none in view at all, says "not at the bottom"; where the person starts out is the anchor's.
 struct ConversationBottomPreferenceKey: PreferenceKey {
-    static let defaultValue: Bool = true
+    static let defaultValue: Bool = false
     static func reduce(value: inout Bool, nextValue: () -> Bool) {
         value = value || nextValue()
     }

@@ -63,6 +63,18 @@ public struct ProcessGroup: Identifiable, Equatable, Sendable {
             .replacingOccurrences(of: "\n", with: " ")
             .trimmingCharacters(in: .whitespacesAndNewlines)
     }
+
+    /// The same group with nothing under way, for when the host is out of reach and nothing
+    /// moves: what was being done is shown as it stood, without the breath.
+    public func asItStood() -> ProcessGroup {
+        ProcessGroup(
+            id: id,
+            entries: entries.map { entry in
+                entry.finished ? entry : ProcessEntry(id: entry.id, kind: entry.kind, text: entry.text, finished: true, ok: nil)
+            },
+            sourceMessageIDs: sourceMessageIDs
+        )
+    }
 }
 
 /// One visual row of the conversation timeline after process coalescing (`INV-2281`).
@@ -97,6 +109,10 @@ public enum ConversationTimeline {
 
     /// Extracts `<think>…</think>` segments from agent text (including an unclosed `<think>` tail
     /// while tokens are still streaming) so reasoning stays inside the collapsed process capsule.
+    ///
+    /// A closed block counts as a thought when it says something. The open tail, when there is
+    /// one, is always the last thought — blank or not — so that `hasUnclosedThinking` means
+    /// exactly "the last thought is still streaming".
     public static func splitThinking(from text: String) -> ThinkingSplit {
         let openTag = "<think>"
         let closeTag = "</think>"
@@ -121,8 +137,7 @@ public enum ConversationTimeline {
                 if !thought.isEmpty { thoughts.append(thought) }
                 cursor = closeRange.upperBound
             } else {
-                let thought = text[bodyStart...].trimmingCharacters(in: .whitespacesAndNewlines)
-                if !thought.isEmpty { thoughts.append(thought) }
+                thoughts.append(text[bodyStart...].trimmingCharacters(in: .whitespacesAndNewlines))
                 unclosed = true
                 break
             }
@@ -130,6 +145,15 @@ public enum ConversationTimeline {
 
         let cleanedVisible = visible.trimmingCharacters(in: .whitespacesAndNewlines)
         return ThinkingSplit(thoughts: thoughts, visibleText: cleanedVisible, hasUnclosedThinking: unclosed)
+    }
+
+    /// The steps recorded on a message, as entries of a capsule.
+    private static func stepEntries(of message: Message) -> [ProcessEntry] {
+        (message.steps ?? []).enumerated().compactMap { index, line in
+            let trimmed = line.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !trimmed.isEmpty else { return nil }
+            return ProcessEntry(id: "\(message.id):step:\(index)", kind: .toolStep, text: trimmed, finished: true, ok: true)
+        }
     }
 
     /// Coalesces consecutive reasoning/tool/notice/status messages into single collapsed process
@@ -166,12 +190,7 @@ public enum ConversationTimeline {
         for message in all {
             switch message.kind {
             case .known(.steps):
-                let steps = (message.steps ?? []).enumerated().compactMap { index, line -> ProcessEntry? in
-                    let trimmed = line.trimmingCharacters(in: .whitespacesAndNewlines)
-                    guard !trimmed.isEmpty else { return nil }
-                    return ProcessEntry(id: "\(message.id):step:\(index)", kind: .toolStep, text: trimmed, finished: true, ok: true)
-                }
-                appendToBuffer(messageID: message.id, entries: steps)
+                appendToBuffer(messageID: message.id, entries: stepEntries(of: message))
 
             case .known(.notice):
                 let label = (message.label ?? message.text ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
@@ -192,41 +211,36 @@ public enum ConversationTimeline {
             case .known(.agent):
                 let rawText = message.text ?? ""
                 let hasFiles = !(message.files ?? []).isEmpty
-                // An `aside == true` agent message without files is commentary beside tool steps.
+                let split = splitThinking(from: rawText)
+
+                // The recorded steps and the reasoning go into the capsule above the answer.
+                // Reasoning in the record is over, whatever its tags say: nothing here is under way.
+                var extracted = stepEntries(of: message)
+                for (index, thought) in split.thoughts.enumerated() where !thought.isEmpty {
+                    extracted.append(ProcessEntry(id: "\(message.id):think:\(index)", kind: .thinking, text: thought, finished: true))
+                }
+
+                // An `aside` without files is commentary beside tool steps: the capsule holds it,
+                // with any steps recorded on it, and there is no answer row.
                 if message.aside == true, !hasFiles {
-                    let trimmed = rawText.trimmingCharacters(in: .whitespacesAndNewlines)
-                    if !trimmed.isEmpty {
-                        appendToBuffer(messageID: message.id, entries: [
-                            ProcessEntry(id: "\(message.id):aside", kind: .thinking, text: trimmed, finished: true),
-                        ])
+                    let commentary = split.visibleText.trimmingCharacters(in: .whitespacesAndNewlines)
+                    if !commentary.isEmpty {
+                        extracted.append(ProcessEntry(id: "\(message.id):aside", kind: .thinking, text: commentary, finished: true))
                     }
+                    appendToBuffer(messageID: message.id, entries: extracted)
                     continue
                 }
 
-                // Stand-in messages may carry recorded steps alongside their text; pull steps and
-                // any embedded `<think>` blocks into the collapsed process capsule above the answer.
-                var extracted: [ProcessEntry] = []
-                if let steps = message.steps, !steps.isEmpty {
-                    for (index, line) in steps.enumerated() {
-                        let trimmed = line.trimmingCharacters(in: .whitespacesAndNewlines)
-                        if !trimmed.isEmpty {
-                            extracted.append(ProcessEntry(id: "\(message.id):step:\(index)", kind: .toolStep, text: trimmed, finished: true, ok: true))
-                        }
-                    }
-                }
-                let split = splitThinking(from: rawText)
-                for (index, thought) in split.thoughts.enumerated() {
-                    extracted.append(ProcessEntry(id: "\(message.id):think:\(index)", kind: .thinking, text: thought, finished: !split.hasUnclosedThinking))
-                }
                 appendToBuffer(messageID: message.id, entries: extracted)
 
-                let hasVisibleText = !split.visibleText.isEmpty
-                if !hasVisibleText && !hasFiles && !extracted.isEmpty {
+                if split.visibleText.isEmpty && !hasFiles && !extracted.isEmpty {
                     // Pure reasoning/steps message: keep it coalesced in the process capsule.
                     continue
                 }
                 flushBuffer()
-                if split.thoughts.isEmpty && (message.steps?.isEmpty ?? true) {
+                // The message as it was, when nothing was taken out of it; else its visible words.
+                // A tag that held nothing was still taken out: it is not put back.
+                if split.visibleText == rawText, message.steps?.isEmpty ?? true {
                     items.append(.message(message))
                 } else {
                     items.append(.message(Message(
@@ -274,12 +288,13 @@ public enum ConversationTimeline {
             ))
         }
         for (index, thought) in split.thoughts.enumerated() {
-            let isLast = index == split.thoughts.count - 1
+            // The open tail, when there is one, is the last thought (`splitThinking`).
+            let isOpen = index == split.thoughts.count - 1 && split.hasUnclosedThinking
             entries.append(ProcessEntry(
                 id: "live:think:\(index)",
                 kind: .thinking,
                 text: thought,
-                finished: !(isLast && split.hasUnclosedThinking)
+                finished: !isOpen
             ))
         }
         if entries.isEmpty, isWorking, split.visibleText.isEmpty {
@@ -380,6 +395,8 @@ public final class HonestWorkingStateMachine {
     public static let defaultHoldDuration: TimeInterval = 2.5
 
     public private(set) var phase: Phase = .idle
+    /// How many holds have run out, settled or cut short: what a test can wait for.
+    public private(set) var finishedHolds = 0
     public var isWorkingIndicatorVisible: Bool { phase == .working || phase == .settling }
     public var isOfflineBannerVisible: Bool { phase == .offline || phase == .sleeping }
 
@@ -446,16 +463,16 @@ public final class HonestWorkingStateMachine {
         let duration = holdDuration
         let sleep = self.sleep
         holdTask = Task { [weak self] in
-            do {
-                try await sleep(duration)
-            } catch {
-                return
-            }
-            guard !Task.isCancelled, let self else { return }
-            guard self.generation == current else { return }
-            guard self.lastReachable, !self.lastRunning, self.phase == .settling else { return }
+            // A wait that failed ended the hold as well; only one cancelled is left alone, and a
+            // hold that was replaced or cut short has nothing more to say (`generation`).
+            try? await sleep(duration)
+            guard let self else { return }
+            self.finishedHolds += 1
+            guard !Task.isCancelled, self.generation == current else { return }
             self.holdTask = nil
-            self.phase = .idle
+            if self.lastReachable, !self.lastRunning, self.phase == .settling {
+                self.phase = .idle
+            }
         }
     }
 
@@ -477,8 +494,41 @@ public enum MarkdownBlockParser {
         case table(headers: [String], rows: [[String]])
     }
 
+    /// A code fence: a run of backticks or tildes, three or more, with the block's language
+    /// after it. It closes on the same marker, as long, with nothing but whitespace after it
+    /// (GFM), so a block that holds a shorter fence keeps it.
+    private struct Fence: Equatable {
+        let marker: Character
+        let length: Int
+        let language: String?
+
+        /// The fence a line opens, if it opens one.
+        static func opening(_ line: String) -> Fence? {
+            let trimmed = line.trimmingCharacters(in: .whitespaces)
+            guard let marker = trimmed.first, marker == "`" || marker == "~" else { return nil }
+            let run = trimmed.prefix { $0 == marker }
+            guard run.count >= 3 else { return nil }
+            let info = trimmed.dropFirst(run.count).trimmingCharacters(in: .whitespaces)
+            // What follows a backtick fence has no backtick in it.
+            guard marker != "`" || !info.contains("`") else { return nil }
+            return Fence(marker: marker, length: run.count, language: info.isEmpty ? nil : info)
+        }
+
+        func isClosed(by line: String) -> Bool {
+            let trimmed = line.trimmingCharacters(in: .whitespaces)
+            guard trimmed.first == marker else { return false }
+            let run = trimmed.prefix { $0 == marker }
+            return run.count >= length && trimmed.dropFirst(run.count).allSatisfy { $0 == " " || $0 == "\t" }
+        }
+    }
+
     public static func parse(_ text: String) -> [Block] {
-        let lines = text.split(separator: "\n", omittingEmptySubsequences: false).map(String.init)
+        // Lines as written, whether the text ends them with LF, CRLF, or CR.
+        let lines = text
+            .replacingOccurrences(of: "\r\n", with: "\n")
+            .replacingOccurrences(of: "\r", with: "\n")
+            .split(separator: "\n", omittingEmptySubsequences: false)
+            .map(String.init)
         var blocks: [Block] = []
         var proseLines: [String] = []
         var index = 0
@@ -493,29 +543,22 @@ public enum MarkdownBlockParser {
 
         while index < lines.count {
             let line = lines[index]
-            let trimmed = line.trimmingCharacters(in: .whitespaces)
 
-            // 1. Fenced code block (` ```lang `).
-            if trimmed.hasPrefix("```") {
+            // 1. A fenced code block.
+            if let fence = Fence.opening(line) {
                 flushProse()
-                let langRaw = trimmed.dropFirst(3).trimmingCharacters(in: .whitespaces)
-                let language = langRaw.isEmpty ? nil : langRaw
                 var codeLines: [String] = []
                 index += 1
-                while index < lines.count {
-                    let candidate = lines[index]
-                    if candidate.trimmingCharacters(in: .whitespaces).hasPrefix("```") {
-                        index += 1
-                        break
-                    }
-                    codeLines.append(candidate)
+                while index < lines.count, !fence.isClosed(by: lines[index]) {
+                    codeLines.append(lines[index])
                     index += 1
                 }
-                blocks.append(.code(language: language, code: codeLines.joined(separator: "\n")))
+                index = min(index + 1, lines.count)
+                blocks.append(.code(language: fence.language, code: codeLines.joined(separator: "\n")))
                 continue
             }
 
-            // 2. GFM pipe table: header row + delimiter row (`| --- | :---: |`).
+            // 2. GFM pipe table: header row + delimiter row (`| --- | :---: |`), then rows.
             if index + 1 < lines.count,
                let headers = parseTableRow(line),
                headers.count >= 2,
@@ -524,9 +567,10 @@ public enum MarkdownBlockParser {
                 index += 2
                 var rows: [[String]] = []
                 while index < lines.count {
+                    // A blank line, a fence, or a line without a pipe ends the table: a paragraph
+                    // that follows a table without a blank line stays prose, as it reads.
                     let rowLine = lines[index]
-                    let rowTrimmed = rowLine.trimmingCharacters(in: .whitespaces)
-                    if rowTrimmed.isEmpty || rowTrimmed.hasPrefix("```") { break }
+                    if rowLine.trimmingCharacters(in: .whitespaces).isEmpty || Fence.opening(rowLine) != nil { break }
                     guard let cells = parseTableRow(rowLine) else { break }
                     rows.append(normalize(cells, count: headers.count))
                     index += 1
@@ -551,41 +595,48 @@ public enum MarkdownBlockParser {
         guard trimmed.contains("|") else { return nil }
         var body = Substring(trimmed)
         if body.hasPrefix("|") { body = body.dropFirst() }
-        if body.hasSuffix("|") { body = body.dropLast() }
+        // A pipe at the end closes the row, unless a backslash stands before it: then it is the
+        // last cell's own.
+        if body.hasSuffix("|"), !isEscaped(body.dropLast()) { body = body.dropLast() }
         return splitUnescapedPipes(body).map { $0.trimmingCharacters(in: .whitespaces) }
     }
 
+    /// Whether a backslash stands before what follows the text, so that it is escaped: an odd
+    /// number of them is one escape and the rest.
+    private static func isEscaped(_ text: Substring) -> Bool {
+        text.reversed().prefix { $0 == "\\" }.count % 2 == 1
+    }
+
+    /// Splits cells at the pipes that are not escaped. A backslash takes the next pipe; every
+    /// other backslash is the text's own, as a path's `C:\temp` is.
     private static func splitUnescapedPipes(_ text: Substring) -> [String] {
-        var result: [String] = []
+        var cells: [String] = []
         var current = ""
-        var escaped = false
-        for ch in text {
-            if escaped {
-                current.append(ch)
-                escaped = false
-            } else if ch == "\\" {
-                escaped = true
-            } else if ch == "|" {
-                result.append(current)
+        var backslashes = 0
+        for character in text {
+            if character == "|", backslashes % 2 == 1 {
+                current.removeLast()
+                current.append("|")
+            } else if character == "|" {
+                cells.append(current)
                 current = ""
             } else {
-                current.append(ch)
+                current.append(character)
             }
+            backslashes = character == "\\" ? backslashes + 1 : 0
         }
-        if escaped { current.append("\\") }
-        result.append(current)
-        return result
+        cells.append(current)
+        return cells
     }
 
     private static func isTableDelimiter(_ line: String, expectedColumns: Int) -> Bool {
         guard let cells = parseTableRow(line), cells.count == expectedColumns else { return false }
         return cells.allSatisfy { cell in
-            let core = cell.trimmingCharacters(in: .whitespaces)
-            guard !core.isEmpty else { return false }
-            var body = Substring(core)
+            // One dash at least, with a colon at either end or both for alignment.
+            var body = Substring(cell)
             if body.hasPrefix(":") { body = body.dropFirst() }
             if body.hasSuffix(":") { body = body.dropLast() }
-            return body.count >= 3 && body.allSatisfy { $0 == "-" }
+            return !body.isEmpty && body.allSatisfy { $0 == "-" }
         }
     }
 

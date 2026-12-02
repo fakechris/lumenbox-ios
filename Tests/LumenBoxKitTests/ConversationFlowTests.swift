@@ -201,6 +201,11 @@ struct ConversationFlowTests {
         try await Task.sleep(for: .milliseconds(50))
         #expect(!flow.streamConnected)
 
+        // The server is back: a new stream, caught up, and open again — until it stops, which
+        // says so at once, without waiting for the socket to close.
+        world.server.down = false
+        try await waitUntil { flow.streamConnected }
+        #expect(world.server.opened.count == 2)
         flow.stop()
         #expect(!flow.streamConnected)
 
@@ -209,6 +214,80 @@ struct ConversationFlowTests {
             store: world.store, transportProvider: { world.server as any StreamingTransport }, reconnectDelay: { _ in 0 }
         )
         #expect(personal.isPersonalMac)
+    }
+
+    @Test("Access removed while the stream stands open ends the stream at once, and a later start() begins again")
+    func accessRemovedEndsTheStream() async throws {
+        let world = try makeWorld()
+        defer { try? FileManager.default.removeItem(at: world.root) }
+        world.server.messages["c-1"] = [message("m-1", "Hello")]
+        let flow = makeFlow(world)
+        await flow.start()
+        defer { flow.stop() }
+        try await waitUntil { world.server.opened.count == 1 }
+        let stream = try #require(world.server.opened.first)
+        try await waitUntil { flow.streamConnected }
+
+        // A read of the record finds access gone: the stream is not the person's to read either.
+        world.server.status = 401
+        world.server.refusal = "access-removed"
+        await flow.load()
+        #expect(flow.phase == .failed(.accessRemoved))
+        #expect(!flow.streaming, "a later start() must be able to begin again")
+        #expect(!flow.streamConnected)
+        #expect(flow.live == ConversationFlow.Live())
+        await stream.waitUntilClosed()
+        #expect(await stream.closed)
+
+        // Access back: a new run opens a new stream and says so.
+        world.server.status = 200
+        world.server.refusal = ""
+        await flow.start()
+        try await waitUntil { world.server.opened.count == 2 }
+        try await waitUntil { flow.streamConnected }
+        flow.stop()
+        #expect(!flow.streamConnected)
+    }
+
+    @Test("Access removed while a catch-up page is on its way ends the stream's run: the page's return does not say the host is reachable")
+    func accessRemovedDuringCatchUpEndsTheStream() async throws {
+        let world = try makeWorld()
+        defer { try? FileManager.default.removeItem(at: world.root) }
+        world.server.messages["c-1"] = [message("m-1", "Hello")]
+        let flow = makeFlow(world)
+        await flow.start()
+        defer { flow.stop() }
+        try await waitUntil { world.server.opened.count == 1 }
+        try await waitUntil { flow.streamConnected }
+        let firstStream = try #require(world.server.opened.first)
+
+        // The line drops; the stream after the reconnect stands open, and its catch-up read is
+        // still on its way.
+        let gate = ChatGate()
+        world.server.holdNextMessagesRead = gate
+        await firstStream.end()
+        try await waitUntil { world.server.opened.count == 2 }
+        await gate.waitUntilArrived()
+        #expect(!flow.streamConnected, "open, but nothing is caught up yet")
+
+        // Access is gone, found by a read of the record meanwhile.
+        world.server.status = 401
+        world.server.refusal = "access-removed"
+        await flow.load()
+        #expect(flow.phase == .failed(.accessRemoved))
+        #expect(!flow.streaming, "the stream's run is over")
+        #expect(!flow.streamConnected)
+
+        // The page comes back all the same: it says nothing.
+        await gate.release()
+        try await Task.sleep(for: .milliseconds(50))
+        #expect(flow.phase == .failed(.accessRemoved))
+        #expect(!flow.streaming)
+        #expect(!flow.streamConnected, "a catch-up page that outlived its run does not mark the host reachable")
+        #expect(flow.messages.isEmpty)
+        let secondStream = try #require(world.server.opened.last)
+        await secondStream.waitUntilClosed()
+        #expect(await secondStream.closed)
     }
 
     @Test("A turn that ends with nothing said leaves nothing behind")

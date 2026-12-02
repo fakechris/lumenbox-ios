@@ -28,6 +28,7 @@ struct NeedsYouScreen: View {
             .navigationTitle("Needs you")
             .navigationBarTitleDisplayMode(.inline)
             .task {
+                ChatHaptics.prepare()
                 // What was queued before is not news.
                 queuedFelt = flow.queued
                 await flow.load()

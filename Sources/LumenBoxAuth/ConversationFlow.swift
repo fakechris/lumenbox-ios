@@ -256,8 +256,9 @@ public final class ConversationFlow {
         messages = []
         echoes = []
         pending = []
-        live = Live()
-        streamConnected = false
+        // The stream is not the person's to read either: its run ends here, whatever was reading
+        // it — a catch-up page still on its way finds its run over and says nothing (`INV-2281`).
+        endStreamRun()
         standInBaselineIds = nil
         olderCursor = nil
         hasOlder = false
@@ -285,6 +286,12 @@ public final class ConversationFlow {
     }
 
     public func stop() {
+        endStreamRun()
+    }
+
+    /// Ends the stream's run: whatever was reading it, or about to, finds its run over and the
+    /// socket closed, and nothing says the host is reachable any more.
+    private func endStreamRun() {
         streaming = false
         streamConnected = false
         run += 1
@@ -352,10 +359,8 @@ public final class ConversationFlow {
                             guard streaming, number == run else { break }
                             let problem = InstallationProblem.of(error)
                             if case .accessRemoved = problem {
+                                // Closes the stream too (`clearForAccessRemoved`).
                                 clearForAccessRemoved()
-                                streaming = false
-                                await events.close()
-                                stream = nil
                                 return
                             }
                             lastProblem = problem
@@ -377,8 +382,8 @@ public final class ConversationFlow {
                 guard streaming, number == run else { return }
                 let problem = InstallationProblem.of(error)
                 if case .accessRemoved = problem {
+                    // Closes the stream too (`clearForAccessRemoved`).
                     clearForAccessRemoved()
-                    streaming = false
                     return
                 }
                 lastProblem = problem
@@ -541,8 +546,8 @@ public final class ConversationFlow {
             guard streaming, number == run else { return }
             let problem = InstallationProblem.of(error)
             if case .accessRemoved = problem {
+                // Closes the stream too (`clearForAccessRemoved`).
                 clearForAccessRemoved()
-                streaming = false
                 return
             }
             lastProblem = problem
