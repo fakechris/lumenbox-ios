@@ -18,6 +18,7 @@ let package = Package(
                 "LumenBoxPush",
                 "LumenBoxSecurity",
                 "LumenBoxAuth",
+                "LumenBoxDesktop",
             ]
         ),
     ],
@@ -49,6 +50,10 @@ let package = Package(
             name: "LumenBoxAuth",
             dependencies: ["LumenBoxContract", "LumenBoxRelay", "LumenBoxStorage", "LumenBoxTransport", "LumenBoxSecurity"]
         ),
+        .target(
+            name: "LumenBoxDesktop",
+            dependencies: ["LumenBoxContract", "LumenBoxRelay", "LumenBoxTransport"]
+        ),
         .testTarget(
             name: "LumenBoxKitTests",
             dependencies: [
@@ -59,6 +64,7 @@ let package = Package(
                 "LumenBoxPush",
                 "LumenBoxSecurity",
                 "LumenBoxAuth",
+                "LumenBoxDesktop",
             ],
             resources: [
                 .copy("Fixtures/cacophony-vectors.json"),
