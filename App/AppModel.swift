@@ -293,28 +293,32 @@ final class AppModel {
         }
     }
 
-    /// A `lumenbox://pair#…` link, the QR code a signed-in page showed: the code signs this
-    /// device in to that organisation. A personal Mac's own pairing code opens the pairing sheet
-    /// with the code standing to be confirmed (`PersonalMacFlow.confirmPairing`); with a personal
-    /// Mac already paired, it changes nothing.
+    /// Routes an incoming `lumenbox://` link (`INV-2523`, `INV-2615`):
+    /// - `lumenbox://pair#server=…&code=…`: organisation pairing code opening sign-in directly.
+    /// - `lumenbox://org#server=…`: credential-free organisation server discovery, confirmed once
+    ///   before pre-filling the existing sign-in address form.
+    /// - `lumenbox://pair#hostPub=…`: personal Mac pairing code held for confirmation (ignored when
+    ///   a personal Mac is already paired).
     func open(_ url: URL) -> OpenedLink? {
-        let link = url.absoluteString
-        if let offer = try? OrganisationPairingOffer.parse(link) {
-            return .organisation(SignInSheet(flow: makeFlow(), pairing: offer))
-        }
         let paired = store.connection(byId: PersonalRelaySession.installationId) != nil
-        if !paired, (try? ParsedPairingOffer.parse(link)) != nil {
+        switch InstallationLinkRoute.parse(url.absoluteString, hasPersonalMac: paired) {
+        case .organisationPairing(let offer):
+            return .organisation(SignInSheet(flow: makeFlow(), pairing: offer))
+        case .organisationDiscovery(let offer):
+            return .organisationDiscovery(offer)
+        case .personalMac(let link):
             return .personalMac(link)
+        case nil:
+            return nil
         }
-        return nil
     }
 
     /// The screens of signing in to one more organisation.
-    func makeFlow() -> OrganisationSignInFlow {
+    func makeFlow(initialAddress: String = "") -> OrganisationSignInFlow {
         let store = store
         let webAuth = webAuth
         let stepUp = Self.stepUpRegistration(signer: stepUpCoordinator)
-        return OrganisationSignInFlow(
+        let flow = OrganisationSignInFlow(
             transport: { origin in
                 DirectHTTPSTransport(
                     baseURL: origin,
@@ -329,6 +333,8 @@ final class AppModel {
                 self.session(for: OrganisationInstallation.connection(for: server))
             }
         )
+        flow.address = initialAddress
+        return flow
     }
 
     /// The device's step-up key, registered with the credential so a high-risk approval can be
@@ -342,6 +348,8 @@ final class AppModel {
 enum OpenedLink {
     /// The QR code a signed-in page showed: the sign-in screens with that code.
     case organisation(SignInSheet)
+    /// Credential-free organisation server discovery QR: confirmed once before pre-filling sign-in.
+    case organisationDiscovery(OrganisationDiscoveryOffer)
     /// A personal Mac's pairing code, to be confirmed in the pairing sheet before anything is sent.
     case personalMac(String)
 }
