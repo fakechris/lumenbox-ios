@@ -479,6 +479,21 @@ public actor PersonalRelaySession {
         }
     }
 
+    /// A `GET`'s stream as a request goes (`transport().send`): with the device's bearer when the
+    /// Mac signed it in, a stopped token replaced once, and `401 access-removed` ending the pairing —
+    /// `openStream`'s rules, over the relay's own name for the stream.
+    public func openEvents(_ request: TransportRequest) async throws -> any ServerEventStream {
+        let stream = try await openStream(
+            VirtualStreamRequest(target: Self.streamTarget(for: request.path), path: request.path, headers: request.headers)
+        )
+        return LineSourceEventStream.overChunks(RelayChunkSource(stream: stream))
+    }
+
+    /// The relay's name for a stream: `events` for the installation's, a conversation's for the rest.
+    static func streamTarget(for path: String) -> StreamTarget {
+        path == "/api/v1/events" || path.hasPrefix("/api/v1/events?") ? .events : .conversationStream
+    }
+
     /// Opens a stream of the session (`events`, a conversation's) with the device's bearer, as every
     /// request of it carries one: the Mac's frame answers a stream as it answers a request.
     ///
@@ -779,5 +794,36 @@ public actor PersonalRelaySession {
         relay = nil
         sessionTransport.detach(closing.mux)
         await closing.close()
+    }
+}
+
+/// A personal Mac's `/api/v1`, as the screens use it (`INV-2247`): a request through
+/// `transport()`, a stream through `openEvents(_:)`.
+public struct PersonalSessionTransport: StreamingTransport {
+    public let session: PersonalRelaySession
+
+    public init(session: PersonalRelaySession) {
+        self.session = session
+    }
+
+    public func send(_ request: TransportRequest) async throws -> TransportResponse {
+        try await session.transport().send(request)
+    }
+
+    public func openEvents(_ request: TransportRequest) async throws -> any ServerEventStream {
+        try await session.openEvents(request)
+    }
+}
+
+/// A relay stream's body as bytes of a wire.
+private struct RelayChunkSource: ByteChunkSource {
+    let stream: any RelayAnswerStream
+
+    func nextChunk() async -> Data? {
+        await stream.next()?.data
+    }
+
+    func close() async {
+        await stream.close()
     }
 }

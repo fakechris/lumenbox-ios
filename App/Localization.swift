@@ -138,6 +138,8 @@ extension InboxFlow.Problem {
             Text("This cannot be done from the phone. Handle it where it lives: on the Mac, or in the browser.")
         case .busy:
             Text("Another answer is still on its way. Wait for it, then try again.")
+        case .notWritable:
+            Text("This sign-in can read the conversation but not write in it.")
         case .unexpected:
             Text("That did not go through. Try again.")
         }

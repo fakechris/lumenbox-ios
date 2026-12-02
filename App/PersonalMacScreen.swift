@@ -257,6 +257,14 @@ struct PersonalMacScreen: View {
                 }
             }
             Section {
+                NavigationLink("Conversations") {
+                    ConversationsScreen(flow: model.personalConversations())
+                }
+                NavigationLink("Board") {
+                    BoardScreen(flow: model.personalBoard(), conversations: model.personalConversations())
+                }
+            }
+            Section {
                 Button("Forget this Mac", role: .destructive) {
                     confirmingForget = true
                 }

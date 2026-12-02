@@ -36,36 +36,8 @@ public final class InboxFlow {
         case failed(Problem)
     }
 
-    /// Why a read or an answer did not go through.
-    public enum Problem: Error, Equatable, Sendable {
-        /// Nothing could be reached. An answer that is not a secret is kept, to go with the next load.
-        case offline
-        case accessRemoved
-        /// The server's refusal, by its code; `status` is the HTTP status it came with.
-        case refused(code: String, message: String, status: Int)
-        /// No device id to sign with: sign in again.
-        case notSignedIn
-        /// This phone holds no step-up key, so what needs one cannot be answered from here.
-        case stepUpUnavailable
-        /// The person dismissed the prompt; nothing was queued or sent.
-        case stepUpCancelled
-        /// The phone has no screen lock, and the organisation's policy asks for one.
-        case screenLockRequired(hint: String)
-        /// The biometry set changed since the key was made: signing in again registers a new key.
-        case keyChanged
-        /// The server refused the step-up proof (`step-up-invalid`): signing in again registers the
-        /// key this phone holds.
-        case stepUpRejected
-        /// The explicit challenge's digits were not the challenge's.
-        case challengeMismatch
-        /// The words the answer needs are missing.
-        case wordsMissing
-        /// What was asked of this item is not among the things that may be done with it here.
-        case notAllowedHere
-        /// Another answer is still on its way; this one was not made.
-        case busy
-        case unexpected
-    }
+    /// Why a read or an answer did not go through (`InstallationProblem`).
+    public typealias Problem = InstallationProblem
 
     /// What went wrong with the last answer, and for which item.
     public struct AnswerProblem: Equatable, Sendable {
@@ -168,7 +140,7 @@ public final class InboxFlow {
             failedRead(problem)
         } catch {
             guard asked == generation else { return }
-            failedRead(Self.readProblem(error))
+            failedRead(InstallationProblem.of(error))
         }
     }
 
@@ -317,12 +289,12 @@ public final class InboxFlow {
             let body = try JSONEncoder().encode(InboxAnswer(action: .save, value: value, stepUp: proof))
             guard let transport = try? await transportProvider() else { throw Problem.offline }
             let response = try await transport.send(TransportRequest(method: "POST", path: Self.answerPath(item), headers: Self.json, body: body))
-            try Self.check(response)
+            if let problem = InstallationProblem.check(response) { throw problem }
             done(item, try JSONDecoder().decode(DecisionAck.self, from: response.body))
         } catch let problem as Problem {
             return failed(item, problem)
         } catch {
-            return failed(item, .offline)
+            return failed(item, InstallationProblem.of(error))
         }
         return nil
     }
@@ -383,8 +355,8 @@ public final class InboxFlow {
                 break
             }
             do {
-                try Self.check(response)
-            } catch let problem as Problem where !Self.isFinal(problem) {
+                if let problem = InstallationProblem.check(response) { throw problem }
+            } catch let problem as Problem where !InstallationProblem.isFinal(problem) {
                 // The server may take it later.
                 break
             } catch let refusal {
@@ -474,16 +446,16 @@ public final class InboxFlow {
         do {
             let response = try await transport.send(TransportRequest(method: "POST", path: path, headers: Self.json, body: payload, idempotencyKey: idempotencyKey))
             do {
-                try Self.check(response)
+                if let problem = InstallationProblem.check(response) { throw problem }
             } catch let problem as Problem {
-                if Self.isFinal(problem) { _ = try? offline.acknowledgeOutboundAction(clientMessageId: clientMessageId) }
+                if InstallationProblem.isFinal(problem) { _ = try? offline.acknowledgeOutboundAction(clientMessageId: clientMessageId) }
                 throw problem
             }
             let outcome = try JSONDecoder().decode(DecisionAck.self, from: response.body)
             _ = try? offline.acknowledgeOutboundAction(clientMessageId: clientMessageId)
             done(item, outcome)
         } catch let problem as Problem {
-            if Self.isFinal(problem) { return failed(item, problem) }
+            if InstallationProblem.isFinal(problem) { return failed(item, problem) }
             done(item, nil)
         } catch {
             // Not sent, or not understood: it waits here, under the same key.
@@ -522,48 +494,15 @@ public final class InboxFlow {
         }
     }
 
-    /// A refusal the server will give again later too.
-    private static func isFinal(_ problem: Problem) -> Bool {
-        switch problem {
-        // `429` is the server asking to be asked again later, not a refusal for good.
-        case .refused(_, _, let status): (400..<500).contains(status) && status != 429
-        case .accessRemoved, .keyChanged, .stepUpRejected: true
-        default: false
-        }
-    }
-
-    private static func check(_ response: TransportResponse) throws {
-        if (200..<300).contains(response.statusCode) { return }
-        let envelope = try? JSONDecoder().decode(ApiErrorEnvelope.self, from: response.body)
-        if response.statusCode == 401, envelope?.isAccessRemoved == true { throw Problem.accessRemoved }
-        // The server did not accept the proof (e.g. its registered key is not the one this phone
-        // signs with); keep this separate from device-observed biometry-set invalidation.
-        if envelope?.code == "step-up-invalid" { throw Problem.stepUpRejected }
-        throw Problem.refused(code: envelope?.code ?? "http-\(response.statusCode)", message: envelope?.error ?? "", status: response.statusCode)
-    }
-
     private func get(_ path: String, over transport: any APITransport) async throws -> Data {
         let response = try await transport.send(TransportRequest(method: "GET", path: path, headers: ["accept": "application/json"]))
-        try Self.check(response)
+        if let problem = InstallationProblem.check(response) { throw problem }
         return response.body
     }
 
     private func failedRead(_ problem: Problem) {
         if case .accessRemoved = problem { items = []; nextCursor = nil }
         if items.isEmpty { phase = .failed(problem) }
-    }
-
-    /// Why a read did not go through, from what the way threw rather than from an answer: the
-    /// server's refusal as the authenticated transports throw it once the installation is wiped,
-    /// an answer that could not be understood, or — a line that dropped, a Mac asleep — nothing
-    /// to reach.
-    private static func readProblem(_ error: any Error) -> Problem {
-        if let problem = error as? Problem { return problem }
-        if let envelope = error as? ApiErrorEnvelope {
-            return envelope.isAccessRemoved ? .accessRemoved : .refused(code: envelope.code, message: envelope.error, status: 401)
-        }
-        if error is DecodingError { return .unexpected }
-        return .offline
     }
 
     /// The answer went through, or waits to: the item is answered on this phone.

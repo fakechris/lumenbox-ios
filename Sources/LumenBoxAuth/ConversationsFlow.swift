@@ -1,0 +1,334 @@
+import Foundation
+import LumenBoxContract
+import LumenBoxStorage
+import LumenBoxTransport
+import Observation
+
+/// An installation's conversations, and what changed in them since they were last read
+/// (`INV-2247`): the list read and cached, brought up to date from `GET /changes` when the app
+/// wakes, starts or reconnects, kept current from `GET /events` while the list is on screen, and
+/// each conversation's own flow. What it says to the person is the app's to say
+/// (`App/Localization.swift`).
+@MainActor
+@Observable
+public final class ConversationsFlow {
+    public enum Phase: Equatable, Sendable {
+        case idle
+        case loading
+        case ready
+        case failed(InstallationProblem)
+    }
+
+    /// What one reading of the change ledger found.
+    public struct CatchUp: Equatable, Sendable {
+        /// How many changes it held.
+        public let changes: Int
+        /// That the ledger no longer reaches back: everything is to be read anew.
+        public let reset: Bool
+    }
+
+    public private(set) var phase: Phase = .idle
+    public private(set) var conversations: [Conversation] = []
+    public private(set) var nextCursor: String?
+    /// The conversations with something new since they were last read, by id.
+    public private(set) var changed: Set<String> = []
+    /// The change ledger's position: everything up to it has been looked at, and kept for the
+    /// next launch.
+    public private(set) var durableSeq: Int64 = 0
+    public private(set) var lastCatchUp: CatchUp?
+    /// Everything is to be read anew: the ledger did not reach back to where this phone was.
+    public private(set) var mustReload = false
+    /// Why the last read did not go through, when the list before it still shows.
+    public private(set) var lastProblem: InstallationProblem?
+    /// Whether the installation's `/api/v1/events` is being read (`watch()`).
+    public private(set) var watching = false
+    /// Why that stream last stopped for good, when it did.
+    public private(set) var watchProblem: InstallationProblem?
+    private var watcher: (any ServerEventStream)?
+    private var watchTask: Task<Void, Never>?
+    /// Which watching stands: a new one starts with each `watch()`.
+    private var watchRun = 0
+
+    public let connectionId: String
+    private let store: InstallationStore
+    private let transportProvider: @Sendable () async throws -> any StreamingTransport
+    private let reconnectDelay: @Sendable (Int) -> TimeInterval
+    private var children: [String: ConversationFlow] = [:]
+
+    /// - Parameter reconnectDelay: how long to wait before the `attempt`th reopening of the events
+    ///   stream in a row (from 1).
+    public init(
+        connectionId: String,
+        store: InstallationStore,
+        transportProvider: @escaping @Sendable () async throws -> any StreamingTransport,
+        reconnectDelay: @escaping @Sendable (Int) -> TimeInterval = PersonalMacFlow.backoff
+    ) {
+        self.connectionId = connectionId
+        self.store = store
+        self.transportProvider = transportProvider
+        self.reconnectDelay = reconnectDelay
+    }
+
+    // MARK: - Reading
+
+    /// What was last read, from the encrypted cache.
+    public func cachedConversations() -> [Conversation] {
+        guard let offline = try? store.offlineStore(forConnectionId: connectionId) else { return [] }
+        return (try? offline.value([Conversation].self, table: "conversations", key: "list")) ?? []
+    }
+
+    /// The ledger is read first, so the list that follows is the one after what changed; then the
+    /// list, written down. With nothing to reach, what was last read shows.
+    public func load() async {
+        if conversations.isEmpty {
+            conversations = cachedConversations()
+            phase = conversations.isEmpty ? .loading : .ready
+        }
+        readPosition()
+        await catchUp()
+        guard let transport = try? await transportProvider() else {
+            if conversations.isEmpty { phase = .failed(.offline) }
+            return
+        }
+        await flushQueued(over: transport)
+        do {
+            let page = try JSONDecoder().decode(ConversationPage.self, from: try await get("/api/v1/conversations?limit=50", over: transport))
+            conversations = page.items
+            nextCursor = page.nextCursor
+            mustReload = false
+            phase = .ready
+            lastProblem = nil
+            remember()
+        } catch {
+            failed(InstallationProblem.of(error))
+        }
+    }
+
+    /// The next page.
+    public func loadMore() async {
+        guard let cursor = nextCursor, let transport = try? await transportProvider() else { return }
+        do {
+            let page = try JSONDecoder().decode(ConversationPage.self, from: try await get("/api/v1/conversations?limit=50&cursor=\(Self.query(cursor))", over: transport))
+            let known = Set(conversations.map(\.id))
+            conversations += page.items.filter { !known.contains($0.id) }
+            nextCursor = page.nextCursor
+            remember()
+        } catch let problem as InstallationProblem {
+            failed(problem)
+        } catch {
+            // Asked for again.
+        }
+    }
+
+    /// What changed since the ledger was last read (`GET /changes`), for a phone waking, starting or
+    /// reconnecting: each change marks its conversation or its messages as new. The words themselves
+    /// are not sent — the list and the conversation are read again.
+    @discardableResult
+    public func catchUp() async -> CatchUp? {
+        guard let transport = try? await transportProvider() else { return nil }
+        var since = durableSeq
+        var count = 0
+        var reset = false
+        do {
+            while true {
+                let page = try JSONDecoder().decode(Changes.self, from: try await get("/api/v1/changes?since=\(since)&limit=500", over: transport))
+                if page.reset {
+                    reset = true
+                    ledgerReset()
+                }
+                for change in page.items {
+                    apply(change)
+                }
+                count += page.items.count
+                since = page.durableSeq
+                guard page.hasMore else { break }
+            }
+            durableSeq = since
+            keepPosition()
+            let found = CatchUp(changes: count, reset: reset)
+            lastCatchUp = found
+            return found
+        } catch let problem as InstallationProblem {
+            failed(problem)
+            return nil
+        } catch {
+            return nil
+        }
+    }
+
+    /// One change as the ledger tells of it: its conversation, or its messages, are new; and the
+    /// ledger's position moves to it.
+    public func apply(_ change: ChangeRecord) {
+        switch change.type {
+        case .known(.conversation): changed.insert(change.id)
+        case .known(.message): if let conversation = change.conversationId { changed.insert(conversation) }
+        default: break
+        }
+        if change.seq > durableSeq {
+            durableSeq = change.seq
+            keepPosition()
+        }
+    }
+
+    /// The ledger no longer reaches back to where this phone was: everything is to be read anew.
+    private func ledgerReset() {
+        mustReload = true
+        changed = Set(conversations.map(\.id))
+    }
+
+    /// Whether the conversation has something new since it was last read.
+    public func hasChanged(_ conversation: Conversation) -> Bool {
+        changed.contains(conversation.id)
+    }
+
+    // MARK: - The events stream
+
+    /// Reads the installation's `GET /api/v1/events` (`docs/110 §2`) until `unwatch()`: what
+    /// changed as it changes, from where the ledger was left (`Last-Event-ID`), so nothing is
+    /// missed between the list's readings — and opened again after a drop. A `reset` means the
+    /// ledger no longer reaches back: the list is to be read anew (`mustReload`).
+    public func watch() async {
+        guard !watching else { return }
+        watching = true
+        watchProblem = nil
+        watchRun += 1
+        let number = watchRun
+        watchTask = Task { await self.watchLoop(number) }
+    }
+
+    public func unwatch() {
+        guard watching else { return }
+        watching = false
+        watchRun += 1
+        watchTask?.cancel()
+        watchTask = nil
+        let open = watcher
+        watcher = nil
+        Task { await open?.close() }
+    }
+
+    private func watchLoop(_ number: Int) async {
+        var attempt = 0
+        while watching, number == watchRun, !Task.isCancelled {
+            guard let transport = try? await transportProvider() else {
+                await pause(attempt: &attempt)
+                continue
+            }
+            do {
+                let events = try await transport.openEvents(TransportRequest(
+                    method: "GET", path: "/api/v1/events",
+                    headers: ["accept": "text/event-stream", "last-event-id": String(durableSeq)]
+                ))
+                guard watching, number == watchRun else {
+                    await events.close()
+                    return
+                }
+                watcher = events
+                attempt = 0
+                while let event = try await events.next() {
+                    guard watching, number == watchRun else { break }
+                    switch event.name {
+                    case "change":
+                        if let data = event.data.data(using: .utf8),
+                           let change = try? JSONDecoder().decode(ChangeRecord.self, from: data) {
+                            apply(change)
+                        }
+                    case "reset":
+                        // Before `ready`, the replay of what was missed is a `reset` instead.
+                        if let data = event.data.data(using: .utf8),
+                           let position = try? JSONDecoder().decode(DurablePosition.self, from: data),
+                           position.durableSeq > durableSeq {
+                            durableSeq = position.durableSeq
+                            keepPosition()
+                        }
+                        ledgerReset()
+                    case "ready":
+                        // The replay is over; its id is the ledger's latest, when nothing was left to send.
+                        if let id = event.id, let latest = Int64(id), latest > durableSeq {
+                            durableSeq = latest
+                            keepPosition()
+                        }
+                    default:
+                        break
+                    }
+                }
+                await events.close()
+                watcher = nil
+            } catch {
+                let problem = InstallationProblem.of(error)
+                watchProblem = problem
+                if InstallationProblem.isFinal(problem) {
+                    // No credential to read it with, or none left: said once.
+                    watching = false
+                    return
+                }
+            }
+            await pause(attempt: &attempt)
+        }
+    }
+
+    private func pause(attempt: inout Int) async {
+        attempt += 1
+        let delay = reconnectDelay(attempt)
+        if delay > 0 { try? await Task.sleep(for: .seconds(delay)) }
+    }
+
+    private struct DurablePosition: Decodable {
+        let durableSeq: Int64
+    }
+
+    /// Read now: nothing is new in it any more.
+    public func markRead(_ conversationId: String) {
+        changed.remove(conversationId)
+    }
+
+    /// The conversation's own flow: its messages and the person's words in it.
+    public func conversation(_ id: String) -> ConversationFlow {
+        if let flow = children[id] { return flow }
+        let canWrite = conversations.first { $0.id == id }?.canWrite ?? true
+        let flow = ConversationFlow(connectionId: connectionId, conversationId: id, canWrite: canWrite, store: store, transportProvider: transportProvider)
+        children[id] = flow
+        return flow
+    }
+
+    // MARK: - Inside
+
+    private func get(_ path: String, over transport: any APITransport) async throws -> Data {
+        let response = try await transport.send(TransportRequest(method: "GET", path: path, headers: ["accept": "application/json"]))
+        if let problem = InstallationProblem.check(response) { throw problem }
+        return response.body
+    }
+
+    private func failed(_ problem: InstallationProblem) {
+        if case .accessRemoved = problem { conversations = []; nextCursor = nil }
+        lastProblem = problem
+        if conversations.isEmpty { phase = .failed(problem) }
+    }
+
+    private func remember() {
+        guard let offline = try? store.offlineStore(forConnectionId: connectionId) else { return }
+        try? offline.put(conversations, table: "conversations", key: "list")
+    }
+
+    private func readPosition() {
+        guard durableSeq == 0, let offline = try? store.offlineStore(forConnectionId: connectionId),
+              let kept = try? offline.durableSeq() else { return }
+        durableSeq = kept
+    }
+
+    private func keepPosition() {
+        guard let offline = try? store.offlineStore(forConnectionId: connectionId) else { return }
+        try? offline.advanceDurableSeq(durableSeq)
+    }
+
+    /// The words kept from before go first, each under its own key.
+    private func flushQueued(over transport: any APITransport) async {
+        guard let offline = try? store.offlineStore(forConnectionId: connectionId) else { return }
+        for action in (try? offline.pendingOutboundActions()) ?? [] where action.kind == "message" {
+            guard let id = ConversationFlow.conversationId(inMessagesPath: action.path) else { continue }
+            await conversation(id).flushOne(action, over: transport, offline: offline)
+        }
+    }
+
+    static func query(_ value: String) -> String { ConversationFlow.component(value) }
+}

@@ -84,11 +84,16 @@ public enum OrganisationSignIn {
 /// Every `/api/v1` call this device makes with its credential goes through its session
 /// (`DeviceSession.sendAuthorized`): the Bearer, a stopped access token replaced once, and
 /// `401 access-removed` ending the installation (`docs/110 §4.3`).
-public struct DeviceAuthenticatedTransport: APITransport {
+public struct DeviceAuthenticatedTransport: StreamingTransport {
     public let session: DeviceSession
 
     public init(session: DeviceSession) {
         self.session = session
+    }
+
+    /// A stream under the same rules as a request (`DeviceSession.openEvents`).
+    public func openEvents(_ request: TransportRequest) async throws -> any ServerEventStream {
+        try await session.openEvents(request)
     }
 
     public func send(_ request: TransportRequest) async throws -> TransportResponse {

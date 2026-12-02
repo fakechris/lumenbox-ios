@@ -390,6 +390,49 @@ public actor DeviceSession {
         return try endedIfRemoved(await send(again))
     }
 
+    /// A stream of a `GET`, as `sendAuthorized` sends a request: the access token as a Bearer, one
+    /// the server says stopped replaced once and the stream opened again, and `401 access-removed`
+    /// ending the installation. The transport has to open streams (`StreamingTransport`).
+    public func openEvents(_ request: TransportRequest) async throws -> any ServerEventStream {
+        try ensureLive()
+        guard let streaming = transport as? any StreamingTransport else {
+            throw DeviceSessionError.unexpectedResponse("stream")
+        }
+        do {
+            return try await streaming.openEvents(authorized(request, with: try await accessToken()))
+        } catch let refusal as StreamRefusal {
+            try endedIfRemoved(refusal)
+            guard refusal.status == 401,
+                  let envelope = refusalEnvelope(refusal),
+                  Self.deadAccessTokenCodes.contains(envelope.code)
+            else { throw refusal }
+        }
+        do {
+            return try await streaming.openEvents(authorized(request, with: try await refreshNow()))
+        } catch let refusal as StreamRefusal {
+            try endedIfRemoved(refusal)
+            throw refusal
+        }
+    }
+
+    private func authorized(_ request: TransportRequest, with token: String) -> TransportRequest {
+        var authorized = request
+        authorized.headers["Authorization"] = "Bearer \(token)"
+        return authorized
+    }
+
+    /// A stream the server refused the way it refuses a request once the device is gone.
+    private func endedIfRemoved(_ refusal: StreamRefusal) throws {
+        guard refusal.status == 401, let envelope = refusalEnvelope(refusal), envelope.isAccessRemoved else { return }
+        end(.accessRemoved)
+        throw envelope
+    }
+
+    private func refusalEnvelope(_ refusal: StreamRefusal) -> ApiErrorEnvelope? {
+        try? JSONDecoder().decode(ApiErrorEnvelope.self, from: Data(refusal.body.utf8))
+    }
+
+
     // MARK: - Internals
 
     private var namespace: String { "conn.\(connectionId)" }
