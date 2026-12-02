@@ -1409,6 +1409,17 @@
         }
       }
     },
+    "The server did not accept this phone's confirmation key. Sign out and in again to register it.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "服务器未接受这台手机的确认密钥。请退出后重新登录以重新登记。"
+          }
+        }
+      }
+    },
     "The server refused it (%@).": {
       "extractionState": "manual",
       "localizations": {

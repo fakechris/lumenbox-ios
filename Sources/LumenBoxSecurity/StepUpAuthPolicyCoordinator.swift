@@ -153,10 +153,17 @@ public struct SystemLocalAuthGateEvaluator: LocalAuthGateEvaluating {
 /// has already succeeded.
 public protocol UserPresenceStepUpKeyStoring: Sendable {
     var keyId: String { get }
+    /// Whether the stored key requires an authenticated `LAContext` to sign (e.g. a Secure Enclave
+    /// `.userPresence` key created while a system passcode was set).
+    var requiresDeviceAuthenticationToSign: Bool { get }
     func publicKeySpki() throws -> Data
     func signPreAuthenticated(_ payload: Data, authenticatedContext: LAContext?) throws -> Data
     @discardableResult
     func rotateKey() throws -> Data
+}
+
+public extension UserPresenceStepUpKeyStoring {
+    var requiresDeviceAuthenticationToSign: Bool { false }
 }
 
 /// Deterministic in-memory P-256 key store for hermetic unit tests (never touches Secure Enclave
@@ -209,13 +216,21 @@ public final class UserPresenceStepUpKeyProvider: UserPresenceStepUpKeyStoring, 
     private let namespace: String
     private let enclaveAccount = "se-user-presence-p256"
     private let softwareAccount = "sw-fallback-p256"
+    private let enclaveAvailable: Bool
+    private let hasDevicePasscode: @Sendable () -> Bool
 
     public init(
         keychain: any KeychainStoreProtocol = SystemKeychainStore(),
-        namespace: String = "stepup.user-presence"
+        namespace: String = "stepup.user-presence",
+        enclaveAvailable: Bool = SecureEnclave.isAvailable,
+        hasDevicePasscode: @escaping @Sendable () -> Bool = {
+            LAContext().canEvaluatePolicy(.deviceOwnerAuthentication, error: nil)
+        }
     ) {
         self.keychain = keychain
         self.namespace = namespace
+        self.enclaveAvailable = enclaveAvailable
+        self.hasDevicePasscode = hasDevicePasscode
     }
 
     public var keyId: String {
@@ -223,23 +238,62 @@ public final class UserPresenceStepUpKeyProvider: UserPresenceStepUpKeyStoring, 
         return BiometricGate.keyId(prefix: "up-", point: spki.suffix(65))
     }
 
+    public var requiresDeviceAuthenticationToSign: Bool {
+        lock.withLock {
+            (try? keychain.read(namespace: namespace, key: enclaveAccount)) != nil
+        }
+    }
+
     public func publicKeySpki() throws -> Data {
         try lock.withLock {
-            if SecureEnclave.isAvailable, let seKey = try loadOrCreateEnclaveKeyLocked(context: nil) {
+            // Once a key exists in either slot, keep using it so registration, verification, and
+            // signing always address the exact same key until `rotateKey()` is called.
+            if let rep = try keychain.read(namespace: namespace, key: enclaveAccount) {
+                guard enclaveAvailable,
+                      let seKey = try? SecureEnclave.P256.Signing.PrivateKey(dataRepresentation: rep) else {
+                    throw StepUpError.biometryUnavailable("Secure Enclave step-up key is unavailable")
+                }
                 return StepUpVerifier.spkiDER(for: seKey.publicKey)
             }
-            let swKey = try loadOrCreateSoftwareKeyLocked()
+            if let raw = try keychain.read(namespace: namespace, key: softwareAccount) {
+                let swKey = try P256.Signing.PrivateKey(rawRepresentation: raw)
+                return StepUpVerifier.spkiDER(for: swKey.publicKey)
+            }
+            // Only bind a brand-new key to Secure Enclave `.userPresence` when a device passcode
+            // exists; an unsecured device uses the software slot so personal explicit-challenge
+            // signing matches the registered public key.
+            if enclaveAvailable, hasDevicePasscode(),
+               let seKey = try createEnclaveKeyLocked(context: nil) {
+                return StepUpVerifier.spkiDER(for: seKey.publicKey)
+            }
+            let swKey = try createSoftwareKeyLocked()
             return StepUpVerifier.spkiDER(for: swKey.publicKey)
         }
     }
 
     public func signPreAuthenticated(_ payload: Data, authenticatedContext: LAContext?) throws -> Data {
         try lock.withLock {
-            if SecureEnclave.isAvailable, let context = authenticatedContext,
-               let seKey = try loadOrCreateEnclaveKeyLocked(context: context) {
+            if let rep = try keychain.read(namespace: namespace, key: enclaveAccount) {
+                // Never fall back to a separate software key when the registered key lives in the
+                // Secure Enclave; without an authenticated context the `.userPresence` key cannot sign.
+                guard enclaveAvailable, let context = authenticatedContext else {
+                    throw StepUpError.biometryUnavailable("Secure Enclave step-up key requires device authentication")
+                }
+                let seKey = try SecureEnclave.P256.Signing.PrivateKey(
+                    dataRepresentation: rep,
+                    authenticationContext: context
+                )
                 return try seKey.signature(for: payload).derRepresentation
             }
-            let swKey = try loadOrCreateSoftwareKeyLocked()
+            if let raw = try keychain.read(namespace: namespace, key: softwareAccount) {
+                let swKey = try P256.Signing.PrivateKey(rawRepresentation: raw)
+                return try swKey.signature(for: payload).derRepresentation
+            }
+            if enclaveAvailable, let context = authenticatedContext, hasDevicePasscode(),
+               let seKey = try createEnclaveKeyLocked(context: context) {
+                return try seKey.signature(for: payload).derRepresentation
+            }
+            let swKey = try createSoftwareKeyLocked()
             return try swKey.signature(for: payload).derRepresentation
         }
     }
@@ -252,18 +306,9 @@ public final class UserPresenceStepUpKeyProvider: UserPresenceStepUpKeyStoring, 
         return try publicKeySpki()
     }
 
-    private func loadOrCreateEnclaveKeyLocked(
+    private func createEnclaveKeyLocked(
         context: LAContext?
     ) throws -> SecureEnclave.P256.Signing.PrivateKey? {
-        if let rep = try keychain.read(namespace: namespace, key: enclaveAccount) {
-            if let context {
-                return try? SecureEnclave.P256.Signing.PrivateKey(
-                    dataRepresentation: rep,
-                    authenticationContext: context
-                )
-            }
-            return try? SecureEnclave.P256.Signing.PrivateKey(dataRepresentation: rep)
-        }
         var error: Unmanaged<CFError>?
         guard let access = SecAccessControlCreateWithFlags(
             nil,
@@ -283,10 +328,7 @@ public final class UserPresenceStepUpKeyProvider: UserPresenceStepUpKeyStoring, 
         return created
     }
 
-    private func loadOrCreateSoftwareKeyLocked() throws -> P256.Signing.PrivateKey {
-        if let raw = try keychain.read(namespace: namespace, key: softwareAccount) {
-            return try P256.Signing.PrivateKey(rawRepresentation: raw)
-        }
+    private func createSoftwareKeyLocked() throws -> P256.Signing.PrivateKey {
         let created = P256.Signing.PrivateKey()
         try keychain.write(namespace: namespace, key: softwareAccount, data: created.rawRepresentation)
         return created
@@ -390,6 +432,9 @@ public final class StepUpAuthPolicyCoordinator: StepUpSigning, Sendable {
                 throw StepUpPolicyError.screenLockRequiredByPolicy(
                     settingsNavigationHint: SystemLocalAuthGateEvaluator.settingsPasscodeHint
                 )
+            }
+            if keyStore.requiresDeviceAuthenticationToSign {
+                throw StepUpError.biometryUnavailable("Secure Enclave step-up key requires device authentication")
             }
             let expected = challenge.expectedExplicitConfirmationCode
             let entered = try await prompter.confirmExplicitChallenge(

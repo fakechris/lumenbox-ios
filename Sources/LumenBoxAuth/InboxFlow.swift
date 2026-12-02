@@ -53,6 +53,9 @@ public final class InboxFlow {
         case screenLockRequired(hint: String)
         /// The biometry set changed since the key was made: signing in again registers a new key.
         case keyChanged
+        /// The server refused the step-up proof (`step-up-invalid`): signing in again registers the
+        /// key this phone holds.
+        case stepUpRejected
         /// The explicit challenge's digits were not the challenge's.
         case challengeMismatch
         /// The words the answer needs are missing.
@@ -524,7 +527,7 @@ public final class InboxFlow {
         switch problem {
         // `429` is the server asking to be asked again later, not a refusal for good.
         case .refused(_, _, let status): (400..<500).contains(status) && status != 429
-        case .accessRemoved, .keyChanged: true
+        case .accessRemoved, .keyChanged, .stepUpRejected: true
         default: false
         }
     }
@@ -533,9 +536,9 @@ public final class InboxFlow {
         if (200..<300).contains(response.statusCode) { return }
         let envelope = try? JSONDecoder().decode(ApiErrorEnvelope.self, from: response.body)
         if response.statusCode == 401, envelope?.isAccessRemoved == true { throw Problem.accessRemoved }
-        // The key that signed is not the one the server holds for this device: it changed since the
-        // sign-in, and only signing in again registers the new one.
-        if envelope?.code == "step-up-invalid" { throw Problem.keyChanged }
+        // The server did not accept the proof (e.g. its registered key is not the one this phone
+        // signs with); keep this separate from device-observed biometry-set invalidation.
+        if envelope?.code == "step-up-invalid" { throw Problem.stepUpRejected }
         throw Problem.refused(code: envelope?.code ?? "http-\(response.statusCode)", message: envelope?.error ?? "", status: response.statusCode)
     }
 

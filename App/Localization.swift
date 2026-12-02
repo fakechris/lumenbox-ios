@@ -128,6 +128,8 @@ extension InboxFlow.Problem {
             Text(L10n.format("This phone has no screen lock, which the organisation requires. Set one in %@, then try again.", hint))
         case .keyChanged:
             Text("Face ID or Touch ID changed since you signed in. Sign out and in again to answer high-risk requests.")
+        case .stepUpRejected:
+            Text("The server did not accept this phone's confirmation key. Sign out and in again to register it.")
         case .challengeMismatch:
             Text("The digits did not match. Try again.")
         case .wordsMissing:

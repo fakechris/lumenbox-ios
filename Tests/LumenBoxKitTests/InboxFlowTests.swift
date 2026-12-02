@@ -840,8 +840,8 @@ struct InboxFlowTests {
         #expect(flow.queued == 1)
     }
 
-    @Test("A proof the server does not recognise says the key changed and to sign in again, and keeps the item")
-    func keyChangedOnTheServer() async throws {
+    @Test("A proof the server does not recognise reports stepUpRejected (separate from local biometry change) and drops the queued retry")
+    func stepUpRejectedOnTheServer() async throws {
         let world = try makeWorld()
         defer { try? FileManager.default.removeItem(at: world.root) }
         world.server.inbox = [approval(stepUp: true)]
@@ -850,7 +850,7 @@ struct InboxFlowTests {
 
         world.server.refusalForAnswers = (403, "step-up-invalid")
         let refused = await flow.allow(flow.items[0], scope: .once, prompt: "Allow git push")
-        #expect(refused == .keyChanged)
+        #expect(refused == .stepUpRejected)
         #expect(flow.items.count == 1)
         #expect(flow.queued == 0, "not tried again with a key the server will refuse")
     }

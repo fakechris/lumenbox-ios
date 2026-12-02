@@ -26,7 +26,7 @@ final class AppModel {
     private var inboxes: [String: InboxFlow] = [:]
     /// The two digits asked for on a phone with no screen lock, on the way to a proof for a personal
     /// Mac (`StepUpChallengePrompt`).
-    let stepUpChallenge = StepUpChallengePrompt()
+    private let stepUpChallenge = StepUpChallengePrompt()
     /// The device's step-up key, and how it is unlocked (`INV-2287`, `INV-2589`): biometry, then the
     /// system passcode, then — for a personal Mac on a phone with no screen lock — two digits typed.
     /// One key for every installation; each sign-in registers it, and each high-risk answer is signed
@@ -76,7 +76,7 @@ final class AppModel {
             ),
             store: store,
             deviceName: UIDevice.current.name,
-            stepUp: try? StepUpKeyRegistration(signer: coordinator),
+            stepUp: Self.stepUpRegistration(signer: coordinator),
             macDisplayName: String(localized: "Personal Mac")
         )
         // With a Mac paired, a session is kept open with it from here on; with none, it waits for
@@ -246,7 +246,7 @@ final class AppModel {
     func makeFlow() -> OrganisationSignInFlow {
         let store = store
         let webAuth = webAuth
-        let stepUp = try? StepUpKeyRegistration(signer: stepUpCoordinator)
+        let stepUp = Self.stepUpRegistration(signer: stepUpCoordinator)
         return OrganisationSignInFlow(
             transport: { origin in
                 DirectHTTPSTransport(
@@ -266,8 +266,8 @@ final class AppModel {
 
     /// The device's step-up key, registered with the credential so a high-risk approval can be
     /// signed later (`docs/110 §4.4`). Without one the sign-in still works; those approvals are refused.
-    private func stepUpRegistration() -> StepUpKeyRegistration? {
-        try? StepUpKeyRegistration(signer: stepUpCoordinator)
+    private static func stepUpRegistration(signer: any StepUpSigning) -> StepUpKeyRegistration? {
+        try? StepUpKeyRegistration(signer: signer)
     }
 }
 
