@@ -111,13 +111,16 @@ public enum CrossProcessFileLock {
     }
 }
 
-public final class DirectHTTPSTransport: APITransport, @unchecked Sendable {
+public final class DirectHTTPSTransport: APITransport, StreamingTransport, @unchecked Sendable {
     public typealias RoundTripper = @Sendable (URLRequest) async throws -> (Data, HTTPURLResponse)
+    /// How a stream's request is opened; the answer must be `2xx` or it throws the refusal.
+    public typealias ByteOpener = @Sendable (URLRequest) async throws -> any ServerEventStream
 
     private let baseURL: URL
     private let connectionId: String
     private let store: InstallationStore
     private let roundTrip: RoundTripper
+    private let openStream: ByteOpener
     private let lock = NSLock()
     private var accessTokenInMemory: String?
 
@@ -132,16 +135,43 @@ public final class DirectHTTPSTransport: APITransport, @unchecked Sendable {
                 throw URLError(.badServerResponse)
             }
             return (data, http)
-        }
+        },
+        openStream: @escaping ByteOpener = { try await LineSourceEventStream.overURLSession($0) }
     ) {
         self.baseURL = baseURL
         self.connectionId = connectionId
         self.store = store
         self.accessTokenInMemory = initialAccessToken
         self.roundTrip = roundTrip
+        self.openStream = openStream
     }
 
     public func send(_ request: TransportRequest) async throws -> TransportResponse {
+        let urlRequest = try urlRequest(for: request)
+        let (data, http) = try await roundTrip(urlRequest)
+        if http.statusCode == 401,
+           let err = try? JSONDecoder().decode(ApiErrorEnvelope.self, from: data),
+           err.isAccessRemoved {
+            try store.wipeConnection(id: connectionId)
+            throw err
+        }
+
+        var responseHeaders: [String: String] = [:]
+        for (k, v) in http.allHeaderFields {
+            if let ks = k as? String, let vs = v as? String {
+                responseHeaders[ks.lowercased()] = vs
+            }
+        }
+        return TransportResponse(statusCode: http.statusCode, headers: responseHeaders, body: data)
+    }
+
+    public func openEvents(_ request: TransportRequest) async throws -> any ServerEventStream {
+        try await openStream(try urlRequest(for: request))
+    }
+
+    /// The request as `URLSession` is given it: the path and its query under the server's own
+    /// prefix, the headers, the `Idempotency-Key`, and the token held in memory when there is one.
+    public func urlRequest(for request: TransportRequest) throws -> URLRequest {
         var components = URLComponents()
         components.scheme = baseURL.scheme
         components.host = baseURL.host
@@ -162,26 +192,10 @@ public final class DirectHTTPSTransport: APITransport, @unchecked Sendable {
         if let idem = request.idempotencyKey {
             urlRequest.setValue(idem, forHTTPHeaderField: "Idempotency-Key")
         }
-        let token = lock.withLock { accessTokenInMemory }
-        if let token {
+        if let token = lock.withLock({ accessTokenInMemory }) {
             urlRequest.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
         }
-
-        let (data, http) = try await roundTrip(urlRequest)
-        if http.statusCode == 401,
-           let err = try? JSONDecoder().decode(ApiErrorEnvelope.self, from: data),
-           err.isAccessRemoved {
-            try store.wipeConnection(id: connectionId)
-            throw err
-        }
-
-        var responseHeaders: [String: String] = [:]
-        for (k, v) in http.allHeaderFields {
-            if let ks = k as? String, let vs = v as? String {
-                responseHeaders[ks.lowercased()] = vs
-            }
-        }
-        return TransportResponse(statusCode: http.statusCode, headers: responseHeaders, body: data)
+        return urlRequest
     }
 
     /// A request path with its query, if it was given one.

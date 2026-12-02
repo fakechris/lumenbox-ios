@@ -211,6 +211,14 @@ public final class ConnectionOfflineStore: @unchecked Sendable {
         }
     }
 
+    /// Explicit ledger reset watermark: persists the server's new baseline even when it is lower
+    /// than the previously stored cursor, without weakening `advanceDurableSeq` for ordinary reads.
+    public func resetDurableSeq(to baseline: Int64) throws {
+        try transaction { db in
+            try writeUnlocked(db, Self.encodeInt64(baseline), table: Self.metaTable, key: Self.durableSeqRow)
+        }
+    }
+
     // MARK: - Idempotent offline outbound queue
 
     /// Persists an action for replay. Rejects a repeated `clientMessageId` or `idempotencyKey`.

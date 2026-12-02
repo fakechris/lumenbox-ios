@@ -1,0 +1,746 @@
+import Foundation
+import Testing
+@testable import LumenBoxAuth
+@testable import LumenBoxContract
+@testable import LumenBoxStorage
+@testable import LumenBoxTransport
+
+/// One conversation on the phone (`INV-2247`), over a scripted `/api/v1` with hand-fed streams: the
+/// record read and cached, the agent's words as they come and what becomes of them, the person's
+/// words sent once however the way behaves, and the stream's own life.
+@Suite("A conversation", .timeLimit(.minutes(2)))
+@MainActor
+struct ConversationFlowTests {
+    private struct World {
+        let server: ChatServer
+        let store: InstallationStore
+        let root: URL
+    }
+
+    private func makeWorld() throws -> World {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        let store = try InstallationStore(keychain: InMemoryKeychainStore(), rootDirectory: root)
+        try store.addConnection(InstallationConnection(
+            id: "org-acme", connId: "conn-acme", kind: .organisation,
+            displayName: "Acme", serverOriginOrRelayURL: "https://box.example.net"
+        ))
+        return World(server: ChatServer(), store: store, root: root)
+    }
+
+    private func makeFlow(_ world: World, conversation: String = "c-1", canWrite: Bool = true) -> ConversationFlow {
+        let server = world.server
+        return ConversationFlow(
+            connectionId: "org-acme",
+            conversationId: conversation,
+            canWrite: canWrite,
+            store: world.store,
+            transportProvider: { server as any StreamingTransport },
+            reconnectDelay: { _ in 0 },
+            now: { Date(timeIntervalSince1970: 1_795_856_400) }
+        )
+    }
+
+    private func offline(_ world: World) throws -> ConnectionOfflineStore {
+        try world.store.offlineStore(forConnectionId: "org-acme")
+    }
+
+    private func decode<T: Decodable>(_ type: T.Type, _ request: TransportRequest) throws -> T {
+        try JSONDecoder().decode(type, from: try #require(request.body))
+    }
+
+    private var conversationPath: String { "/api/v1/conversations/c-1" }
+    private var messagesPath: String { "/api/v1/conversations/c-1/messages" }
+    private var streamPath: String { "/api/v1/conversations/c-1/stream" }
+    private var stopPath: String { "/api/v1/conversations/c-1/stop" }
+    private var cardActionsPath: String { "/api/v1/conversations/c-1/card-actions" }
+
+    // MARK: - The record
+
+    @Test("The record is read newest page first and written down; the page before it on demand")
+    func reading() async throws {
+        let world = try makeWorld()
+        defer { try? FileManager.default.removeItem(at: world.root) }
+        world.server.messages["c-1"] = [message("m-3", "Third"), message("m-4", "Fourth")]
+        world.server.messageCursor = "page-2"
+        world.server.older["c-1"] = [message("m-1", "First"), message("m-2", "Second")]
+        let flow = makeFlow(world)
+
+        await flow.load()
+        #expect(flow.phase == .ready)
+        #expect(flow.messages.map(\.id) == ["m-3", "m-4"])
+        #expect(flow.hasOlder)
+        #expect(flow.cachedMessages().map(\.id) == ["m-3", "m-4"])
+        #expect(world.server.reads(messagesPath + "?").map(\.path) == [messagesPath + "?limit=50"])
+
+        await flow.loadOlder()
+        #expect(flow.messages.map(\.id) == ["m-1", "m-2", "m-3", "m-4"])
+        #expect(!flow.hasOlder, "the last page")
+        #expect(world.server.reads(messagesPath + "?").last?.path == messagesPath + "?limit=50&cursor=page-2")
+    }
+
+    @Test("With nothing to reach, what was last read shows; with nothing read, the reason")
+    func offlineReading() async throws {
+        let world = try makeWorld()
+        defer { try? FileManager.default.removeItem(at: world.root) }
+        world.server.messages["c-1"] = [message("m-1", "Hello")]
+        await makeFlow(world).load()
+
+        world.server.down = true
+        let away = makeFlow(world)
+        await away.load()
+        #expect(away.phase == .ready)
+        #expect(away.messages.map(\.id) == ["m-1"], "from the cache")
+        #expect(away.lastProblem == .offline)
+
+        let other = makeFlow(world, conversation: "c-2")
+        await other.load()
+        #expect(other.phase == .failed(.offline))
+    }
+
+    @Test("The device losing access empties the record")
+    func accessRemoved() async throws {
+        let world = try makeWorld()
+        defer { try? FileManager.default.removeItem(at: world.root) }
+        world.server.messages["c-1"] = [message("m-1", "Hello")]
+        let flow = makeFlow(world)
+        await flow.load()
+        world.server.down = true
+        await flow.send("Still here?")
+        #expect(flow.pending.count == 1)
+
+        world.server.down = false
+        world.server.status = 401
+        world.server.refusal = "access-removed"
+        await flow.load()
+        #expect(flow.phase == .failed(.accessRemoved))
+        #expect(flow.messages.isEmpty, "what was read is not the person's to see any more")
+        #expect(flow.pending.isEmpty)
+    }
+
+    // MARK: - The stream
+
+    @Test("The agent's words show as they come, and stand in for the message that keeps them until the server says it is kept")
+    func streaming() async throws {
+        let world = try makeWorld()
+        defer { try? FileManager.default.removeItem(at: world.root) }
+        world.server.messages["c-1"] = [message("m-1", "Hello")]
+        let flow = makeFlow(world)
+        await flow.start()
+        defer { flow.stop() }
+        #expect(flow.streaming)
+        try await waitUntil { world.server.opened.count == 1 }
+        let stream = try #require(world.server.opened.first)
+        let opened = try #require(world.server.requests.last)
+        #expect(opened.path == streamPath)
+        #expect(opened.method == "GET")
+        #expect(opened.headers["accept"] == "text/event-stream")
+
+        await stream.push(turnEvent(.started))
+        await stream.push(textEvent("Hel"))
+        await stream.push(textEvent("lo"))
+        await stream.push(stepEvent("Reading the notes", .started))
+        await stream.push(stepEvent("Reading the notes", .ended, ok: true))
+        await stream.push(event(.step, "step", "{\"phrase\":\"Unknown one\",\"state\":\"later\"}"))
+        try await waitUntil { flow.live.text == "Hello" && flow.live.steps.count == 1 && flow.live.steps[0].ended }
+        #expect(flow.live.text == "Hello")
+        #expect(flow.live.running)
+        #expect(flow.live.steps.map(\.phrase) == ["Reading the notes"])
+        #expect(flow.live.steps.map(\.ended) == [true])
+        #expect(flow.live.steps.map(\.ok) == [true], "a step state this app was not built with changes nothing")
+        #expect(flow.messages.map(\.id) == ["m-1"], "nothing kept yet")
+
+        // The turn ends: the words stand in, not written down, until the server says the message is kept.
+        await stream.push(turnEvent(.ended))
+        try await waitUntil { flow.messages.count == 2 && !flow.live.running && world.server.reads(messagesPath + "?").count == 2 }
+        let standIn = try #require(flow.messages.last)
+        #expect(standIn.id.hasPrefix(ConversationFlow.standInPrefix))
+        #expect(standIn.text == "Hello")
+        #expect(standIn.kind == .known(.agent))
+        #expect(standIn.steps == ["Reading the notes"])
+        #expect(standIn.at == "2026-11-28T09:00:00Z", "as of this flow's clock")
+        #expect(flow.cachedMessages().map(\.id) == ["m-1"], "a stand-in is not the record")
+        #expect(flow.live == ConversationFlow.Live())
+
+        world.server.messages["c-1"] = [message("m-1", "Hello"), message("m-2", "Hello")]
+        await stream.push(messageEvent("m-2"))
+        try await waitUntil { flow.messages.map(\.id) == ["m-1", "m-2"] }
+        #expect(flow.messages.map(\.id) == ["m-1", "m-2"], "the record in the stand-in's place")
+        #expect(world.server.reads(messagesPath + "?").count == 3, "at the turn's end, and when the message is kept")
+
+        // A kept message while nothing stands in: read, and that is all.
+        world.server.messages["c-1"] = [message("m-1", "Hello"), message("m-2", "Hello"), message("m-3", "Again", kind: .person)]
+        await stream.push(sentEvent("m-3"))
+        try await waitUntil { flow.messages.count == 3 }
+        #expect(flow.messages.map(\.id) == ["m-1", "m-2", "m-3"])
+
+        flow.stop()
+        #expect(!flow.streaming)
+        await stream.waitUntilClosed()
+        #expect(await stream.closed)
+    }
+
+    @Test("A turn that ends with nothing said leaves nothing behind")
+    func emptyTurn() async throws {
+        let world = try makeWorld()
+        defer { try? FileManager.default.removeItem(at: world.root) }
+        world.server.messages["c-1"] = [message("m-1", "Hello")]
+        let flow = makeFlow(world)
+        await flow.start()
+        defer { flow.stop() }
+        try await waitUntil { world.server.opened.count == 1 }
+        let stream = try #require(world.server.opened.first)
+
+        await stream.push(turnEvent(.started))
+        await stream.push(turnEvent(.failed))
+        try await waitUntil { world.server.reads(messagesPath + "?").count == 2 }
+        #expect(world.server.reads(messagesPath + "?").count == 2, "record is still read when an empty/failed turn ends")
+        #expect(flow.messages.map(\.id) == ["m-1"])
+        #expect(!flow.live.running)
+    }
+
+    @Test("A drop reopens the stream first, then reads the record so nothing in between is missed")
+    func reconnecting() async throws {
+        let world = try makeWorld()
+        defer { try? FileManager.default.removeItem(at: world.root) }
+        world.server.messages["c-1"] = [message("m-1", "Hello")]
+        let flow = makeFlow(world)
+        await flow.start()
+        defer { flow.stop() }
+        try await waitUntil { world.server.opened.count == 1 }
+        let first = try #require(world.server.opened.first)
+
+        // The server ended the stream: reopen the stream first, then read the record so no events are missed in between.
+        let beforeDrop = world.server.requests.count
+        await first.end()
+        try await waitUntil { world.server.opened.count == 2 && world.server.reads(messagesPath + "?").count == 2 }
+        let afterDropPaths = world.server.requests.dropFirst(beforeDrop).map(\.path)
+        #expect(afterDropPaths == [streamPath, messagesPath + "?limit=50"], "stream reopens before record catch-up")
+
+        // The wire broke.
+        let secondStream = try #require(world.server.opened.last)
+        await secondStream.fail(URLError(.networkConnectionLost))
+        try await waitUntil { world.server.opened.count == 3 && world.server.reads(messagesPath + "?").count == 3 && flow.lastProblem == nil }
+        #expect(flow.lastProblem == nil, "cleared once reconnect catch-up succeeds")
+        #expect(world.server.reads(messagesPath + "?").count == 3)
+        #expect(flow.streaming, "still on screen: still read")
+    }
+
+    @Test("A stream this credential may not read is refused once, said, and not asked for again")
+    func streamRefused() async throws {
+        let world = try makeWorld()
+        defer { try? FileManager.default.removeItem(at: world.root) }
+        world.server.streamRefusals = [StreamRefusal(status: 403, body: "{\"code\":\"api-forbidden\",\"error\":\"refused for the test\",\"requestId\":\"r-1\"}")]
+        let flow = makeFlow(world)
+        await flow.start()
+        defer { flow.stop() }
+        try await waitUntil { !flow.streaming }
+        #expect(flow.lastProblem == .refused(code: "api-forbidden", message: "refused for the test", status: 403))
+        #expect(world.server.opened.isEmpty)
+        try await Task.sleep(for: .milliseconds(30))
+        #expect(world.server.requests.filter { $0.path == streamPath }.count == 1)
+    }
+
+    @Test("Stopping drops what was on the wire")
+    func stopping() async throws {
+        let world = try makeWorld()
+        defer { try? FileManager.default.removeItem(at: world.root) }
+        let flow = makeFlow(world)
+        await flow.start()
+        defer { flow.stop() }
+        try await waitUntil { world.server.opened.count == 1 }
+        let stream = try #require(world.server.opened.first)
+        await stream.push(textEvent("Half a thought"))
+        try await waitUntil { flow.live.text == "Half a thought" }
+
+        flow.stop()
+        #expect(flow.live == ConversationFlow.Live())
+        await stream.waitUntilClosed()
+        #expect(await stream.closed)
+        await stream.push(textEvent(" after the stop"))
+        try await Task.sleep(for: .milliseconds(30))
+        #expect(flow.live.text.isEmpty)
+    }
+
+    // MARK: - The person's words
+
+    @Test("A message is sent under its own id as the key, shows at once, and leaves once the record has it")
+    func sending() async throws {
+        let world = try makeWorld()
+        defer { try? FileManager.default.removeItem(at: world.root) }
+        let flow = makeFlow(world)
+        await flow.load()
+
+        let sent = await flow.send("  Ship it?  ")
+        #expect(sent == nil)
+        let post = try #require(world.server.answers("POST", messagesPath).first)
+        #expect(post.idempotencyKey?.isEmpty == false)
+        let body = try decode(SendMessage.self, post)
+        #expect(body.text == "Ship it?", "trimmed")
+        #expect(body.attachmentIds == nil)
+        #expect(post.idempotencyKey == body.clientMessageId, "the same on every attempt")
+        #expect(flow.pending.isEmpty, "taken")
+        #expect(flow.echoes.map(\.text) == ["Ship it?"], "shown as the record will show it")
+        #expect(flow.echoes.first?.kind == .known(.person))
+        #expect(flow.echoes.first?.id == "m-1")
+        #expect(flow.messages.isEmpty, "not in the record yet")
+        #expect(flow.queued == 0)
+
+        // The record shows it: the echo goes.
+        world.server.messages["c-1"] = [message("m-1", "Ship it?", kind: .person)]
+        try await flow.refreshNewest()
+        #expect(flow.echoes.isEmpty)
+        #expect(flow.messages.map(\.id) == ["m-1"])
+
+        // A file goes along by its upload id.
+        let withFile = await flow.send("Look", attachmentIds: ["up-3"])
+        #expect(withFile == nil)
+        #expect(try decode(SendMessage.self, try #require(world.server.answers("POST", messagesPath).last)).attachmentIds == ["up-3"])
+    }
+
+    @Test("With no line, a message waits in the queue and goes under the same key when the line is back — after a relaunch too")
+    func queuedUntilLater() async throws {
+        let world = try makeWorld()
+        defer { try? FileManager.default.removeItem(at: world.root) }
+        let flow = makeFlow(world)
+        await flow.load()
+        world.server.down = true
+
+        let kept = await flow.send("Ship it?")
+        #expect(kept == nil, "kept to go: nothing for the person to do")
+        #expect(flow.pending.map(\.state) == [.queued])
+        #expect(flow.echoes.isEmpty)
+        #expect(flow.queued == 1)
+        let waiting = try #require(try offline(world).pendingOutboundActions().first)
+        #expect(waiting.kind == "message")
+        #expect(waiting.path == messagesPath)
+        #expect(waiting.idempotencyKey == flow.pending[0].id)
+        #expect(waiting.clientMessageId == flow.pending[0].id)
+        #expect(try JSONDecoder().decode(SendMessage.self, from: Data(waiting.payloadJSON.utf8)).text == "Ship it?")
+
+        // A relaunch: nothing in memory but the queue.
+        world.server.down = false
+        let relaunched = makeFlow(world)
+        await relaunched.load()
+        #expect(relaunched.pending.isEmpty)
+        #expect(relaunched.echoes.map(\.text) == ["Ship it?"], "the queued words, shown as the record will show them")
+        let post = try #require(world.server.answers("POST", messagesPath).last)
+        #expect(post.idempotencyKey == waiting.idempotencyKey)
+        #expect(try offline(world).pendingOutboundActions().isEmpty)
+        #expect(relaunched.queued == 0)
+        #expect(world.server.requests.last?.method == "GET", "the record is read after what waited went")
+    }
+
+    @Test("A refusal marks a message failed and drops it; a server failure keeps it waiting")
+    func refusals() async throws {
+        let world = try makeWorld()
+        defer { try? FileManager.default.removeItem(at: world.root) }
+        let flow = makeFlow(world)
+        await flow.load()
+
+        world.server.refusalForAnswers = (403, "api-forbidden")
+        let refused = await flow.send("One")
+        #expect(refused == .refused(code: "api-forbidden", message: "refused for the test", status: 403))
+        #expect(flow.pending.map(\.state) == [.failed(.refused(code: "api-forbidden", message: "refused for the test", status: 403))])
+        #expect(flow.lastProblem == refused)
+        #expect(try offline(world).pendingOutboundActions().isEmpty, "not tried again: the server will not take it")
+        #expect(flow.queued == 0)
+
+        world.server.refusalForAnswers = (503, "api-unavailable")
+        let kept = await flow.send("Two")
+        #expect(kept == nil)
+        #expect(flow.pending.last?.state == .queued, "the server may take it later")
+        #expect(flow.queued == 1)
+        #expect(try offline(world).pendingOutboundActions().count == 1)
+    }
+
+    @Test("Where the credential may not write nothing is sent and the words are said to stay; blank words too")
+    func notWritable() async throws {
+        let world = try makeWorld()
+        defer { try? FileManager.default.removeItem(at: world.root) }
+        let readOnly = makeFlow(world, canWrite: false)
+        await readOnly.load()
+        let readOnlyProblem = await readOnly.send("Hi")
+        #expect(readOnlyProblem == .notWritable)
+        #expect(readOnly.pending.isEmpty)
+
+        let flow = makeFlow(world)
+        await flow.load()
+        let blank = await flow.send("   ")
+        #expect(blank == .wordsMissing)
+        let empty = await flow.send("", attachmentIds: [])
+        #expect(empty == .wordsMissing)
+        flow.update(canWrite: false)
+        let withdrawn = await flow.send("Hi")
+        #expect(withdrawn == .notWritable)
+        #expect(flow.pending.isEmpty)
+        #expect(world.server.answers().isEmpty)
+    }
+
+    @Test("Only this conversation's waiting messages are counted and sent")
+    func onlyItsOwn() async throws {
+        let world = try makeWorld()
+        defer { try? FileManager.default.removeItem(at: world.root) }
+        try offline(world).enqueueOutboundAction(OutboundActionDraft(
+            idempotencyKey: "k-other", clientMessageId: "msg_other", kind: "message",
+            path: "/api/v1/conversations/c-2/messages", payloadJSON: "{\"clientMessageId\":\"msg_other\",\"text\":\"Elsewhere\"}", enqueuedAtEpochMillis: 1
+        ))
+        try offline(world).enqueueOutboundAction(OutboundActionDraft(
+            idempotencyKey: "k-inbox", clientMessageId: "dec_1", kind: "question_answer|question:q-1",
+            path: "/api/v1/inbox/question%3Aq-1/answer", payloadJSON: "{}", enqueuedAtEpochMillis: 2
+        ))
+        let flow = makeFlow(world)
+        await flow.load()
+        #expect(flow.queued == 0)
+        #expect(world.server.answers().isEmpty, "the other conversation's and the list's wait for their own flows")
+        #expect(try offline(world).pendingOutboundActions().count == 2)
+    }
+
+    // MARK: - Acting
+
+    @Test("The agent is asked to stop, and a card's button pressed under a key of its own")
+    func acting() async throws {
+        let world = try makeWorld()
+        defer { try? FileManager.default.removeItem(at: world.root) }
+        let flow = makeFlow(world)
+        await flow.load()
+
+        await flow.stopTurn()
+        let stop = try #require(world.server.answers("POST", stopPath).first)
+        #expect(stop.path == stopPath)
+        #expect(stop.body == nil)
+        #expect(stop.idempotencyKey?.hasPrefix("stop_") == true)
+        #expect(flow.lastProblem == nil)
+
+        await flow.act(surfaceId: "card-1", action: "pick", contextJson: "{\"choice\":\"blue\"}")
+        let pressed = try #require(world.server.answers("POST", cardActionsPath).first)
+        #expect(pressed.path == cardActionsPath)
+        let action = try decode(CardAction.self, pressed)
+        #expect(action.surfaceId == "card-1")
+        #expect(action.action == "pick")
+        #expect(action.contextJson == "{\"choice\":\"blue\"}")
+        #expect(pressed.idempotencyKey == action.clientMessageId)
+        #expect(action.clientMessageId.hasPrefix("act_"))
+
+        // A refusal is said, and nothing else happens.
+        world.server.refusalForAnswers = (409, "turn-not-running")
+        await flow.stopTurn()
+        #expect(flow.lastProblem == .refused(code: "turn-not-running", message: "refused for the test", status: 409))
+    }
+
+    @Test("A file is put where a message's attachments go, as it is, with its own type")
+    func uploading() async throws {
+        let world = try makeWorld()
+        defer { try? FileManager.default.removeItem(at: world.root) }
+        let flow = makeFlow(world)
+        await flow.load()
+
+        let upload = try await flow.upload(Data([1, 2, 3]), name: "notes & co.png", mimeType: "image/png")
+        let put = try #require(world.server.answers("POST", "/api/v1/uploads?").first)
+        #expect(put.path == "/api/v1/uploads?conversationId=c-1&name=notes%20%26%20co.png")
+        #expect(put.headers["content-type"] == "image/png")
+        #expect(put.idempotencyKey?.hasPrefix("up_") == true)
+        #expect(put.body == Data([1, 2, 3]))
+        #expect(upload.id == "up-3")
+        #expect(upload.name == "notes & co.png")
+        #expect(upload.conversationId == "c-1")
+
+        world.server.refusalForAnswers = (413, "api-too-large")
+        do {
+            _ = try await flow.upload(Data([1]), name: "big.bin", mimeType: "application/octet-stream")
+            Issue.record("The upload was expected to be refused")
+        } catch let problem as InstallationProblem {
+            #expect(problem == .refused(code: "api-too-large", message: "refused for the test", status: 413))
+        }
+    }
+
+    @Test("A conversation id that needs encoding travels encoded, and comes back from a queued path")
+    func encodedId() {
+        #expect(ConversationFlow.conversationPath("c/1") == "/api/v1/conversations/c%2F1")
+        #expect(ConversationFlow.messagesPath("c/1") == "/api/v1/conversations/c%2F1/messages")
+        #expect(ConversationFlow.messagesPath("c-1") == messagesPath)
+        #expect(ConversationFlow.conversationId(inMessagesPath: "/api/v1/conversations/c%2F1/messages") == "c/1")
+        #expect(ConversationFlow.conversationId(inMessagesPath: messagesPath) == "c-1")
+        #expect(ConversationFlow.conversationId(inMessagesPath: "/api/v1/inbox/question%3Aq-1/answer") == nil)
+        #expect(ConversationFlow.conversationId(inMessagesPath: streamPath) == nil)
+    }
+
+    @Test("Refreshing newest messages after loading older pages preserves older messages and does not re-enable pagination")
+    func refreshPreservesOlderPagination() async throws {
+        let world = try makeWorld()
+        defer { try? FileManager.default.removeItem(at: world.root) }
+        world.server.messages["c-1"] = [message("m-3", "Third"), message("m-4", "Fourth")]
+        world.server.messageCursor = "page-2"
+        world.server.older["c-1"] = [message("m-1", "First"), message("m-2", "Second")]
+        let flow = makeFlow(world)
+
+        await flow.load()
+        #expect(flow.hasOlder)
+        await flow.loadOlder()
+        #expect(flow.messages.map(\.id) == ["m-1", "m-2", "m-3", "m-4"])
+        #expect(!flow.hasOlder)
+
+        world.server.messages["c-1"] = [message("m-3", "Third"), message("m-4", "Fourth"), message("m-5", "Fifth")]
+        try await flow.refreshNewest()
+        #expect(flow.messages.map(\.id) == ["m-1", "m-2", "m-3", "m-4", "m-5"])
+        #expect(!flow.hasOlder, "newest page's cursor must not overwrite an already-exhausted older cursor")
+    }
+
+    @Test("Flushing queued messages stops on the first transient failure so message order is preserved")
+    func flushPreservesOrderOnTransientFailure() async throws {
+        let world = try makeWorld()
+        defer { try? FileManager.default.removeItem(at: world.root) }
+        let flow = makeFlow(world)
+        await flow.load()
+
+        world.server.down = true
+        await flow.send("First")
+        await flow.send("Second")
+        #expect(flow.queued == 2)
+
+        world.server.down = false
+        world.server.refusalForAnswers = (503, "api-unavailable")
+        let before = world.server.answers("POST", messagesPath).count
+        await flow.flush()
+        let attempts = Array(world.server.answers("POST", messagesPath).dropFirst(before))
+        #expect(attempts.count == 1, "stopped at First instead of delivering Second out of order")
+        #expect(try decode(SendMessage.self, try #require(attempts.first)).text == "First")
+        #expect(flow.queued == 2)
+    }
+
+    @Test("A personal Mac relay stream refusal (403) stops retrying instead of looping as offline")
+    func personalRelayStreamRefusedStops() async throws {
+        let world = try makeWorld()
+        defer { try? FileManager.default.removeItem(at: world.root) }
+        world.server.streamErrors = [PersonalRelaySession.SessionError.streamRefused(status: 403, code: "api-forbidden")]
+        let flow = makeFlow(world)
+        await flow.start()
+        defer { flow.stop() }
+        try await waitUntil { !flow.streaming }
+        #expect(flow.lastProblem == .refused(code: "api-forbidden", message: "", status: 403))
+        #expect(world.server.requests.filter { $0.path == streamPath }.count == 1)
+    }
+
+    @Test("A slower older newest-page response never overwrites a newer snapshot or reorders messages")
+    func olderNewestRefreshIsDiscarded() async throws {
+        let world = try makeWorld()
+        defer { try? FileManager.default.removeItem(at: world.root) }
+        world.server.messages["c-1"] = [message("m-1", "One"), message("m-2", "Two")]
+        let flow = makeFlow(world)
+        await flow.load()
+
+        let slowGate = ChatGate()
+        world.server.holdNextMessagesRead = slowGate
+        let slow = Task { try await flow.refreshNewest() }
+        await slowGate.waitUntilArrived()
+
+        // Newer snapshot arrives and commits while the earlier refresh is still in flight.
+        world.server.messages["c-1"] = [message("m-1", "One"), message("m-2", "Two"), message("m-3", "Three")]
+        try await flow.refreshNewest()
+        #expect(flow.messages.map(\.id) == ["m-1", "m-2", "m-3"])
+
+        // Releasing the slower earlier snapshot must not put m-3 before m-1.
+        await slowGate.release()
+        try await slow.value
+        #expect(flow.messages.map(\.id) == ["m-1", "m-2", "m-3"])
+        #expect(flow.cachedMessages().map(\.id) == ["m-1", "m-2", "m-3"])
+    }
+
+    @Test("Stream 401 access-removed and DeviceSessionError.accessRemoved clear visible messages")
+    func streamAndSessionAccessRemovedClearRecord() async throws {
+        let world = try makeWorld()
+        defer { try? FileManager.default.removeItem(at: world.root) }
+        world.server.messages["c-1"] = [message("m-1", "Secret")]
+        world.server.streamRefusals = [StreamRefusal(status: 401, body: envelope("access-removed"))]
+        let flow = makeFlow(world)
+        await flow.start()
+        defer { flow.stop() }
+        try await waitUntil { !flow.streaming }
+        #expect(flow.phase == .failed(.accessRemoved))
+        #expect(flow.messages.isEmpty)
+
+        // DeviceSessionError.accessRemoved on load also clears the visible record instead of falling back to .offline.
+        world.server.streamRefusals = []
+        await flow.load()
+        #expect(flow.messages.map(\.id) == ["m-1"])
+        world.server.nextSendError = DeviceSessionError.accessRemoved
+        await flow.load()
+        #expect(flow.phase == .failed(.accessRemoved))
+        #expect(flow.messages.isEmpty)
+    }
+
+    @Test("Recovering after a multi-page stream drop pages back to meet known history")
+    func multiPageDropRecovery() async throws {
+        let world = try makeWorld()
+        defer { try? FileManager.default.removeItem(at: world.root) }
+        world.server.messages["c-1"] = [message("m-1", "One"), message("m-2", "Two")]
+        world.server.messageCursor = "older-1"
+        world.server.older["c-1"] = [message("m-0", "Zero")]
+        let flow = makeFlow(world)
+        await flow.start()
+        defer { flow.stop() }
+        try await waitUntil { world.server.opened.count == 1 }
+        await flow.loadOlder()
+        #expect(flow.messages.map(\.id) == ["m-0", "m-1", "m-2"])
+        #expect(!flow.hasOlder)
+
+        // While the stream drops, two pages arrive so the newest page alone does not overlap m-2.
+        world.server.messages["c-1"] = [message("m-5", "Five"), message("m-6", "Six")]
+        world.server.messageCursor = "gap-1"
+        world.server.olderByCursor["gap-1"] = (items: [message("m-2", "Two"), message("m-3", "Three"), message("m-4", "Four")], nextCursor: nil)
+        let first = try #require(world.server.opened.first)
+        await first.end()
+        try await waitUntil { flow.messages.map(\.id) == ["m-0", "m-1", "m-2", "m-3", "m-4", "m-5", "m-6"] }
+        #expect(!flow.hasOlder)
+    }
+
+    @Test("Concurrent sends in one conversation stay strictly serialized behind an in-flight message")
+    func serializedSendsPerConversation() async throws {
+        let world = try makeWorld()
+        defer { try? FileManager.default.removeItem(at: world.root) }
+        let flow = makeFlow(world)
+        await flow.load()
+
+        let gate = ChatGate()
+        world.server.holdNextAnswer = gate
+        let firstTask = Task { await flow.send("First") }
+        await gate.waitUntilArrived()
+
+        // While First is in flight, send Second and trigger a concurrent flush; Second must wait.
+        let secondTask = Task { await flow.send("Second") }
+        let flushTask = Task { await flow.flush() }
+        try await Task.sleep(for: .milliseconds(30))
+        #expect(world.server.answers("POST", messagesPath).count == 1, "Second must not overtake in-flight First")
+
+        // First hits 503: Second must stay queued and never leapfrog First.
+        world.server.refusalForAnswers = (503, "api-unavailable")
+        await gate.release()
+        _ = await firstTask.value
+        _ = await secondTask.value
+        await flushTask.value
+
+        let posts = world.server.answers("POST", messagesPath)
+        #expect(posts.count == 1)
+        #expect(try decode(SendMessage.self, try #require(posts.first)).text == "First")
+        #expect(flow.queued == 2)
+    }
+
+    @Test("Failed initial load recovers on Try again (start) and on stream reconnect without spawning a second reader")
+    func failedInitialLoadRecovers() async throws {
+        let world = try makeWorld()
+        defer { try? FileManager.default.removeItem(at: world.root) }
+        world.server.messages["c-1"] = [message("m-1", "Back online")]
+        world.server.down = true
+        let flow = makeFlow(world)
+
+        await flow.start()
+        defer { flow.stop() }
+        #expect(flow.phase == .failed(.offline))
+        #expect(flow.streaming)
+
+        world.server.down = false
+        // Try again calls start() while already streaming: retries load() without leaking a second stream.
+        await flow.start()
+        #expect(flow.phase == .ready)
+        #expect(flow.messages.map(\.id) == ["m-1"])
+        try await waitUntil { world.server.opened.count == 1 }
+    }
+
+    @Test("Reconnecting retries queued offline messages and a person's .sent event does not prematurely drop an agent stand-in")
+    func reconnectFlushesQueuedAndStandInSurvivesUnrelatedSent() async throws {
+        let world = try makeWorld()
+        defer { try? FileManager.default.removeItem(at: world.root) }
+        world.server.messages["c-1"] = [message("m-seed", "Hello")]
+        let flow = makeFlow(world)
+        await flow.start()
+        defer { flow.stop() }
+        try await waitUntil { world.server.opened.count == 1 }
+        let stream = try #require(world.server.opened.first)
+
+        // Agent finishes a turn; its stand-in stays visible even if a person's .sent triggers a refresh before the agent message persists.
+        await stream.push(turnEvent(.started))
+        await stream.push(textEvent("Agent draft"))
+        await stream.push(turnEvent(.ended))
+        try await waitUntil { flow.messages.last?.id.hasPrefix(ConversationFlow.standInPrefix) == true && world.server.reads(messagesPath + "?").count == 2 }
+        world.server.messages["c-1"] = [message("m-seed", "Hello"), message("m-person", "Quick note", kind: .person)]
+        await stream.push(sentEvent("m-person"))
+        try await waitUntil { flow.messages.contains(where: { $0.id == "m-person" }) }
+        #expect(flow.messages.last?.id.hasPrefix(ConversationFlow.standInPrefix) == true, "unrelated .sent must not drop the agent's stand-in")
+
+        // Queue a message while offline, then drop the stream and restore connectivity: reconnect drains the queue automatically.
+        world.server.down = true
+        await flow.send("Queued while offline")
+        #expect(flow.queued == 1)
+        world.server.down = false
+        await stream.end()
+        try await waitUntil { flow.queued == 0 && world.server.opened.count == 2 }
+        #expect(flow.queued == 0)
+        #expect(flow.echoes.map(\.text) == ["Queued while offline"])
+    }
+
+    @Test("send() returns .accessRemoved to the composer on both HTTP 401 access-removed and thrown DeviceSessionError.accessRemoved")
+    func sendReturnsAccessRemovedToComposer() async throws {
+        let world1 = try makeWorld()
+        defer { try? FileManager.default.removeItem(at: world1.root) }
+        world1.server.refusalForAnswers = (401, "access-removed")
+        let flow1 = makeFlow(world1)
+        let httpResult = await flow1.send("Draft one")
+        #expect(httpResult == .accessRemoved)
+        #expect(flow1.pending.isEmpty)
+        #expect(flow1.phase == .failed(.accessRemoved))
+
+        let world2 = try makeWorld()
+        defer { try? FileManager.default.removeItem(at: world2.root) }
+        world2.server.nextSendError = DeviceSessionError.accessRemoved
+        let flow2 = makeFlow(world2)
+        let thrownResult = await flow2.send("Draft two")
+        #expect(thrownResult == .accessRemoved)
+        #expect(flow2.pending.isEmpty)
+        #expect(flow2.phase == .failed(.accessRemoved))
+    }
+
+    @Test("loadOlder() access-removed invalidates an earlier in-flight refreshNewest() so revoked messages are not restored")
+    func loadOlderAccessRemovedDiscardsInFlightRefreshNewest() async throws {
+        let world = try makeWorld()
+        defer { try? FileManager.default.removeItem(at: world.root) }
+        world.server.messages["c-1"] = [message("m-2", "Newest")]
+        world.server.messageCursor = "older-1"
+        let flow = makeFlow(world)
+        await flow.load()
+        #expect(flow.messages.map(\.id) == ["m-2"])
+
+        let gate = ChatGate()
+        world.server.holdNextMessagesRead = gate
+        let refreshTask = Task { try await flow.refreshNewest() }
+        await gate.waitUntilArrived()
+
+        world.server.nextSendError = DeviceSessionError.accessRemoved
+        await flow.loadOlder()
+        #expect(flow.phase == .failed(.accessRemoved))
+        #expect(flow.messages.isEmpty)
+
+        await gate.release()
+        try await refreshTask.value
+        #expect(flow.phase == .failed(.accessRemoved))
+        #expect(flow.messages.isEmpty, "in-flight refreshNewest must not restore revoked messages")
+    }
+
+    @Test("Reconnect retries catch-up when the first post-drop /messages read returns 503")
+    func reconnectRetriesCatchUpAfter503() async throws {
+        let world = try makeWorld()
+        defer { try? FileManager.default.removeItem(at: world.root) }
+        world.server.messages["c-1"] = [message("m-1", "Before drop")]
+        let flow = makeFlow(world)
+        await flow.start()
+        defer { flow.stop() }
+        try await waitUntil { world.server.opened.count == 1 }
+        let firstStream = try #require(world.server.opened.first)
+
+        world.server.messages["c-1"] = [message("m-1", "Before drop"), message("m-missed", "Arrived during drop")]
+        world.server.nextMessagesReadRefusals = [(503, "api-unavailable")]
+        await firstStream.end()
+
+        try await waitUntil { flow.messages.map(\.id) == ["m-1", "m-missed"] && flow.lastProblem == nil }
+        #expect(flow.messages.map(\.id) == ["m-1", "m-missed"])
+        #expect(world.server.opened.count >= 3, "failed catch-up re-entered backoff and retried until catch-up succeeded")
+    }
+}

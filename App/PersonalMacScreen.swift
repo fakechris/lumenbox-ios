@@ -257,6 +257,14 @@ struct PersonalMacScreen: View {
                 }
             }
             Section {
+                NavigationLink("Conversations") {
+                    ConversationsScreen(flow: model.personalConversations())
+                }
+                NavigationLink("Board") {
+                    BoardScreen(flow: model.personalBoard(), conversations: model.personalConversations())
+                }
+            }
+            Section {
                 NavigationLink("Read-only desktop") {
                     DesktopScreen(
                         flow: model.makePersonalDesktopsFlow(),
@@ -290,10 +298,7 @@ struct PersonalMacScreen: View {
             titleVisibility: .visible
         ) {
             Button("Forget", role: .destructive) {
-                Task {
-                    await flow.unpair()
-                    model.reload()
-                }
+                Task { await model.forgetPersonalMac() }
             }
             Button("Cancel", role: .cancel) { confirmingForget = false }
         } message: {
