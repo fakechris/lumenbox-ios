@@ -26,6 +26,8 @@ targets:
         NSFaceIDUsageDescription: Face ID confirms that it is you when you approve a high-risk request.
         # The camera reads the QR code a personal Mac shows to pair with this phone (docs/110 §3.1).
         NSCameraUsageDescription: The camera reads the QR code a Mac shows to pair with it.
+        # A voice memo is sent to the agent in a conversation (`INV-2247`).
+        NSMicrophoneUsageDescription: The microphone records a voice memo you send to the agent.
         # The sign-in browser comes back to `lumenbox://oauth/callback` (docs/110 §4.1), and a
         # signed-in page's pairing QR code opens `lumenbox://pair#…`.
         CFBundleURLTypes:

@@ -24,6 +24,9 @@ final class AppModel {
     private var sessions: [String: DeviceSession] = [:]
     /// What waits in each installation, and the answers: one per installation, kept.
     private var inboxes: [String: InboxFlow] = [:]
+    /// Each installation's conversations, and its board: kept the same way (`INV-2247`).
+    private var conversationLists: [String: ConversationsFlow] = [:]
+    private var boards: [String: BoardFlow] = [:]
     /// The two digits asked for on a phone with no screen lock, on the way to a proof for a personal
     /// Mac (`StepUpChallengePrompt`).
     private let stepUpChallenge = StepUpChallengePrompt()
@@ -142,7 +145,7 @@ final class AppModel {
                     unfinished[connection.id] = session
                 }
                 sessions[connection.id] = nil
-                forgetInbox(connection.id)
+                forgetFlows(connection.id)
                 watchers[connection.id] = nil
                 reload()
             }
@@ -160,7 +163,7 @@ final class AppModel {
         // another never answers with the one before it — whichever way the old one was forgotten.
         let key = Self.inboxKey(connection)
         if let flow = inboxes[key] { return flow }
-        forgetInbox(connection.id)
+        forgetStaleFlows(for: connection, keeping: key)
         let signer: any StepUpSigning = connection.kind == .personalMac
             ? PolicyBoundStepUpSigning(coordinator: stepUpCoordinator, policy: .personalDefault)
             : stepUpCoordinator
@@ -195,29 +198,93 @@ final class AppModel {
         connection.id + "@" + connection.connId
     }
 
-    /// Forgets the installation's flow, whichever pairing it was made for — so nothing it read
-    /// outlives the session or the pairing it was read under.
-    private func forgetInbox(_ id: String) {
-        inboxes = inboxes.filter { !$0.key.hasPrefix(id + "@") }
+    /// The conversations of one installation (`ConversationsFlow`, `INV-2247`): the list, brought
+    /// up to date from the change ledger when it is read, kept current from the events stream
+    /// while it is on screen, and each conversation's own flow.
+    func conversations(for connection: InstallationConnection) -> ConversationsFlow {
+        let key = Self.inboxKey(connection)
+        if let flow = conversationLists[key] { return flow }
+        forgetStaleFlows(for: connection, keeping: key)
+        let flow = ConversationsFlow(connectionId: connection.id, store: store, transportProvider: streamingTransport(for: connection))
+        conversationLists[key] = flow
+        return flow
+    }
+
+    /// The board and the work of one installation (`BoardFlow`), with each deliverable's bytes for
+    /// a preview.
+    func board(for connection: InstallationConnection) -> BoardFlow {
+        let key = Self.inboxKey(connection)
+        if let flow = boards[key] { return flow }
+        forgetStaleFlows(for: connection, keeping: key)
+        let flow = BoardFlow(connectionId: connection.id, store: store, transportProvider: streamingTransport(for: connection))
+        boards[key] = flow
+        return flow
+    }
+
+    /// The installation's `/api/v1` with its credential, for requests and streams alike.
+    private func streamingTransport(for connection: InstallationConnection) -> @Sendable () async throws -> any StreamingTransport {
+        if connection.kind == .personalMac {
+            return { @MainActor in PersonalSessionTransport(session: self.personal.session) }
+        }
+        let session = self.session(for: connection)
+        return { DeviceAuthenticatedTransport(session: session) }
+    }
+
+    /// Forgets flows made for an earlier pairing (`connId`) of the same installation while keeping
+    /// sibling flows (`inbox`, `conversations`, `board`) for the active pairing intact.
+    private func forgetStaleFlows(for connection: InstallationConnection, keeping activeKey: String) {
+        let prefix = connection.id + "@"
+        inboxes = inboxes.filter { !$0.key.hasPrefix(prefix) || $0.key == activeKey }
+        for (key, flow) in conversationLists where key.hasPrefix(prefix) && key != activeKey {
+            flow.unwatch()
+        }
+        conversationLists = conversationLists.filter { !$0.key.hasPrefix(prefix) || $0.key == activeKey }
+        boards = boards.filter { !$0.key.hasPrefix(prefix) || $0.key == activeKey }
+    }
+
+    /// Forgets all of the installation's flows, whichever pairing they were made for — so nothing
+    /// they read outlives the session or the pairing it was read under.
+    private func forgetFlows(_ id: String) {
+        let prefix = id + "@"
+        inboxes = inboxes.filter { !$0.key.hasPrefix(prefix) }
+        for (key, flow) in conversationLists where key.hasPrefix(prefix) {
+            flow.unwatch()
+        }
+        conversationLists = conversationLists.filter { !$0.key.hasPrefix(prefix) }
+        boards = boards.filter { !$0.key.hasPrefix(prefix) }
     }
 
     /// The personal Mac's, whether or not the list of installations has been read since pairing.
-    func personalInbox() -> InboxFlow {
+    private func personalConnection() -> InstallationConnection {
         let id = PersonalRelaySession.installationId
-        let connection = store.connection(byId: id)
+        return store.connection(byId: id)
             ?? InstallationConnection(id: id, connId: "", kind: .personalMac, displayName: String(localized: "Personal Mac"), serverOriginOrRelayURL: "")
-        return inbox(for: connection)
+    }
+
+    func personalInbox() -> InboxFlow {
+        inbox(for: personalConnection())
+    }
+
+    func personalConversations() -> ConversationsFlow {
+        conversations(for: personalConnection())
+    }
+
+    func personalBoard() -> BoardFlow {
+        board(for: personalConnection())
+    }
+
+    /// Evicts every personal flow and watcher, unpairs the Mac, and refreshes the installation list.
+    func forgetPersonalMac() async {
+        forgetFlows(PersonalRelaySession.installationId)
+        await personal.unpair()
+        reload()
     }
 
     /// `POST /api/v1/auth/logout`, then everything stored for the installation is removed.
     func signOut(_ connection: InstallationConnection) {
         if connection.kind == .personalMac {
             // There is no organisation to sign out of: the Mac is forgotten here, and nothing else.
-            forgetInbox(connection.id)
-            Task {
-                await personal.unpair()
-                reload()
-            }
+            Task { await forgetPersonalMac() }
             return
         }
         let session = self.session(for: connection)

@@ -23,6 +23,17 @@
         }
       }
     },
+    "%lld more in this column": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "此列还有 %lld 项"
+          }
+        }
+      }
+    },
     "%lld waiting": {
       "extractionState": "manual",
       "localizations": {
@@ -52,6 +63,28 @@
           "stringUnit": {
             "state": "translated",
             "value": "通过扫描个人 Mac 上显示的二维码来添加它。"
+          }
+        }
+      }
+    },
+    "A turn started": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "一个回合开始了"
+          }
+        }
+      }
+    },
+    "Agent": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "智能体"
           }
         }
       }
@@ -162,6 +195,28 @@
           "stringUnit": {
             "state": "translated",
             "value": "在这里批准、回答和决定；高风险的回答会先要求面容 ID 验证。"
+          }
+        }
+      }
+    },
+    "Attach": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "附件"
+          }
+        }
+      }
+    },
+    "Board": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "看板"
           }
         }
       }
@@ -287,6 +342,39 @@
         }
       }
     },
+    "Conversation": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "对话"
+          }
+        }
+      }
+    },
+    "Conversations": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "对话"
+          }
+        }
+      }
+    },
+    "Could not open it": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "无法打开"
+          }
+        }
+      }
+    },
     "Could not reach the server. What you answered is kept to be sent later, unless it was a secret.": {
       "extractionState": "manual",
       "localizations": {
@@ -294,6 +382,39 @@
           "stringUnit": {
             "state": "translated",
             "value": "无法连接服务器。你的回答已保留、稍后发送；密钥除外。"
+          }
+        }
+      }
+    },
+    "Could not read the board": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "无法读取看板"
+          }
+        }
+      }
+    },
+    "Could not read the conversation": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "无法读取对话"
+          }
+        }
+      }
+    },
+    "Could not read the conversations": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "无法读取对话列表"
           }
         }
       }
@@ -353,6 +474,17 @@
         }
       }
     },
+    "Due": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "截止"
+          }
+        }
+      }
+    },
     "Edit the draft": {
       "extractionState": "manual",
       "localizations": {
@@ -404,6 +536,17 @@
           "stringUnit": {
             "state": "translated",
             "value": "飞书"
+          }
+        }
+      }
+    },
+    "File": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "文件"
           }
         }
       }
@@ -463,6 +606,39 @@
         }
       }
     },
+    "Goes when the connection is back.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "连接恢复后发送。"
+          }
+        }
+      }
+    },
+    "Handed over": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "交付物"
+          }
+        }
+      }
+    },
+    "Handle this where it lives: on the Mac, or in the browser.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "请到它的来源处处理：Mac 或浏览器。"
+          }
+        }
+      }
+    },
     "It goes to the organisation's vault and nowhere on this phone. You will be asked to confirm it is you.": {
       "extractionState": "manual",
       "localizations": {
@@ -507,6 +683,17 @@
         }
       }
     },
+    "Load earlier messages": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "加载更早的消息"
+          }
+        }
+      }
+    },
     "Load more": {
       "extractionState": "manual",
       "localizations": {
@@ -536,6 +723,28 @@
           "stringUnit": {
             "state": "translated",
             "value": "LumenBox 无法打开它的存储"
+          }
+        }
+      }
+    },
+    "Message": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "消息"
+          }
+        }
+      }
+    },
+    "More work": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "更多工作"
           }
         }
       }
@@ -602,6 +811,17 @@
           "stringUnit": {
             "state": "translated",
             "value": "没有相机？输入链接"
+          }
+        }
+      }
+    },
+    "No conversations yet": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "还没有对话"
           }
         }
       }
@@ -683,6 +903,17 @@
         }
       }
     },
+    "Nothing on the board": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "看板上还没有内容"
+          }
+        }
+      }
+    },
     "Nothing was waiting when the Mac was last seen.": {
       "extractionState": "manual",
       "localizations": {
@@ -690,6 +921,17 @@
           "stringUnit": {
             "state": "translated",
             "value": "上次联系到 Mac 时没有待处理的事项。"
+          }
+        }
+      }
+    },
+    "Nothing yet.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "还没有。"
           }
         }
       }
@@ -723,6 +965,17 @@
           "stringUnit": {
             "state": "translated",
             "value": "打开设置"
+          }
+        }
+      }
+    },
+    "Open the conversation": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "打开对话"
           }
         }
       }
@@ -870,6 +1123,17 @@
         }
       }
     },
+    "Photo": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "照片"
+          }
+        }
+      }
+    },
     "Provide a secret": {
       "extractionState": "manual",
       "localizations": {
@@ -936,6 +1200,17 @@
         }
       }
     },
+    "Put the words back": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "放回输入框"
+          }
+        }
+      }
+    },
     "Reaching the Mac…": {
       "extractionState": "manual",
       "localizations": {
@@ -943,6 +1218,28 @@
           "stringUnit": {
             "state": "translated",
             "value": "正在连接 Mac…"
+          }
+        }
+      }
+    },
+    "Read only": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "只读"
+          }
+        }
+      }
+    },
+    "Recording…": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "录音中…"
           }
         }
       }
@@ -1068,6 +1365,17 @@
         }
       }
     },
+    "Send now": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "立即发送"
+          }
+        }
+      }
+    },
     "Send this message": {
       "extractionState": "manual",
       "localizations": {
@@ -1189,6 +1497,39 @@
         }
       }
     },
+    "Something new": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "有新内容"
+          }
+        }
+      }
+    },
+    "State": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "状态"
+          }
+        }
+      }
+    },
+    "Steps": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "步骤"
+          }
+        }
+      }
+    },
     "Stop": {
       "extractionState": "manual",
       "localizations": {
@@ -1196,6 +1537,17 @@
           "stringUnit": {
             "state": "translated",
             "value": "停止"
+          }
+        }
+      }
+    },
+    "Stop and attach": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "停止并附加"
           }
         }
       }
@@ -1431,6 +1783,17 @@
         }
       }
     },
+    "The request": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "请求"
+          }
+        }
+      }
+    },
     "The server did not accept this phone's confirmation key. Sign out and in again to register it.": {
       "extractionState": "manual",
       "localizations": {
@@ -1471,6 +1834,17 @@
           "stringUnit": {
             "state": "translated",
             "value": "改为发送的内容"
+          }
+        }
+      }
+    },
+    "Thinking…": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "思考中…"
           }
         }
       }
@@ -1651,6 +2025,28 @@
         }
       }
     },
+    "This sign-in can read the conversation but not write in it.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "此登录可以查看对话，但不能在其中发言。"
+          }
+        }
+      }
+    },
+    "This waits on you.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "这项在等你。"
+          }
+        }
+      }
+    },
     "Through %@": {
       "extractionState": "manual",
       "localizations": {
@@ -1717,6 +2113,17 @@
         }
       }
     },
+    "Uploading…": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "上传中…"
+          }
+        }
+      }
+    },
     "Use another address": {
       "extractionState": "manual",
       "localizations": {
@@ -1739,6 +2146,17 @@
         }
       }
     },
+    "Voice memo": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "语音备忘"
+          }
+        }
+      }
+    },
     "Waiting for the Admins": {
       "extractionState": "manual",
       "localizations": {
@@ -1746,6 +2164,17 @@
           "stringUnit": {
             "state": "translated",
             "value": "等待管理员批准"
+          }
+        }
+      }
+    },
+    "Waits on you": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "等你处理"
           }
         }
       }
@@ -1761,6 +2190,17 @@
         }
       }
     },
+    "What is said to the agent on the Mac or the page shows here.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "在 Mac 或网页上对智能体说的话会显示在这里。"
+          }
+        }
+      }
+    },
     "What the agent is told (optional)": {
       "extractionState": "manual",
       "localizations": {
@@ -1768,6 +2208,17 @@
           "stringUnit": {
             "state": "translated",
             "value": "告诉 Agent 的话（可选）"
+          }
+        }
+      }
+    },
+    "What was done": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已完成的工作"
           }
         }
       }
@@ -1816,6 +2267,28 @@
         }
       }
     },
+    "Work the agent is asked for shows here.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "交给智能体的工作会显示在这里。"
+          }
+        }
+      }
+    },
+    "Working on it": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "正在处理"
+          }
+        }
+      }
+    },
     "Write something first.": {
       "extractionState": "manual",
       "localizations": {
@@ -1845,6 +2318,17 @@
           "stringUnit": {
             "state": "translated",
             "value": "你的回答"
+          }
+        }
+      }
+    },
+    "due %@": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "截止 %@"
           }
         }
       }
