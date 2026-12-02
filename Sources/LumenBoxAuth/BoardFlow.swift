@@ -66,6 +66,7 @@ public final class BoardFlow {
     /// The board, then the newest work. With nothing to reach, what was last read shows.
     public func load() async {
         generation += 1
+        let asked = generation
         if board == nil, work.isEmpty {
             board = cachedBoard()
             work = cachedWork()
@@ -75,6 +76,7 @@ public final class BoardFlow {
             let transport = try await transportProvider()
             let board = try JSONDecoder().decode(Board.self, from: try await get("/api/v1/board?limit=200", over: transport))
             let page = try JSONDecoder().decode(WorkPage.self, from: try await get("/api/v1/work?limit=100", over: transport))
+            guard asked == generation else { return }
             self.board = board
             work = page.items
             nextCursor = page.nextCursor
@@ -82,6 +84,7 @@ public final class BoardFlow {
             lastProblem = nil
             remember()
         } catch {
+            guard asked == generation else { return }
             let problem = InstallationProblem.of(error)
             if case .accessRemoved = problem { board = nil; work = []; nextCursor = nil }
             if board == nil { phase = .failed(problem) }
@@ -102,6 +105,7 @@ public final class BoardFlow {
             nextCursor = page.nextCursor
             remember()
         } catch let problem as InstallationProblem {
+            guard asked == generation else { return }
             lastProblem = problem
         } catch {
             // Asked for again.

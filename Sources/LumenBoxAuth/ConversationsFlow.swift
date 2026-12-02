@@ -48,6 +48,8 @@ public final class ConversationsFlow {
     private var watchTask: Task<Void, Never>?
     /// Which watching stands: a new one starts with each `watch()`.
     private var watchRun = 0
+    /// Which reading of the list stands (`load()`): an older page asked for before a reload is dropped.
+    private var generation = 0
 
     public let connectionId: String
     private let store: InstallationStore
@@ -80,40 +82,53 @@ public final class ConversationsFlow {
     /// The ledger is read first, so the list that follows is the one after what changed; then the
     /// list, written down. With nothing to reach, what was last read shows.
     public func load() async {
+        generation += 1
+        let asked = generation
         if conversations.isEmpty {
             conversations = cachedConversations()
             phase = conversations.isEmpty ? .loading : .ready
         }
         readPosition()
         await catchUp()
+        guard asked == generation else { return }
         guard let transport = try? await transportProvider() else {
+            guard asked == generation else { return }
             if conversations.isEmpty { phase = .failed(.offline) }
             return
         }
         await flushQueued(over: transport)
+        guard asked == generation else { return }
         do {
             let page = try JSONDecoder().decode(ConversationPage.self, from: try await get("/api/v1/conversations?limit=50", over: transport))
+            guard asked == generation else { return }
             conversations = page.items
+            syncChildren(page.items)
             nextCursor = page.nextCursor
             mustReload = false
             phase = .ready
             lastProblem = nil
             remember()
         } catch {
+            guard asked == generation else { return }
             failed(InstallationProblem.of(error))
         }
     }
 
     /// The next page.
     public func loadMore() async {
-        guard let cursor = nextCursor, let transport = try? await transportProvider() else { return }
+        guard let cursor = nextCursor else { return }
+        let asked = generation
+        guard let transport = try? await transportProvider() else { return }
         do {
             let page = try JSONDecoder().decode(ConversationPage.self, from: try await get("/api/v1/conversations?limit=50&cursor=\(Self.query(cursor))", over: transport))
+            guard asked == generation else { return }
             let known = Set(conversations.map(\.id))
             conversations += page.items.filter { !known.contains($0.id) }
+            syncChildren(page.items)
             nextCursor = page.nextCursor
             remember()
         } catch let problem as InstallationProblem {
+            guard asked == generation else { return }
             failed(problem)
         } catch {
             // Asked for again.
@@ -214,6 +229,7 @@ public final class ConversationsFlow {
                 await pause(attempt: &attempt)
                 continue
             }
+            var openedStream: (any ServerEventStream)?
             do {
                 let events = try await transport.openEvents(TransportRequest(
                     method: "GET", path: "/api/v1/events",
@@ -223,6 +239,7 @@ public final class ConversationsFlow {
                     await events.close()
                     return
                 }
+                openedStream = events
                 watcher = events
                 attempt = 0
                 while let event = try await events.next() {
@@ -253,13 +270,18 @@ public final class ConversationsFlow {
                     }
                 }
                 await events.close()
-                watcher = nil
+                if number == watchRun { watcher = nil }
+                openedStream = nil
             } catch {
+                if let openedStream {
+                    await openedStream.close()
+                    if number == watchRun { watcher = nil }
+                }
                 let problem = InstallationProblem.of(error)
                 watchProblem = problem
                 if InstallationProblem.isFinal(problem) {
                     // No credential to read it with, or none left: said once.
-                    watching = false
+                    if number == watchRun { watching = false }
                     return
                 }
             }
@@ -321,12 +343,23 @@ public final class ConversationsFlow {
         try? offline.advanceDurableSeq(durableSeq)
     }
 
-    /// The words kept from before go first, each under its own key.
+    /// Keeps already-instantiated child flows in sync with the server's latest write permission.
+    private func syncChildren(_ items: [Conversation]) {
+        for item in items {
+            children[item.id]?.update(canWrite: item.canWrite)
+        }
+    }
+
+    /// The words kept from before go first, each under its own key, preserving per-conversation
+    /// order if an earlier message hits a transient failure.
     private func flushQueued(over transport: any APITransport) async {
         guard let offline = try? store.offlineStore(forConnectionId: connectionId) else { return }
+        var stalled: Set<String> = []
         for action in (try? offline.pendingOutboundActions()) ?? [] where action.kind == "message" {
-            guard let id = ConversationFlow.conversationId(inMessagesPath: action.path) else { continue }
-            await conversation(id).flushOne(action, over: transport, offline: offline)
+            guard let id = ConversationFlow.conversationId(inMessagesPath: action.path),
+                  !stalled.contains(id) else { continue }
+            let keepGoing = await conversation(id).flushOne(action, over: transport, offline: offline)
+            if !keepGoing { stalled.insert(id) }
         }
     }
 

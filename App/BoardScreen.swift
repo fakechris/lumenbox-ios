@@ -231,20 +231,29 @@ struct QuickLookPreview: UIViewControllerRepresentable {
     func updateUIViewController(_ controller: QLPreviewController, context: Context) {}
 
     final class Coordinator: NSObject, QLPreviewControllerDataSource {
+        let directory: URL
         let url: URL
 
         init(file: BoardFlow.File) {
-            // The preview goes by the file's extension, so one is given when the name has none.
-            var name = file.name.replacingOccurrences(of: "/", with: "-")
+            // Strip directory components and traversal segments; QuickLook goes by extension, so
+            // add one from the MIME type when the name has none.
+            let base = (file.name as NSString).lastPathComponent
+            var name = (base.isEmpty || base == "." || base == "..") ? file.id : base
+            name = name.replacingOccurrences(of: "/", with: "-")
             if (name as NSString).pathExtension.isEmpty, let ext = UTType(mimeType: file.mimeType)?.preferredFilenameExtension {
                 name += "." + ext
             }
-            let directory = FileManager.default.temporaryDirectory.appendingPathComponent("previews", isDirectory: true)
+            directory = FileManager.default.temporaryDirectory
+                .appendingPathComponent("previews", isDirectory: true)
+                .appendingPathComponent(UUID().uuidString, isDirectory: true)
             try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
             url = directory.appendingPathComponent(name)
-            try? FileManager.default.removeItem(at: url)
-            try? file.data.write(to: url)
+            try? file.data.write(to: url, options: .completeFileProtection)
             super.init()
+        }
+
+        deinit {
+            try? FileManager.default.removeItem(at: directory)
         }
 
         func numberOfPreviewItems(in controller: QLPreviewController) -> Int { 1 }

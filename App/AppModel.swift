@@ -163,7 +163,7 @@ final class AppModel {
         // another never answers with the one before it — whichever way the old one was forgotten.
         let key = Self.inboxKey(connection)
         if let flow = inboxes[key] { return flow }
-        forgetFlows(connection.id)
+        forgetStaleFlows(for: connection, keeping: key)
         let signer: any StepUpSigning = connection.kind == .personalMac
             ? PolicyBoundStepUpSigning(coordinator: stepUpCoordinator, policy: .personalDefault)
             : stepUpCoordinator
@@ -204,7 +204,7 @@ final class AppModel {
     func conversations(for connection: InstallationConnection) -> ConversationsFlow {
         let key = Self.inboxKey(connection)
         if let flow = conversationLists[key] { return flow }
-        forgetFlows(connection.id)
+        forgetStaleFlows(for: connection, keeping: key)
         let flow = ConversationsFlow(connectionId: connection.id, store: store, transportProvider: streamingTransport(for: connection))
         conversationLists[key] = flow
         return flow
@@ -215,7 +215,7 @@ final class AppModel {
     func board(for connection: InstallationConnection) -> BoardFlow {
         let key = Self.inboxKey(connection)
         if let flow = boards[key] { return flow }
-        forgetFlows(connection.id)
+        forgetStaleFlows(for: connection, keeping: key)
         let flow = BoardFlow(connectionId: connection.id, store: store, transportProvider: streamingTransport(for: connection))
         boards[key] = flow
         return flow
@@ -230,12 +230,28 @@ final class AppModel {
         return { DeviceAuthenticatedTransport(session: session) }
     }
 
-    /// Forgets the installation's flows, whichever pairing they were made for — so nothing they
-    /// read outlives the session or the pairing it was read under.
+    /// Forgets flows made for an earlier pairing (`connId`) of the same installation while keeping
+    /// sibling flows (`inbox`, `conversations`, `board`) for the active pairing intact.
+    private func forgetStaleFlows(for connection: InstallationConnection, keeping activeKey: String) {
+        let prefix = connection.id + "@"
+        inboxes = inboxes.filter { !$0.key.hasPrefix(prefix) || $0.key == activeKey }
+        for (key, flow) in conversationLists where key.hasPrefix(prefix) && key != activeKey {
+            flow.unwatch()
+        }
+        conversationLists = conversationLists.filter { !$0.key.hasPrefix(prefix) || $0.key == activeKey }
+        boards = boards.filter { !$0.key.hasPrefix(prefix) || $0.key == activeKey }
+    }
+
+    /// Forgets all of the installation's flows, whichever pairing they were made for — so nothing
+    /// they read outlives the session or the pairing it was read under.
     private func forgetFlows(_ id: String) {
-        inboxes = inboxes.filter { !$0.key.hasPrefix(id + "@") }
-        conversationLists = conversationLists.filter { !$0.key.hasPrefix(id + "@") }
-        boards = boards.filter { !$0.key.hasPrefix(id + "@") }
+        let prefix = id + "@"
+        inboxes = inboxes.filter { !$0.key.hasPrefix(prefix) }
+        for (key, flow) in conversationLists where key.hasPrefix(prefix) {
+            flow.unwatch()
+        }
+        conversationLists = conversationLists.filter { !$0.key.hasPrefix(prefix) }
+        boards = boards.filter { !$0.key.hasPrefix(prefix) }
     }
 
     /// The personal Mac's, whether or not the list of installations has been read since pairing.

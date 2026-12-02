@@ -48,8 +48,11 @@ struct ConversationFlowTests {
         try JSONDecoder().decode(type, from: try #require(request.body))
     }
 
+    private var conversationPath: String { "/api/v1/conversations/c-1" }
     private var messagesPath: String { "/api/v1/conversations/c-1/messages" }
-    private var streamPath: String { "/api/v1/conversations/c-1/messages/stream" }
+    private var streamPath: String { "/api/v1/conversations/c-1/stream" }
+    private var stopPath: String { "/api/v1/conversations/c-1/stop" }
+    private var cardActionsPath: String { "/api/v1/conversations/c-1/card-actions" }
 
     // MARK: - The record
 
@@ -188,6 +191,7 @@ struct ConversationFlowTests {
         await stream.push(turnEvent(.started))
         await stream.push(turnEvent(.failed))
         await waitUntil { world.server.reads(messagesPath + "?").count == 2 }
+        #expect(world.server.reads(messagesPath + "?").count == 2, "record is still read when an empty/failed turn ends")
         #expect(flow.messages.map(\.id) == ["m-1"])
         #expect(!flow.live.running)
         flow.stop()
@@ -396,12 +400,15 @@ struct ConversationFlowTests {
         await flow.load()
 
         await flow.stopTurn()
-        let stop = try #require(world.server.answers("POST", messagesPath + "/stop").first)
+        let stop = try #require(world.server.answers("POST", stopPath).first)
+        #expect(stop.path == stopPath)
         #expect(stop.body == nil)
+        #expect(stop.idempotencyKey?.hasPrefix("stop_") == true)
         #expect(flow.lastProblem == nil)
 
         await flow.act(surfaceId: "card-1", action: "pick", contextJson: "{\"choice\":\"blue\"}")
-        let pressed = try #require(world.server.answers("POST", messagesPath + "/card-actions").first)
+        let pressed = try #require(world.server.answers("POST", cardActionsPath).first)
+        #expect(pressed.path == cardActionsPath)
         let action = try decode(CardAction.self, pressed)
         #expect(action.surfaceId == "card-1")
         #expect(action.action == "pick")
@@ -426,6 +433,7 @@ struct ConversationFlowTests {
         let put = try #require(world.server.answers("POST", "/api/v1/uploads?").first)
         #expect(put.path == "/api/v1/uploads?conversationId=c-1&name=notes%20%26%20co.png")
         #expect(put.headers["content-type"] == "image/png")
+        #expect(put.idempotencyKey?.hasPrefix("up_") == true)
         #expect(put.body == Data([1, 2, 3]))
         #expect(upload.id == "up-3")
         #expect(upload.conversationId == "c-1")
@@ -441,11 +449,67 @@ struct ConversationFlowTests {
 
     @Test("A conversation id that needs encoding travels encoded, and comes back from a queued path")
     func encodedId() {
+        #expect(ConversationFlow.conversationPath("c/1") == "/api/v1/conversations/c%2F1")
         #expect(ConversationFlow.messagesPath("c/1") == "/api/v1/conversations/c%2F1/messages")
         #expect(ConversationFlow.messagesPath("c-1") == messagesPath)
         #expect(ConversationFlow.conversationId(inMessagesPath: "/api/v1/conversations/c%2F1/messages") == "c/1")
         #expect(ConversationFlow.conversationId(inMessagesPath: messagesPath) == "c-1")
         #expect(ConversationFlow.conversationId(inMessagesPath: "/api/v1/inbox/question%3Aq-1/answer") == nil)
         #expect(ConversationFlow.conversationId(inMessagesPath: streamPath) == nil)
+    }
+
+    @Test("Refreshing newest messages after loading older pages preserves older messages and does not re-enable pagination")
+    func refreshPreservesOlderPagination() async throws {
+        let world = try makeWorld()
+        defer { try? FileManager.default.removeItem(at: world.root) }
+        world.server.messages["c-1"] = [message("m-3", "Third"), message("m-4", "Fourth")]
+        world.server.messageCursor = "page-2"
+        world.server.older["c-1"] = [message("m-1", "First"), message("m-2", "Second")]
+        let flow = makeFlow(world)
+
+        await flow.load()
+        #expect(flow.hasOlder)
+        await flow.loadOlder()
+        #expect(flow.messages.map(\.id) == ["m-1", "m-2", "m-3", "m-4"])
+        #expect(!flow.hasOlder)
+
+        world.server.messages["c-1"] = [message("m-3", "Third"), message("m-4", "Fourth"), message("m-5", "Fifth")]
+        try await flow.refreshNewest()
+        #expect(flow.messages.map(\.id) == ["m-1", "m-2", "m-3", "m-4", "m-5"])
+        #expect(!flow.hasOlder, "newest page's cursor must not overwrite an already-exhausted older cursor")
+    }
+
+    @Test("Flushing queued messages stops on the first transient failure so message order is preserved")
+    func flushPreservesOrderOnTransientFailure() async throws {
+        let world = try makeWorld()
+        defer { try? FileManager.default.removeItem(at: world.root) }
+        let flow = makeFlow(world)
+        await flow.load()
+
+        world.server.down = true
+        await flow.send("First")
+        await flow.send("Second")
+        #expect(flow.queued == 2)
+
+        world.server.down = false
+        world.server.refusalForAnswers = (503, "api-unavailable")
+        let before = world.server.answers("POST", messagesPath).count
+        await flow.flush()
+        let attempts = Array(world.server.answers("POST", messagesPath).dropFirst(before))
+        #expect(attempts.count == 1, "stopped at First instead of delivering Second out of order")
+        #expect(try decode(SendMessage.self, try #require(attempts.first)).text == "First")
+        #expect(flow.queued == 2)
+    }
+
+    @Test("A personal Mac relay stream refusal (403) stops retrying instead of looping as offline")
+    func personalRelayStreamRefusedStops() async throws {
+        let world = try makeWorld()
+        defer { try? FileManager.default.removeItem(at: world.root) }
+        world.server.streamErrors = [PersonalRelaySession.SessionError.streamRefused(status: 403, code: "api-forbidden")]
+        let flow = makeFlow(world)
+        await flow.start()
+        await waitUntil { !flow.streaming }
+        #expect(flow.lastProblem == .refused(code: "api-forbidden", message: "", status: 403))
+        #expect(world.server.requests.filter { $0.path == streamPath }.count == 1)
     }
 }

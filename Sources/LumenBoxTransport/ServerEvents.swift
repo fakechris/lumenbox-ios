@@ -110,8 +110,21 @@ public enum ServerSentEvents {
                 lines.append(String(decoding: pending[start..<newline], as: UTF8.self))
                 start = pending.index(after: newline)
             }
-            pending = Data(pending[start...])
+            if start > pending.startIndex {
+                pending = Data(pending[start...])
+            }
             return lines
+        }
+
+        /// Feeds one byte without reallocating the pending buffer on every byte.
+        public mutating func feed(_ byte: UInt8) -> String? {
+            if byte == 0x0A {
+                let line = String(decoding: pending, as: UTF8.self)
+                pending.removeAll(keepingCapacity: true)
+                return line
+            }
+            pending.append(byte)
+            return nil
         }
     }
 }
@@ -174,7 +187,25 @@ public actor LineSourceEventStream: ServerEventStream {
             if let failure { throw failure }
             return nil
         }
-        switch try await withCheckedThrowingContinuation { continuation in waiting = continuation } {
+        if Task.isCancelled {
+            await close()
+            return nil
+        }
+        let next: Line = try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { continuation in
+                if !buffered.isEmpty {
+                    continuation.resume(returning: .line(buffered.removeFirst()))
+                } else if ended || Task.isCancelled {
+                    continuation.resume(returning: .end)
+                } else {
+                    waiting?.resume(returning: .end)
+                    waiting = continuation
+                }
+            }
+        } onCancel: {
+            Task { await self.close() }
+        }
+        switch next {
         case .line(let line): return line
         case .end:
             if let failure { throw failure }
@@ -221,7 +252,7 @@ extension ServerEventStream where Self == LineSourceEventStream {
             do {
                 var splitter = ServerSentEvents.LineSplitter()
                 for try await byte in bytes {
-                    for line in splitter.feed(Data([byte])) { await yield(line) }
+                    if let line = splitter.feed(byte) { await yield(line) }
                 }
                 await finish(nil)
             } catch {

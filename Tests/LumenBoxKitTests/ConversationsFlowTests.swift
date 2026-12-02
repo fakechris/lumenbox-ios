@@ -310,4 +310,30 @@ struct ConversationsFlowTests {
         await flow.load()
         #expect(try offline(world).pendingOutboundActions().map(\.idempotencyKey) == ["k-2"], "the server may take it later")
     }
+
+    @Test("Loading the list updates canWrite on already-opened child conversation flows")
+    func syncsCanWriteToExistingChildren() async throws {
+        let world = try makeWorld()
+        defer { try? FileManager.default.removeItem(at: world.root) }
+        let flow = makeFlow(world)
+        let child = flow.conversation("c-readonly")
+        #expect(child.canWrite, "defaults to true before the list loads")
+
+        world.server.conversations = [conversation(id: "c-readonly", canWrite: false)]
+        await flow.load()
+        #expect(!child.canWrite)
+        #expect(flow.conversation("c-readonly") === child)
+    }
+
+    @Test("A personal Mac relay stream refusal on /events stops watching instead of looping as offline")
+    func personalRelayWatchRefusedStops() async throws {
+        let world = try makeWorld()
+        defer { try? FileManager.default.removeItem(at: world.root) }
+        world.server.streamErrors = [PersonalRelaySession.SessionError.streamRefused(status: 403, code: "api-forbidden")]
+        let flow = makeFlow(world)
+        await flow.watch()
+        await waitUntil { !flow.watching }
+        #expect(flow.watchProblem == .refused(code: "api-forbidden", message: "", status: 403))
+        #expect(world.server.requests.filter { $0.path == "/api/v1/events" }.count == 1)
+    }
 }

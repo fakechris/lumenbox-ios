@@ -86,6 +86,8 @@ final class ChatServer: StreamingTransport, @unchecked Sendable {
     var refusalForAnswers: (status: Int, code: String)?
     /// What each `openEvents` throws, in order; once used up, the stream opens.
     var streamRefusals: [StreamRefusal] = []
+    /// Arbitrary errors each `openEvents` throws, in order (checked after `streamRefusals`).
+    var streamErrors: [any Error] = []
     /// The board, the work, and the deliverables, by path for their content.
     var board: Board?
     var work: [Work] = []
@@ -134,6 +136,17 @@ final class ChatServer: StreamingTransport, @unchecked Sendable {
             return streamRefusals.removeFirst()
         }
         if let refusal { throw refusal }
+        let error: (any Error)? = lock.withLock {
+            guard !streamErrors.isEmpty else { return nil }
+            return streamErrors.removeFirst()
+        }
+        if let error { throw error }
+        // Validate exact OpenAPI stream paths: `/api/v1/events` or `/api/v1/conversations/{id}/stream`.
+        let validEvents = request.path == "/api/v1/events" || request.path.hasPrefix("/api/v1/events?")
+        let validConversationStream = Self.conversationAction(request.path, action: "stream") != nil
+        guard validEvents || validConversationStream else {
+            throw StreamRefusal(status: 404, body: envelope("api-not-found"))
+        }
         let stream = ScriptedStream()
         lock.withLock { streams.append(stream) }
         return stream
@@ -186,22 +199,31 @@ final class ChatServer: StreamingTransport, @unchecked Sendable {
             )
             return TransportResponse(statusCode: 200, body: try JSONEncoder().encode(upload))
         }
-        let (id, _) = Self.messagesRequest(request.path) ?? ("", "")
         lock.lock()
         sent += 1
         let number = sent
         lock.unlock()
         let body: Encodable
-        if request.path.hasSuffix("/stop") {
+        if let id = Self.conversationAction(request.path, action: "stop") {
             body = TurnStop(conversationId: id, stopped: true, at: "2026-12-01T12:00:00Z")
-        } else if request.path.hasSuffix("/card-actions") {
+        } else if let id = Self.conversationAction(request.path, action: "card-actions") {
             let action = try JSONDecoder().decode(CardAction.self, from: request.body ?? Data())
             body = MessageSent(messageId: "m-\(number)", clientMessageId: action.clientMessageId, conversationId: id, acceptedAt: "2026-12-01T12:00:00Z")
-        } else {
+        } else if let (id, _) = Self.messagesRequest(request.path) {
             let message = try JSONDecoder().decode(SendMessage.self, from: request.body ?? Data())
             body = MessageSent(messageId: "m-\(number)", clientMessageId: message.clientMessageId, conversationId: id, acceptedAt: "2026-12-01T12:00:00Z")
+        } else {
+            return TransportResponse(statusCode: 404, body: Data(envelope("api-not-found").utf8))
         }
         return TransportResponse(statusCode: 200, body: try JSONEncoder().encode(body))
+    }
+
+    /// The conversation id of an exact `/api/v1/conversations/{id}/{action}` path.
+    private static func conversationAction(_ path: String, action: String) -> String? {
+        let bare = path.split(separator: "?", maxSplits: 1).first.map(String.init) ?? path
+        let pieces = bare.split(separator: "/").map(String.init)
+        guard pieces.count == 5, pieces[0] == "api", pieces[1] == "v1", pieces[2] == "conversations", pieces[4] == action else { return nil }
+        return pieces[3].removingPercentEncoding ?? pieces[3]
     }
 
     /// The conversation id and query of a `/conversations/{id}/…` path.

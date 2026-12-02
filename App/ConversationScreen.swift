@@ -115,6 +115,7 @@ struct ConversationScreen: View {
     @State private var photos: [PhotosPickerItem] = []
     @State private var importing = false
     @State private var uploading = false
+    @State private var sending = false
     @State private var problem: InstallationProblem?
     @State private var voice = VoiceMemo()
 
@@ -123,6 +124,11 @@ struct ConversationScreen: View {
     var body: some View {
         ScrollViewReader { proxy in
             List {
+                if flow.hasOlder {
+                    Section {
+                        Button("Load earlier messages") { Task { await flow.loadOlder() } }
+                    }
+                }
                 ForEach(flow.messages) { message in
                     MessageView(message: message, flow: flow)
                 }
@@ -135,15 +141,11 @@ struct ConversationScreen: View {
                 if flow.live.running || !flow.live.text.isEmpty || !flow.live.steps.isEmpty {
                     LiveView(live: flow.live)
                 }
-                if flow.hasOlder {
-                    Section {
-                        Button("Load earlier messages") { Task { await flow.loadOlder() } }
-                    }
-                }
                 Color.clear.frame(height: 1).id("bottom")
             }
-            .onChange(of: flow.messages.count) { _, _ in scrollToBottom(proxy) }
-            .onChange(of: flow.pending.count) { _, _ in scrollToBottom(proxy) }
+            .onChange(of: flow.messages.last?.id) { _, _ in scrollToBottom(proxy) }
+            .onChange(of: flow.echoes.last?.id) { _, _ in scrollToBottom(proxy) }
+            .onChange(of: flow.pending.last?.id) { _, _ in scrollToBottom(proxy) }
             .onChange(of: flow.live.text) { _, _ in scrollToBottom(proxy) }
         }
         .overlay {
@@ -175,7 +177,10 @@ struct ConversationScreen: View {
             await flow.start()
             list.markRead(flow.conversationId)
         }
-        .onDisappear { flow.stop() }
+        .onDisappear {
+            voice.cancel()
+            flow.stop()
+        }
         .onChange(of: photos) { _, items in
             photos = []
             Task { await upload(items) }
@@ -240,7 +245,7 @@ struct ConversationScreen: View {
                             Label("File", systemImage: "doc")
                         }
                         Button {
-                            voice.start()
+                            Task { await voice.start() }
                         } label: {
                             Label("Voice memo", systemImage: "mic")
                         }
@@ -261,7 +266,7 @@ struct ConversationScreen: View {
                         } label: {
                             Image(systemName: "arrow.up.circle.fill")
                         }
-                        .disabled(trimmed.isEmpty && attachments.isEmpty)
+                        .disabled(sending || (trimmed.isEmpty && attachments.isEmpty))
                         .accessibilityLabel("Send")
                     }
                 }
@@ -272,17 +277,22 @@ struct ConversationScreen: View {
     }
 
     private func send() {
+        guard !sending else { return }
         let words = trimmed
-        let ids = attachments.map(\.id)
+        let sentAttachments = attachments
+        let ids = sentAttachments.map(\.id)
+        sending = true
+        drafting = ""
+        attachments = []
+        problem = nil
         Task {
+            defer { sending = false }
             let failure = await flow.send(words, attachmentIds: ids)
-            // Kept as written, and as attached, when nothing went.
+            // Restore what was written and attached if nothing was sent or queued.
             if let failure {
                 problem = failure
-            } else {
-                drafting = ""
-                attachments = []
-                problem = nil
+                if drafting.isEmpty { drafting = words }
+                if attachments.isEmpty { attachments = sentAttachments }
             }
         }
     }
@@ -324,14 +334,17 @@ struct ConversationScreen: View {
 }
 
 /// A voice memo, recorded to a file the conversation's upload takes (`POST /uploads`, `voice`).
+@MainActor
 @Observable
 final class VoiceMemo {
     private(set) var recording = false
     private var recorder: AVAudioRecorder?
     private var file: URL?
 
-    func start() {
-        AVAudioSession.sharedInstance().requestRecordPermission { _ in }
+    func start() async {
+        guard !recording else { return }
+        let granted = await AVAudioApplication.requestRecordPermission()
+        guard granted else { return }
         let session = AVAudioSession.sharedInstance()
         do {
             try session.setCategory(.playAndRecord, mode: .default)
@@ -346,10 +359,13 @@ final class VoiceMemo {
             AVNumberOfChannelsKey: 1,
             AVEncoderAudioQualityKey: AVAudioQuality.high.rawValue,
         ]
-        guard let recorder = try? AVAudioRecorder(url: url, settings: settings) else { return }
+        guard let recorder = try? AVAudioRecorder(url: url, settings: settings), recorder.record() else {
+            try? FileManager.default.removeItem(at: url)
+            try? session.setActive(false)
+            return
+        }
         self.recorder = recorder
         file = url
-        recorder.record()
         recording = true
     }
 
@@ -358,8 +374,23 @@ final class VoiceMemo {
         recorder = nil
         recording = false
         try? AVAudioSession.sharedInstance().setActive(false)
-        guard let file, let data = try? Data(contentsOf: file) else { return nil }
+        guard let file else { return nil }
+        self.file = nil
+        defer { try? FileManager.default.removeItem(at: file) }
+        guard let data = try? Data(contentsOf: file) else { return nil }
         return (data, file.lastPathComponent, "audio/mp4")
+    }
+
+    func cancel() {
+        guard recording || recorder != nil || file != nil else { return }
+        recorder?.stop()
+        recorder = nil
+        recording = false
+        try? AVAudioSession.sharedInstance().setActive(false)
+        if let file {
+            self.file = nil
+            try? FileManager.default.removeItem(at: file)
+        }
     }
 }
 
