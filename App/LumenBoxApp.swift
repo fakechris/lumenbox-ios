@@ -55,6 +55,14 @@ struct InstallationsRootView: View {
     @State private var signInSheet: SignInSheet?
     @State private var pairingMac = false
     @State private var removing: InstallationConnection?
+    @State private var discoveryGate = OrganisationDiscoveryConfirmationGate()
+    @State private var confirmingDiscovery: DiscoverySheet?
+    @State private var handedOffOrigin: URL?
+
+    private struct DiscoverySheet: Identifiable {
+        let id = UUID()
+        let offer: OrganisationDiscoveryOffer
+    }
 
     private var hasPersonalMac: Bool {
         model.installations.contains { $0.kind == .personalMac }
@@ -125,6 +133,33 @@ struct InstallationsRootView: View {
                     }
                 }
             }
+            .sheet(item: $confirmingDiscovery, onDismiss: {
+                if let origin = handedOffOrigin {
+                    handedOffOrigin = nil
+                    signInSheet = SignInSheet(flow: model.makeFlow(initialAddress: origin.absoluteString))
+                }
+            }) { sheet in
+                NavigationStack {
+                    OrganisationDiscoveryConfirmSheet(
+                        offer: sheet.offer,
+                        onCancel: {
+                            discoveryGate.cancel(sheet.offer)
+                            confirmingDiscovery = nil
+                        },
+                        onContinue: {
+                            if let confirmed = discoveryGate.continueToSignIn(sheet.offer) {
+                                handedOffOrigin = confirmed.serverOrigin
+                            }
+                            confirmingDiscovery = nil
+                        }
+                    )
+                    .onDisappear {
+                        if handedOffOrigin == nil {
+                            discoveryGate.cancel(sheet.offer)
+                        }
+                    }
+                }
+            }
             .confirmationDialog(
                 removing.map { L10n.format("Remove %@?", $0.displayName) } ?? "",
                 isPresented: Binding(get: { removing != nil }, set: { if !$0 { removing = nil } }),
@@ -148,12 +183,16 @@ struct InstallationsRootView: View {
                 model.reload()
             }
             .onOpenURL { url in
-                // `lumenbox://pair#…`: the QR code a signed-in page showed for this phone, which
-                // opens the sign-in; or a personal Mac's own code, which the pairing sheet holds
-                // to be confirmed before anything is sent.
+                // `lumenbox://pair#…` opens organisation pairing sign-in or personal Mac pairing
+                // confirmation; `lumenbox://org#server=…` asks the person to confirm the HTTPS
+                // destination before pre-filling the existing organisation sign-in screen.
                 switch model.open(url) {
                 case .organisation(let sheet):
                     signInSheet = sheet
+                case .organisationDiscovery(let offer):
+                    handedOffOrigin = nil
+                    discoveryGate.offer(offer)
+                    confirmingDiscovery = DiscoverySheet(offer: offer)
                 case .personalMac(let link):
                     pairingMac = true
                     Task { await model.personal.scan(link) }
@@ -209,5 +248,40 @@ struct InstallationsRootView: View {
     private func relative(_ iso: String) -> String {
         guard let date = APITime.parse(iso) else { return iso }
         return date.formatted(.relative(presentation: .named))
+    }
+}
+
+/// One-shot confirmation for a credential-free organisation server discovery QR
+/// (`lumenbox://org#server=<origin>`, `INV-2615`). Nothing is contacted until the person confirms
+/// and then submits the pre-filled address in `OrganisationSignInScreen`.
+private struct OrganisationDiscoveryConfirmSheet: View {
+    let offer: OrganisationDiscoveryOffer
+    let onCancel: () -> Void
+    let onContinue: () -> Void
+
+    var body: some View {
+        Form {
+            Section {
+                Text(offer.serverOrigin.absoluteString)
+                    .font(.body.monospaced())
+                    .textSelection(.enabled)
+                Text("This QR code carries only a server address and grants no access on its own. Continue to open organisation sign-in with this address pre-filled.")
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+            } header: {
+                Text("Organisation's server")
+            }
+            Section {
+                Button("Continue to sign in", action: onContinue)
+                Button("Cancel", role: .cancel, action: onCancel)
+            }
+        }
+        .navigationTitle("Confirm organisation server")
+        .navigationBarTitleDisplayMode(.inline)
+        .toolbar {
+            ToolbarItem(placement: .cancellationAction) {
+                Button("Cancel", action: onCancel)
+            }
+        }
     }
 }

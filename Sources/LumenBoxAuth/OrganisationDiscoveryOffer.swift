@@ -1,4 +1,5 @@
 import Foundation
+import LumenBoxRelay
 
 public enum OrganisationDiscoveryOfferError: Error, Sendable, Equatable {
     case malformed
@@ -78,5 +79,31 @@ public struct OrganisationDiscoveryConfirmationGate: Sendable, Equatable {
     public mutating func cancel(_ offer: OrganisationDiscoveryOffer) {
         guard pendingOffer == offer else { return }
         pendingOffer = nil
+    }
+}
+
+/// What a `lumenbox://` deep link opened by the app resolves to (`INV-2615`).
+public enum InstallationLinkRoute: Sendable, Equatable {
+    /// Credential-bearing pairing QR shown on a signed-in organisation page (`lumenbox://pair#server=…&code=…`).
+    case organisationPairing(OrganisationPairingOffer)
+    /// Credential-free organisation server discovery QR (`lumenbox://org#server=…`); must pass
+    /// through `OrganisationDiscoveryConfirmationGate` before pre-filling sign-in.
+    case organisationDiscovery(OrganisationDiscoveryOffer)
+    /// A personal Mac's own pairing QR (`lumenbox://pair#hostPub=…`), only when no personal Mac
+    /// is paired yet; the pairing screen holds it for confirmation before connecting.
+    case personalMac(String)
+
+    /// Parses a `lumenbox://` link without opening any network connection or auth flow.
+    public static func parse(_ uriString: String, hasPersonalMac: Bool) -> InstallationLinkRoute? {
+        if let pairing = try? OrganisationPairingOffer.parse(uriString) {
+            return .organisationPairing(pairing)
+        }
+        if let discovery = try? OrganisationDiscoveryOffer.parse(uriString) {
+            return .organisationDiscovery(discovery)
+        }
+        if !hasPersonalMac, (try? ParsedPairingOffer.parse(uriString)) != nil {
+            return .personalMac(uriString)
+        }
+        return nil
     }
 }

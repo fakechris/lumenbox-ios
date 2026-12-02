@@ -221,6 +221,17 @@
         }
       }
     },
+    "Confirm organisation server": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "确认组织服务器"
+          }
+        }
+      }
+    },
     "Connect": {
       "extractionState": "manual",
       "localizations": {
@@ -261,6 +272,17 @@
           "stringUnit": {
             "state": "translated",
             "value": "继续"
+          }
+        }
+      }
+    },
+    "Continue to sign in": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "继续登录"
           }
         }
       }
@@ -1449,6 +1471,17 @@
           "stringUnit": {
             "state": "translated",
             "value": "改为发送的内容"
+          }
+        }
+      }
+    },
+    "This QR code carries only a server address and grants no access on its own. Continue to open organisation sign-in with this address pre-filled.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "此二维码仅包含服务器地址，本身不授予任何访问权限。点击继续将使用该地址预填并打开组织登录。"
           }
         }
       }

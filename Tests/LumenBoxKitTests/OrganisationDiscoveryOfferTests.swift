@@ -148,4 +148,36 @@ struct OrganisationDiscoveryOfferTests {
         gate.offer(rescannedOffer)
         #expect(gate.continueToSignIn(rescannedOffer) == rescannedOffer)
     }
+
+    @Test("App deep-link routing separates organisation discovery, organisation pairing, and personal Mac pairing (INV-2615)")
+    func installationLinkRouting() throws {
+        // 1. Credential-free organisation discovery QR routes to .organisationDiscovery regardless of personal Mac state.
+        let discoveryURI = "lumenbox://org#server=https%3A%2F%2FOrg.Example:8443%2F"
+        let expectedDiscovery = try OrganisationDiscoveryOffer.parse(discoveryURI)
+        #expect(InstallationLinkRoute.parse(discoveryURI, hasPersonalMac: false) == .organisationDiscovery(expectedDiscovery))
+        #expect(InstallationLinkRoute.parse(discoveryURI, hasPersonalMac: true) == .organisationDiscovery(expectedDiscovery))
+
+        // 2. Invalid or credential-bearing lumenbox://org links are rejected and never fall through.
+        #expect(InstallationLinkRoute.parse("lumenbox://org#server=https%3A%2F%2Forg.example&code=secret", hasPersonalMac: false) == nil)
+        #expect(InstallationLinkRoute.parse("lumenbox://org#server=http%3A%2F%2Forg.example", hasPersonalMac: false) == nil)
+
+        // 3. Credential-bearing organisation pairing QR stays routed to .organisationPairing.
+        let orgPairURI = "lumenbox://pair#server=https%3A%2F%2Fbox.example.com&code=pair_code_123"
+        let expectedOrgPair = try OrganisationPairingOffer.parse(orgPairURI)
+        #expect(InstallationLinkRoute.parse(orgPairURI, hasPersonalMac: false) == .organisationPairing(expectedOrgPair))
+        #expect(InstallationLinkRoute.parse(orgPairURI, hasPersonalMac: true) == .organisationPairing(expectedOrgPair))
+
+        // 4. Personal Mac pairing QR routes only when no personal Mac is paired yet.
+        let hostPub = Data(repeating: 0x11, count: 32).base64EncodedString()
+            .replacingOccurrences(of: "+", with: "-")
+            .replacingOccurrences(of: "/", with: "_")
+            .replacingOccurrences(of: "=", with: "")
+        let secret = Data(repeating: 0x22, count: 32).base64EncodedString()
+            .replacingOccurrences(of: "+", with: "-")
+            .replacingOccurrences(of: "/", with: "_")
+            .replacingOccurrences(of: "=", with: "")
+        let macURI = "lumenbox://pair#hostPub=\(hostPub)&relay=wss%3A%2F%2Frelay.example.com&route=host_1&pairSecret=\(secret)&exp=4102444800"
+        #expect(InstallationLinkRoute.parse(macURI, hasPersonalMac: false) == .personalMac(macURI))
+        #expect(InstallationLinkRoute.parse(macURI, hasPersonalMac: true) == nil)
+    }
 }
