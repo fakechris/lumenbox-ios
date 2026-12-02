@@ -84,7 +84,7 @@ extension DeviceSessionError {
             String(localized: "This device no longer has access to the organisation.")
         case .pairingOfferForAnotherServer:
             String(localized: "This pairing code is for another organisation's server.")
-        case .refused(let code, let message):
+        case .refused(let code, let message), .temporarilyUnavailable(_, let code, let message):
             message.isEmpty ? L10n.format("The organisation refused the request (%@).", code) : message
         case .unexpectedResponse:
             String(localized: "The organisation's server answered in a way this app does not understand. Update the app.")

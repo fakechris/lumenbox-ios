@@ -123,6 +123,13 @@ public final class BoardFlow {
             remember()
         } catch let problem as InstallationProblem {
             guard asked == generation else { return }
+            if case .accessRemoved = problem {
+                generation += 1
+                board = nil
+                work = []
+                nextCursor = nil
+                phase = .failed(problem)
+            }
             lastProblem = problem
         } catch {
             // Asked for again.
@@ -145,6 +152,7 @@ public final class BoardFlow {
             guard asked == generation else { return nil }
             let problem = InstallationProblem.of(error)
             if case .accessRemoved = problem {
+                generation += 1
                 board = nil
                 work = []
                 nextCursor = nil

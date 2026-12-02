@@ -13,6 +13,8 @@ public enum DeviceSessionError: Error, Sendable, Equatable {
     case pairingOfferForAnotherServer
     /// Another refusal from `/api/v1`, by its stable `code` (`Error.code`).
     case refused(code: String, message: String)
+    /// A transient server refusal (`429` or `5xx`): the credential stands and callers may retry.
+    case temporarilyUnavailable(status: Int, code: String, message: String)
     /// The answer was not shaped as the contract says.
     case unexpectedResponse(String)
 }
@@ -584,6 +586,12 @@ public actor DeviceSession {
         case (401, "api-credential-invalid"?), (401, "api-credential-expired"?):
             clearCredentials()
             throw DeviceSessionError.signInRequired
+        case (429, _), (500...599, _):
+            throw DeviceSessionError.temporarilyUnavailable(
+                status: response.statusCode,
+                code: code ?? "http-\(response.statusCode)",
+                message: refusal?.error ?? ""
+            )
         default:
             throw DeviceSessionError.refused(
                 code: code ?? "http-\(response.statusCode)",

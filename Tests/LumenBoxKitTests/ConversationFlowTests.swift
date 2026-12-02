@@ -676,4 +676,71 @@ struct ConversationFlowTests {
         #expect(flow.queued == 0)
         #expect(flow.echoes.map(\.text) == ["Queued while offline"])
     }
+
+    @Test("send() returns .accessRemoved to the composer on both HTTP 401 access-removed and thrown DeviceSessionError.accessRemoved")
+    func sendReturnsAccessRemovedToComposer() async throws {
+        let world1 = try makeWorld()
+        defer { try? FileManager.default.removeItem(at: world1.root) }
+        world1.server.refusalForAnswers = (401, "access-removed")
+        let flow1 = makeFlow(world1)
+        let httpResult = await flow1.send("Draft one")
+        #expect(httpResult == .accessRemoved)
+        #expect(flow1.pending.isEmpty)
+        #expect(flow1.phase == .failed(.accessRemoved))
+
+        let world2 = try makeWorld()
+        defer { try? FileManager.default.removeItem(at: world2.root) }
+        world2.server.nextSendError = DeviceSessionError.accessRemoved
+        let flow2 = makeFlow(world2)
+        let thrownResult = await flow2.send("Draft two")
+        #expect(thrownResult == .accessRemoved)
+        #expect(flow2.pending.isEmpty)
+        #expect(flow2.phase == .failed(.accessRemoved))
+    }
+
+    @Test("loadOlder() access-removed invalidates an earlier in-flight refreshNewest() so revoked messages are not restored")
+    func loadOlderAccessRemovedDiscardsInFlightRefreshNewest() async throws {
+        let world = try makeWorld()
+        defer { try? FileManager.default.removeItem(at: world.root) }
+        world.server.messages["c-1"] = [message("m-2", "Newest")]
+        world.server.messageCursor = "older-1"
+        let flow = makeFlow(world)
+        await flow.load()
+        #expect(flow.messages.map(\.id) == ["m-2"])
+
+        let gate = ChatGate()
+        world.server.holdNextMessagesRead = gate
+        let refreshTask = Task { try await flow.refreshNewest() }
+        await gate.waitUntilArrived()
+
+        world.server.nextSendError = DeviceSessionError.accessRemoved
+        await flow.loadOlder()
+        #expect(flow.phase == .failed(.accessRemoved))
+        #expect(flow.messages.isEmpty)
+
+        await gate.release()
+        try await refreshTask.value
+        #expect(flow.phase == .failed(.accessRemoved))
+        #expect(flow.messages.isEmpty, "in-flight refreshNewest must not restore revoked messages")
+    }
+
+    @Test("Reconnect retries catch-up when the first post-drop /messages read returns 503")
+    func reconnectRetriesCatchUpAfter503() async throws {
+        let world = try makeWorld()
+        defer { try? FileManager.default.removeItem(at: world.root) }
+        world.server.messages["c-1"] = [message("m-1", "Before drop")]
+        let flow = makeFlow(world)
+        await flow.start()
+        defer { flow.stop() }
+        try await waitUntil { world.server.opened.count == 1 }
+        let firstStream = try #require(world.server.opened.first)
+
+        world.server.messages["c-1"] = [message("m-1", "Before drop"), message("m-missed", "Arrived during drop")]
+        world.server.nextMessagesReadRefusals = [(503, "api-unavailable")]
+        await firstStream.end()
+
+        try await waitUntil { flow.messages.map(\.id) == ["m-1", "m-missed"] && flow.lastProblem == nil }
+        #expect(flow.messages.map(\.id) == ["m-1", "m-missed"])
+        #expect(world.server.opened.count >= 3, "failed catch-up re-entered backoff and retried until catch-up succeeded")
+    }
 }

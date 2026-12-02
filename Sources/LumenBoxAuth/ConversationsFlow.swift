@@ -155,6 +155,8 @@ public final class ConversationsFlow {
                 let page = try JSONDecoder().decode(Changes.self, from: try await get("/api/v1/changes?since=\(since)&limit=500", over: transport))
                 if page.reset {
                     reset = true
+                    durableSeq = page.durableSeq
+                    resetPosition()
                     ledgerReset()
                 }
                 for change in page.items {
@@ -165,9 +167,12 @@ public final class ConversationsFlow {
                 guard page.hasMore else { break }
             }
             // Only advance the shared cursor forward on normal catch-up so a concurrent `/events`
-            // stream that already moved ahead is never rewound; an explicit ledger reset sets the
-            // new server baseline.
-            if reset || since > durableSeq {
+            // stream that already moved ahead is never rewound; an explicit ledger reset persists
+            // the new server baseline even when it is lower than the stored cursor.
+            if reset {
+                durableSeq = since
+                resetPosition()
+            } else if since > durableSeq {
                 durableSeq = since
                 keepPosition()
             }
@@ -274,7 +279,7 @@ public final class ConversationsFlow {
                         if let data = event.data.data(using: .utf8),
                            let position = try? JSONDecoder().decode(DurablePosition.self, from: data) {
                             durableSeq = position.durableSeq
-                            keepPosition()
+                            resetPosition()
                         }
                         ledgerReset()
                     case "ready":
@@ -377,6 +382,11 @@ public final class ConversationsFlow {
     private func keepPosition() {
         guard let offline = try? store.offlineStore(forConnectionId: connectionId) else { return }
         try? offline.advanceDurableSeq(durableSeq)
+    }
+
+    private func resetPosition() {
+        guard let offline = try? store.offlineStore(forConnectionId: connectionId) else { return }
+        try? offline.resetDurableSeq(to: durableSeq)
     }
 
     private func keepChanged() {

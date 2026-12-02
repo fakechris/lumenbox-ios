@@ -366,4 +366,40 @@ struct ConversationsFlowTests {
         #expect(flow.durableSeq == 15)
         #expect(try offline(world).durableSeq() == 15)
     }
+
+    @Test("Explicit ledger reset persists a lower server baseline across relaunch while advanceDurableSeq stays monotonic")
+    func ledgerResetPersistsLowerBaselineAcrossRelaunch() async throws {
+        let world = try makeWorld()
+        defer { try? FileManager.default.removeItem(at: world.root) }
+        let flow = makeFlow(world)
+        flow.apply(change(50, .message, id: "m-50", conversation: "c-1"))
+        #expect(try offline(world).durableSeq() == 50)
+
+        world.server.changes = [Changes(items: [], durableSeq: 7, hasMore: false, reset: true)]
+        let result = await flow.catchUp()
+        #expect(result == ConversationsFlow.CatchUp(changes: 0, reset: true))
+        #expect(flow.durableSeq == 7)
+        #expect(try offline(world).durableSeq() == 7, "reset must persist the lower server baseline")
+
+        // Relaunch restores the lower baseline 7 rather than pre-reset 50.
+        let relaunched = makeFlow(world)
+        world.server.changes = [Changes(items: [], durableSeq: 9, hasMore: false, reset: false)]
+        _ = await relaunched.catchUp()
+        let changePaths = world.server.reads("/api/v1/changes").map(\.path)
+        #expect(changePaths.last == "/api/v1/changes?since=7&limit=500")
+    }
+
+    @Test("A transient 503 during token refresh on /events does not stop watching")
+    func transient503RefreshFailureRetriesWatch() async throws {
+        let world = try makeWorld()
+        defer { try? FileManager.default.removeItem(at: world.root) }
+        world.server.streamErrors = [DeviceSessionError.temporarilyUnavailable(status: 503, code: "api-internal", message: "down")]
+        let flow = makeFlow(world)
+        await flow.watch()
+        defer { flow.unwatch() }
+
+        try await waitUntil { world.server.opened.count == 1 }
+        #expect(flow.watching)
+        #expect(world.server.requests.filter { $0.path == "/api/v1/events" }.count == 2)
+    }
 }

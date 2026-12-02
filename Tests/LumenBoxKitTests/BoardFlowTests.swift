@@ -218,4 +218,44 @@ struct BoardFlowTests {
         #expect(CardMessages(a2ui: "{not json").buttons.isEmpty)
         #expect(CardMessages(a2ui: "").texts.isEmpty)
     }
+
+    @Test("Access removal during card() invalidates an in-flight /work load so cleared work cannot be restored")
+    func cardAccessRemovedDiscardsInFlightWorkLoad() async throws {
+        let world = try makeWorld()
+        defer { try? FileManager.default.removeItem(at: world.root) }
+        let w = work("w-1", title: "Ship it")
+        world.server.board = Board(columns: [BoardColumn(id: .known(.open), title: "Open", total: 1, cards: [w])])
+        world.server.work = [w]
+        let gate = ChatGate()
+        world.server.holdNextWorkRead = gate
+
+        let flow = makeFlow(world)
+        let loading = Task { await flow.load() }
+        await gate.waitUntilArrived()
+        #expect(flow.board != nil)
+
+        world.server.nextSendError = DeviceSessionError.accessRemoved
+        let card = await flow.card("w-missing")
+        #expect(card == nil)
+        #expect(flow.phase == .failed(.accessRemoved))
+        #expect(flow.board == nil)
+        #expect(flow.work.isEmpty)
+
+        await gate.release()
+        await loading.value
+        #expect(flow.phase == .failed(.accessRemoved))
+        #expect(flow.board == nil)
+        #expect(flow.work.isEmpty, "the stale /work response must not restore cleared work")
+    }
+
+    @Test("Transient 5xx/429 DeviceSessionError remains retryable (not final 403)")
+    func transientDeviceSessionRefreshFailureIsNonFinal() {
+        let unavailable = InstallationProblem.of(DeviceSessionError.temporarilyUnavailable(status: 503, code: "api-internal", message: "try later"))
+        #expect(unavailable == .refused(code: "api-internal", message: "try later", status: 503))
+        #expect(!InstallationProblem.isFinal(unavailable))
+
+        let rateLimited = InstallationProblem.of(DeviceSessionError.temporarilyUnavailable(status: 429, code: "api-rate-limited", message: ""))
+        #expect(rateLimited == .refused(code: "api-rate-limited", message: "", status: 429))
+        #expect(!InstallationProblem.isFinal(rateLimited))
+    }
 }

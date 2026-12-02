@@ -102,6 +102,11 @@ public final class ConversationFlow {
     /// Active per-conversation outbound drain so sends and flushes stay strictly serialized in FIFO order.
     private var activeDrain: Task<Bool, Never>?
     private var drainRequestedAgain = false
+    private var pendingDrainTransport: (any APITransport)?
+    /// Tracks `send(_:attachmentIds:)` calls currently awaiting delivery so a rejection (including
+    /// `accessRemoved`, which clears `pending`) is still returned to the composer.
+    private var inFlightSendIds: Set<String> = []
+    private var rejectedSendResults: [String: InstallationProblem] = [:]
 
     /// - Parameter reconnectDelay: how long to wait before the `attempt`th reconnect in a row (from 1).
     public init(
@@ -234,6 +239,14 @@ public final class ConversationFlow {
     }
 
     private func clearForAccessRemoved() {
+        // Invalidate every in-flight record read (including public `refreshNewest()` calls that
+        // began before access removal) so no older response can restore revoked messages or cache.
+        generation += 1
+        newestReadSeq += 1
+        committedNewestSeq = newestReadSeq
+        for id in inFlightSendIds {
+            rejectedSendResults[id] = .accessRemoved
+        }
         messages = []
         echoes = []
         pending = []
@@ -277,8 +290,10 @@ public final class ConversationFlow {
 
     private func streamLoop(_ number: Int) async {
         var attempt = 0
+        var needsCatchUp = false
         while streaming, number == run, !Task.isCancelled {
             guard let transport = try? await transportProvider() else {
+                needsCatchUp = true
                 await pause(attempt: &attempt)
                 continue
             }
@@ -293,11 +308,21 @@ public final class ConversationFlow {
                 }
                 openedStream = events
                 stream = events
-                if attempt > 0 { await catchUpAfterDrop(run: number) }
-                guard streaming, number == run else {
-                    await events.close()
-                    if number == run { stream = nil }
-                    return
+                if needsCatchUp {
+                    let caughtUp = await catchUpAfterDrop(run: number)
+                    guard streaming, number == run else {
+                        await events.close()
+                        if number == run { stream = nil }
+                        return
+                    }
+                    if !caughtUp {
+                        await events.close()
+                        if number == run { stream = nil }
+                        openedStream = nil
+                        await pause(attempt: &attempt)
+                        continue
+                    }
+                    needsCatchUp = false
                 }
                 attempt = 0
                 while let event = try await events.next() {
@@ -325,6 +350,7 @@ public final class ConversationFlow {
                 await events.close()
                 if number == run { stream = nil }
                 openedStream = nil
+                needsCatchUp = true
             } catch {
                 if let openedStream {
                     await openedStream.close()
@@ -343,6 +369,7 @@ public final class ConversationFlow {
                     streaming = false
                     return
                 }
+                needsCatchUp = true
             }
             await pause(attempt: &attempt)
         }
@@ -351,16 +378,18 @@ public final class ConversationFlow {
     /// Nothing is replayed on the stream: retry any queued messages first, then read what was
     /// written while it was down from the record. If more than one page arrived during the drop,
     /// walks backwards until the fetched pages meet a known message (up to a bounded page limit)
-    /// so no gap is left unreachable.
-    private func catchUpAfterDrop(run number: Int) async {
+    /// so no gap is left unreachable. Returns `false` when catch-up failed transiently and must be
+    /// retried before resuming normal idle streaming.
+    private func catchUpAfterDrop(run number: Int) async -> Bool {
         await flush()
-        guard streaming, number == run else { return }
+        guard streaming, number == run else { return false }
         newestReadSeq += 1
         let ticket = newestReadSeq
         do {
             let transport = try await transportProvider()
             let first = try JSONDecoder().decode(MessagePage.self, from: try await get("\(Self.messagesPath(conversationId))?limit=50", over: transport))
-            guard streaming, number == run, ticket > committedNewestSeq else { return }
+            guard streaming, number == run else { return false }
+            guard ticket > committedNewestSeq else { return true }
             let existingIds = Set(messages.filter { !$0.id.hasPrefix(Self.standInPrefix) }.map(\.id))
             var combined = first.items
             var cursor = first.nextCursor
@@ -369,7 +398,8 @@ public final class ConversationFlow {
             let maxGapPages = 10
             while !reachedOverlap, let next = cursor, extraPages < maxGapPages {
                 let page = try JSONDecoder().decode(MessagePage.self, from: try await get("\(Self.messagesPath(conversationId))?limit=50&cursor=\(Self.query(next))", over: transport))
-                guard streaming, number == run, ticket > committedNewestSeq else { return }
+                guard streaming, number == run else { return false }
+                guard ticket > committedNewestSeq else { return true }
                 let seen = Set(combined.map(\.id))
                 combined = page.items.filter { !seen.contains($0.id) } + combined
                 cursor = page.nextCursor
@@ -386,15 +416,20 @@ public final class ConversationFlow {
             }
             phase = .ready
             lastProblem = nil
+            return true
         } catch {
-            guard streaming, number == run else { return }
+            guard streaming, number == run else { return false }
             let problem = InstallationProblem.of(error)
             if case .accessRemoved = problem {
                 clearForAccessRemoved()
                 streaming = false
-                return
+                return false
             }
             lastProblem = problem
+            if InstallationProblem.isFinal(problem) {
+                streaming = false
+            }
+            return false
         }
     }
 
@@ -521,7 +556,13 @@ public final class ConversationFlow {
             state: .sending
         )
         pending.append(message)
+        inFlightSendIds.insert(message.id)
+        defer {
+            inFlightSendIds.remove(message.id)
+            rejectedSendResults.removeValue(forKey: message.id)
+        }
         await deliver(message)
+        if let rejected = rejectedSendResults.removeValue(forKey: message.id) { return rejected }
         if case .failed(let problem)? = pending.first(where: { $0.id == message.id })?.state { return problem }
         return nil
     }
@@ -535,19 +576,30 @@ public final class ConversationFlow {
     func flush(over preferredTransport: (any APITransport)?) async {
         if let existing = activeDrain {
             drainRequestedAgain = true
-            let stalled = await existing.value
-            if stalled || !drainRequestedAgain { return }
+            if let preferredTransport { pendingDrainTransport = preferredTransport }
+            _ = await existing.value
+            return
         }
-        while true {
-            drainRequestedAgain = false
-            let task = Task<Bool, Never> { @MainActor in
-                await self.drainOnce(over: preferredTransport)
+        // One owner task runs the active pass and all follow-up passes requested while it is in
+        // flight, clearing `activeDrain` synchronously before exiting so two passes never overlap.
+        let task = Task<Bool, Never> { @MainActor in
+            var transport = preferredTransport
+            var stalled = false
+            while true {
+                self.drainRequestedAgain = false
+                stalled = await self.drainOnce(over: transport)
+                let nextTransport = self.pendingDrainTransport
+                self.pendingDrainTransport = nil
+                if !self.drainRequestedAgain { break }
+                if stalled && nextTransport == nil { break }
+                transport = nextTransport
             }
-            activeDrain = task
-            let stalled = await task.value
-            if activeDrain == task { activeDrain = nil }
-            if stalled || !drainRequestedAgain { break }
+            self.pendingDrainTransport = nil
+            self.activeDrain = nil
+            return stalled
         }
+        activeDrain = task
+        _ = await task.value
     }
 
     /// Asks the agent to stop the turn (`POST /conversations/{id}/stop`).
@@ -651,11 +703,20 @@ public final class ConversationFlow {
         }
     }
 
+    private func acknowledgeHead(_ clientMessageId: String, in offline: ConnectionOfflineStore) -> Bool {
+        do {
+            _ = try offline.acknowledgeOutboundAction(clientMessageId: clientMessageId)
+            return !ownWaiting(offline).contains { $0.clientMessageId == clientMessageId }
+        } catch {
+            return false
+        }
+    }
+
     /// One waiting message of this conversation: sent under the key it was made with; acknowledged
     /// when taken, kept when not, and dropped with its failure when refused.
     ///
     /// Returns `true` when flushing may continue to subsequent queued messages in this conversation,
-    /// or `false` on a transient failure so FIFO ordering is preserved.
+    /// or `false` on a transient failure or failed queue acknowledgement so FIFO ordering is preserved.
     private func sendOne(_ action: PendingOutboundAction, over transport: any APITransport, offline: ConnectionOfflineStore) async -> Bool {
         queued = ownWaiting(offline).count
         do {
@@ -665,9 +726,15 @@ public final class ConversationFlow {
             ))
             if let problem = InstallationProblem.check(response) {
                 if InstallationProblem.isFinal(problem) {
-                    _ = try? offline.acknowledgeOutboundAction(clientMessageId: action.clientMessageId)
                     if case .accessRemoved = problem {
+                        _ = try? offline.acknowledgeOutboundAction(clientMessageId: action.clientMessageId)
                         clearForAccessRemoved()
+                        queued = ownWaiting(offline).count
+                        return false
+                    }
+                    guard acknowledgeHead(action.clientMessageId, in: offline) else {
+                        set(action.clientMessageId, .queued)
+                        lastProblem = .unexpected
                         queued = ownWaiting(offline).count
                         return false
                     }
@@ -682,7 +749,13 @@ public final class ConversationFlow {
                 }
             }
             let sent = try JSONDecoder().decode(MessageSent.self, from: response.body)
-            _ = try? offline.acknowledgeOutboundAction(clientMessageId: action.clientMessageId)
+            guard acknowledgeHead(action.clientMessageId, in: offline) else {
+                // Local DELETE failed: stall the drain and keep the same idempotency key for a
+                // later retry instead of spinning on the same head row.
+                set(action.clientMessageId, .queued)
+                queued = ownWaiting(offline).count
+                return false
+            }
             taken(sent, queued: action)
             queued = ownWaiting(offline).count
             return true

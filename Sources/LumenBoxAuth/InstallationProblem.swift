@@ -68,6 +68,8 @@ public extension InstallationProblem {
                 return .accessRemoved
             case .signInRequired:
                 return .notSignedIn
+            case .temporarilyUnavailable(let status, let code, let message):
+                return .refused(code: code, message: message, status: status)
             case .refused(let code, let message):
                 if code == "step-up-invalid" { return .stepUpRejected }
                 return .refused(code: code, message: message, status: 403)

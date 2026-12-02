@@ -192,6 +192,23 @@ struct ServerSentEventsTests {
         await open.close()
     }
 
+    @Test("A complete event followed by an overlong line in the same chunk is delivered before lineTooLong")
+    func completeEventDeliveredBeforeLaterLineTooLongInSameChunk() async throws {
+        let singleChunk = ChunkSource([data("data: a\n\n123456789")])
+        let singleStream = LineSourceEventStream.overChunks(singleChunk, maxLineBytes: 8)
+        #expect(try await singleStream.next() == ServerEvent(name: nil, data: "a"))
+        await #expect(throws: ServerEventStreamError.lineTooLong) {
+            _ = try await singleStream.next()
+        }
+
+        let splitChunks = ChunkSource([data("data: a\n\n"), data("123456789")])
+        let splitStream = LineSourceEventStream.overChunks(splitChunks, maxLineBytes: 8)
+        #expect(try await splitStream.next() == ServerEvent(name: nil, data: "a"))
+        await #expect(throws: ServerEventStreamError.lineTooLong) {
+            _ = try await splitStream.next()
+        }
+    }
+
     @Test("A wire that breaks after its events: the events first, then the break")
     func brokenWire() async throws {
         let stream = LineSourceEventStream(produce: { yield, finish in

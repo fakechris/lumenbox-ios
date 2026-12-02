@@ -238,7 +238,8 @@ public final class OrganisationSignInFlow {
         case let error as DeviceSessionError:
             switch error {
             case .accessRemoved: .accessRemoved
-            case .refused(let code, let message): .refused(code: code, message: message)
+            case .refused(let code, let message), .temporarilyUnavailable(_, let code, let message):
+                .refused(code: code, message: message)
             case .pairingOfferForAnotherServer: .pairingCodeForAnotherServer
             case .signInRequired, .unexpectedResponse: .unexpected
             }

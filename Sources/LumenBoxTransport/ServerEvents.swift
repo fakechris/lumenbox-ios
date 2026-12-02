@@ -162,6 +162,37 @@ public enum ServerSentEvents {
             return lines
         }
 
+        /// Feeds one chunk incrementally, delivering each complete line before checking later bytes
+        /// in the same chunk so complete events arrive even when a subsequent line exceeds `maxLineBytes`.
+        public mutating func feed(_ chunk: Data, onLine: (String) async throws -> Void) async throws {
+            var start = chunk.startIndex
+            while let newline = chunk[start...].firstIndex(of: 0x0A) {
+                let segment = chunk[start..<newline]
+                guard pending.count + segment.count <= maxLineBytes else {
+                    pending.removeAll(keepingCapacity: false)
+                    throw ServerEventStreamError.lineTooLong
+                }
+                let line: String
+                if pending.isEmpty {
+                    line = String(decoding: segment, as: UTF8.self)
+                } else {
+                    pending.append(contentsOf: segment)
+                    line = String(decoding: pending, as: UTF8.self)
+                    pending.removeAll(keepingCapacity: true)
+                }
+                try await onLine(line)
+                start = chunk.index(after: newline)
+            }
+            let tail = chunk[start...]
+            if !tail.isEmpty {
+                guard pending.count + tail.count <= maxLineBytes else {
+                    pending.removeAll(keepingCapacity: false)
+                    throw ServerEventStreamError.lineTooLong
+                }
+                pending.append(contentsOf: tail)
+            }
+        }
+
         /// Feeds one byte without reallocating the pending buffer on every byte.
         public mutating func feed(_ byte: UInt8) throws -> String? {
             if byte == 0x0A {
@@ -387,7 +418,7 @@ extension ServerEventStream where Self == LineSourceEventStream {
             var splitter = ServerSentEvents.LineSplitter(maxLineBytes: maxLineBytes)
             do {
                 while let chunk = await source.nextChunk() {
-                    for line in try splitter.feed(chunk) { await yield(line) }
+                    try await splitter.feed(chunk) { line in await yield(line) }
                 }
                 await source.close()
                 await finish(nil)

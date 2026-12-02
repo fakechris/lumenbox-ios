@@ -123,6 +123,10 @@ final class ChatServer: StreamingTransport, @unchecked Sendable {
     var holdNextAnswer: ChatGate?
     /// Optional one-shot gate that holds the next GET `/messages` request.
     var holdNextMessagesRead: ChatGate?
+    /// Optional one-shot gate that holds the next GET `/api/v1/work?...` list read.
+    var holdNextWorkRead: ChatGate?
+    /// Optional queued one-shot refusals for GET `/messages` reads.
+    var nextMessagesReadRefusals: [(status: Int, code: String)] = []
     /// What each `openEvents` throws, in order; once used up, the stream opens.
     var streamRefusals: [StreamRefusal] = []
     /// Arbitrary errors each `openEvents` throws, in order (checked after `streamRefusals`).
@@ -165,6 +169,17 @@ final class ChatServer: StreamingTransport, @unchecked Sendable {
             let snapshot = try read(request)
             await gate.wait()
             return snapshot
+        }
+        if request.method == "GET", request.path.hasPrefix("/api/v1/work?"),
+           let gate = lock.withLock({ let g = holdNextWorkRead; holdNextWorkRead = nil; return g }) {
+            let snapshot = try read(request)
+            await gate.wait()
+            return snapshot
+        }
+        if request.method == "GET", Self.messagesRequest(request.path) != nil,
+           let refused = lock.withLock({ nextMessagesReadRefusals.isEmpty ? nil : nextMessagesReadRefusals.removeFirst() }) {
+            let body = ["code": refused.code, "error": "refused for the test", "requestId": "r-1"] as [String: Any]
+            return TransportResponse(statusCode: refused.status, body: try JSONSerialization.data(withJSONObject: body))
         }
         if let err = lock.withLock({ let e = nextSendError; nextSendError = nil; return e }) {
             throw err
