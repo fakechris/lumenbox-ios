@@ -1265,19 +1265,21 @@ struct ConversationFlowTests {
         await stream.push(turnEvent(.started))
         try await waitUntil { flow.live.running && world.server.reads(listPath).count == 2 }
         _ = await flow.send("Ship it?")
-        let echo = try #require(flow.echoes.first)
-        #expect(flow.isUnread(echo))
+        _ = await flow.send("And this")
+        let sent = flow.echoes.map(\.id)
+        #expect(sent.count == 2)
+        #expect(flow.unreadSentIds == ["v1-open"] + sent, "marked at once, after what the list named, in the order sent")
 
-        // The page comes back without it, as it could not have had it.
+        // The pages come back without them, as they could not have had them.
         await held.release()
         await stream.push(textEvent("Working"))
         try await waitUntil { flow.live.text == "Working" }
-        #expect(flow.unreadSentIds == [echo.id], "the page began before the send: not the server's word that it is read")
+        #expect(flow.unreadSentIds == sent, "the page began before the sends: not the server's word that they are read")
 
-        // The list's own reading, which cannot say when it began, keeps it; one of this flow's,
-        // begun after the send, is the server's word.
+        // The list's own reading, which cannot say when it began, keeps them, oldest first; one of
+        // this flow's, begun after the sends, is the server's word.
         flow.follow(conversation(id: "c-1"))
-        #expect(flow.unreadSentIds == [echo.id], "the list's reading may have begun before the send")
+        #expect(flow.unreadSentIds == sent, "the list's reading may have begun before the sends; the oldest is asked for first")
         await flow.refreshQueued()
         #expect(flow.unreadSentIds.isEmpty)
     }
@@ -1442,5 +1444,54 @@ struct ConversationFlowTests {
         #expect(flow.sendNowFailure == ConversationFlow.SendNowFailure(sentId: "v1-a", problem: .offline))
         #expect(flow.askedToReadNow.isEmpty)
         #expect(flow.isUnread(personsMessage(["v1-a"], text: "Still")))
+    }
+
+    @Test("What the list stops naming while the ask is on its way is not taken as asked: it was read already")
+    func notAskedForWhatWasReadMeanwhile() async throws {
+        let world = try makeWorld()
+        defer { try? FileManager.default.removeItem(at: world.root) }
+        let flow = makeFlow(world)
+        await flow.load()
+        let kept = personsMessage(["v1-a"], text: "Read while asked for")
+        world.server.messages["c-1"] = [kept]
+        try await flow.refreshNewest()
+        flow.follow(conversation(id: "c-1", unreadSentIds: ["v1-a"]))
+
+        // The answer is held on the way back; meanwhile the list says it was read.
+        let gate = ChatGate()
+        world.server.holdNextAnswer = gate
+        let asking = Task { await flow.sendNow(sentId: "v1-a") }
+        await gate.waitUntilArrived()
+        flow.follow(conversation(id: "c-1"))
+        #expect(flow.unreadSentIds.isEmpty)
+
+        await gate.release()
+        await asking.value
+        #expect(flow.askedToReadNow.isEmpty, "not asked for: it is not marked at all")
+        #expect(!flow.wasAskedToReadNow(kept))
+    }
+
+    @Test("The record may have the message before its send is answered: by the sent id it names, and then no echo is added")
+    func theRecordBeforeTheAnswer() async throws {
+        let world = try makeWorld()
+        defer { try? FileManager.default.removeItem(at: world.root) }
+        let flow = makeFlow(world)
+        world.server.messages["c-1"] = [message("m-0", "Looking into it")]
+        await flow.load()
+
+        // The send's answer is held on the way back; the record already shows the message.
+        let gate = ChatGate()
+        world.server.holdNextAnswer = gate
+        let sending = Task { _ = await flow.send("Ship it?") }
+        await gate.waitUntilArrived()
+        let kept = personsMessage(["m-1"], text: "Ship it?", place: 2)
+        world.server.messages["c-1"] = [message("m-0", "Looking into it"), kept]
+        try await flow.refreshNewest()
+        #expect(flow.messages.map(\.id) == ["m-0", kept.id])
+
+        await gate.release()
+        await sending.value
+        #expect(flow.echoes.isEmpty, "the record's message stands for the send: nothing is shown twice")
+        #expect(flow.messages.map(\.id) == ["m-0", kept.id])
     }
 }

@@ -200,7 +200,9 @@ public final class ConversationFlow {
         let listed = conversation.unreadSentIds ?? []
         // Named by the page, or not kept: settled, as the page says.
         unconfirmedSentIds.formIntersection(keeping)
-        takeUnread(listed + keeping.filter { !listed.contains($0) })
+        // What is kept comes after the page's, in the order it was sent in: the oldest is asked for first.
+        let named = Set(listed)
+        takeUnread(listed + unreadSentIds.filter { keeping.contains($0) && !named.contains($0) })
     }
 
     private func takeUnread(_ ids: [String]) {
@@ -845,7 +847,8 @@ public final class ConversationFlow {
                 return
             }
             _ = try JSONDecoder().decode(SendNow.self, from: response.body)
-            askedToReadNow.insert(sentId)
+            // The list may have stopped naming it while the ask was on its way: read already, so not asked.
+            if unreadSentIds.contains(sentId) { askedToReadNow.insert(sentId) }
             // The step is interrupted or ends; what is queued is read after it, and this says when.
             await refreshQueued()
         } catch {
@@ -1059,7 +1062,7 @@ public final class ConversationFlow {
             unreadSentIds.append(sent.messageId)
             unconfirmedSentIds.insert(sent.messageId)
         }
-        guard !messages.contains(where: { $0.id == sent.messageId }),
+        guard !messages.contains(where: { $0.id == sent.messageId || ($0.sentIds ?? []).contains(sent.messageId) }),
               !echoes.contains(where: { $0.id == sent.messageId }) else { return }
         let queued = try? JSONDecoder().decode(SendMessage.self, from: Data(action.payloadJSON.utf8))
         echoes.append(Message(
