@@ -345,11 +345,26 @@ func event(_ kind: ConversationEvent.Kind, _ field: String, _ json: String) -> S
     ServerEvent(name: kind.rawValue, data: "{\"kind\":\"\(kind.rawValue)\",\"\(field)\":\(json)}")
 }
 
-func textEvent(_ delta: String) -> ServerEvent { event(.text, "text", "{\"delta\":\(jsonString(delta))}") }
-func turnEvent(_ state: StreamTurn.State) -> ServerEvent { event(.turn, "turn", "{\"state\":\"\(state.rawValue)\"}") }
-func stepEvent(_ phrase: String, _ state: StreamStep.State, ok: Bool? = nil) -> ServerEvent {
+/// The `turnId` member of an event, as a server that names its turns writes it (contract 1.11).
+private func turnMember(_ turnId: String?) -> String {
+    turnId.map { ",\"turnId\":" + jsonString($0) } ?? ""
+}
+
+/// `text` with no `turnId` is what a server that names no turns sends.
+func textEvent(_ delta: String, turnId: String? = nil) -> ServerEvent {
+    event(.text, "text", "{\"delta\":\(jsonString(delta))\(turnMember(turnId))}")
+}
+func turnEvent(_ state: StreamTurn.State, turnId: String? = nil) -> ServerEvent {
+    event(.turn, "turn", "{\"state\":\"\(state.rawValue)\"\(turnMember(turnId))}")
+}
+func stepEvent(_ phrase: String, _ state: StreamStep.State, ok: Bool? = nil, turnId: String? = nil) -> ServerEvent {
     let outcome = ok.map { ",\"ok\":" + String($0) } ?? ""
-    return event(.step, "step", "{\"phrase\":\(jsonString(phrase)),\"state\":\"\(state.rawValue)\"\(outcome)}")
+    return event(.step, "step", "{\"phrase\":\(jsonString(phrase)),\"state\":\"\(state.rawValue)\"\(outcome)\(turnMember(turnId))}")
+}
+/// The stream's first event each time it opens: the turn running, or that none is.
+func snapshotEvent(activeTurnId: String? = nil) -> ServerEvent {
+    let snapshot = activeTurnId.map { "{\"activeTurnId\":\(jsonString($0))}" } ?? "{}"
+    return event(.turnSnapshot, "turnSnapshot", snapshot)
 }
 func messageEvent(_ id: String) -> ServerEvent { event(.message, "message", "{\"id\":\(jsonString(id))}") }
 func sentEvent(_ id: String) -> ServerEvent { event(.sent, "sent", "{\"id\":\(jsonString(id))}") }

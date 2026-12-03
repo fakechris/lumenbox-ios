@@ -336,6 +336,195 @@ struct ConversationFlowTests {
         #expect(flow.streaming, "still on screen: still read")
     }
 
+    // MARK: - The turn the stream opens onto (`turn_snapshot`, `turnId`; INV-2663)
+
+    @Test("A turn that ended while the line was down gives way to the record when the stream opens again: no half answer left, nothing to stop")
+    func turnEndedDuringDrop() async throws {
+        let world = try makeWorld()
+        defer { try? FileManager.default.removeItem(at: world.root) }
+        world.server.messages["c-1"] = [message("m-1", "Hello")]
+        let flow = makeFlow(world)
+        await flow.start()
+        defer { flow.stop() }
+        try await waitUntil { world.server.opened.count == 1 }
+        let first = try #require(world.server.opened.first)
+
+        // Idle when the stream opened; then a turn, which the server names.
+        await first.push(snapshotEvent())
+        await first.push(turnEvent(.started, turnId: "t-1"))
+        await first.push(textEvent("Hel", turnId: "t-1"))
+        await first.push(textEvent("lo", turnId: "t-1"))
+        try await waitUntil { flow.live.text == "Hello" }
+        #expect(flow.live.turnId == "t-1")
+        #expect(flow.live.running)
+        #expect(!flow.live.missedWords, "the turn began while the stream stood open: nothing of it was missed")
+
+        // The line drops, and the turn ends and is kept while it is down.
+        world.server.messages["c-1"] = [message("m-1", "Hello"), message("m-2", "Hello world")]
+        await first.end()
+        try await waitUntil { world.server.opened.count == 2 && flow.streamConnected }
+        let second = try #require(world.server.opened.last)
+
+        // The stream's first event: no turn is running. The half answer is gone, and with it the
+        // Stop button and the working word; the record's message is shown once.
+        await second.push(snapshotEvent())
+        try await waitUntil { !flow.live.running }
+        #expect(flow.live == ConversationFlow.Live())
+        #expect(flow.messages.map(\.id) == ["m-1", "m-2"])
+        #expect(flow.messages.filter { $0.text == "Hello world" }.count == 1, "the kept answer, once")
+
+        // What the server says it kept changes nothing more.
+        await second.push(messageEvent("m-2"))
+        try await waitUntil { world.server.reads(messagesPath + "?").count == 3 }
+        #expect(flow.messages.map(\.id) == ["m-1", "m-2"])
+        #expect(flow.live == ConversationFlow.Live())
+    }
+
+    @Test("A turn still under way when the line comes back keeps its words, says that some are missing, and takes only its own turn's events")
+    func turnStillRunningAfterDrop() async throws {
+        let world = try makeWorld()
+        defer { try? FileManager.default.removeItem(at: world.root) }
+        world.server.messages["c-1"] = [message("m-1", "Hello")]
+        let flow = makeFlow(world)
+        await flow.start()
+        defer { flow.stop() }
+        try await waitUntil { world.server.opened.count == 1 }
+        let first = try #require(world.server.opened.first)
+
+        await first.push(snapshotEvent())
+        await first.push(turnEvent(.started, turnId: "t-1"))
+        await first.push(textEvent("Hel", turnId: "t-1"))
+        try await waitUntil { flow.live.text == "Hel" }
+
+        // The line drops and comes back while the turn runs on.
+        await first.end()
+        try await waitUntil { world.server.opened.count == 2 && flow.streamConnected }
+        let second = try #require(world.server.opened.last)
+        await second.push(snapshotEvent(activeTurnId: "t-1"))
+        try await waitUntil { flow.live.missedWords }
+        #expect(flow.live.text == "Hel", "what was shown stands")
+        #expect(flow.live.turnId == "t-1")
+        #expect(flow.live.running)
+        #expect(flow.messages.map(\.id) == ["m-1"], "nothing of this turn is kept yet")
+
+        // The turn's own start, said again once the snapshot named it, is not a new page.
+        await second.push(turnEvent(.started, turnId: "t-1"))
+        try await Task.sleep(for: .milliseconds(30))
+        #expect(flow.live.text == "Hel" && flow.live.missedWords && flow.live.running)
+
+        // Events of another turn that came late: not shown, and they do not end this one.
+        await second.push(textEvent("stale", turnId: "t-0"))
+        await second.push(stepEvent("A step of another turn", .started, turnId: "t-0"))
+        await second.push(turnEvent(.ended, turnId: "t-0"))
+        try await Task.sleep(for: .milliseconds(50))
+        #expect(flow.live.text == "Hel" && flow.live.steps.isEmpty && flow.live.running)
+
+        // This turn's words go on where they stood, and a server that names no turn is still read.
+        await second.push(textEvent("lo", turnId: "t-1"))
+        await second.push(stepEvent("Reading the notes", .started, turnId: "t-1"))
+        await second.push(textEvent("!"))
+        try await waitUntil { flow.live.text == "Hello!" && flow.live.steps.count == 1 }
+        #expect(flow.live.missedWords, "said for as long as the turn runs")
+        #expect(flow.incompleteStandIns.isEmpty)
+
+        // The turn ends with the record not yet showing its message: the stand-in keeps saying
+        // that its words are incomplete, until the record's whole ones take its place.
+        await second.push(turnEvent(.ended, turnId: "t-1"))
+        try await waitUntil { flow.messages.count == 2 && !flow.live.running }
+        let standIn = try #require(flow.messages.last)
+        #expect(standIn.id.hasPrefix(ConversationFlow.standInPrefix))
+        #expect(standIn.text == "Hello!")
+        #expect(flow.incompleteStandIns == [standIn.id])
+        #expect(flow.live == ConversationFlow.Live(), "nothing is under way")
+
+        world.server.messages["c-1"] = [message("m-1", "Hello"), message("m-2", "Hello, world!")]
+        await second.push(messageEvent("m-2"))
+        try await waitUntil { flow.messages.map(\.id) == ["m-1", "m-2"] }
+        #expect(flow.incompleteStandIns.isEmpty, "the record's words are whole: nothing is said to be missing")
+    }
+
+    @Test("Opening onto a turn under way says so at once, before a word of it arrives, with the words from before missing; idle says nothing")
+    func openedOntoATurn() async throws {
+        let world = try makeWorld()
+        defer { try? FileManager.default.removeItem(at: world.root) }
+        world.server.messages["c-1"] = [message("m-1", "Hello")]
+        let flow = makeFlow(world)
+        await flow.start()
+        defer { flow.stop() }
+        try await waitUntil { world.server.opened.count == 1 }
+        let idle = try #require(world.server.opened.first)
+
+        // Idle: nothing is under way, and nothing is said.
+        await idle.push(snapshotEvent())
+        try await Task.sleep(for: .milliseconds(30))
+        #expect(flow.live == ConversationFlow.Live())
+
+        // The turn begins while this stream stands open: followed from its first word, whole.
+        await idle.push(turnEvent(.started, turnId: "t-1"))
+        await idle.push(textEvent("From the start", turnId: "t-1"))
+        try await waitUntil { flow.live.text == "From the start" }
+        #expect(!flow.live.missedWords)
+
+        // Another screen opens the same conversation while that turn runs: the stream's first event
+        // names the turn, so the Stop button and the working word are true before any word arrives.
+        let joined = makeFlow(world)
+        await joined.start()
+        defer { joined.stop() }
+        try await waitUntil { world.server.opened.count == 2 }
+        let late = try #require(world.server.opened.last)
+        await late.push(snapshotEvent(activeTurnId: "t-1"))
+        try await waitUntil { joined.live.running }
+        #expect(joined.live.turnId == "t-1")
+        #expect(joined.live.text.isEmpty && joined.live.steps.isEmpty)
+        #expect(joined.live.missedWords, "what was said before is not here")
+
+        await late.push(textEvent("and the rest", turnId: "t-1"))
+        try await waitUntil { joined.live.text == "and the rest" }
+        #expect(joined.live.missedWords)
+
+        await late.push(turnEvent(.ended, turnId: "t-1"))
+        try await waitUntil { joined.messages.count == 2 && !joined.live.running }
+        let standIn = try #require(joined.messages.last)
+        #expect(standIn.text == "and the rest")
+        #expect(joined.incompleteStandIns == [standIn.id])
+        #expect(flow.incompleteStandIns.isEmpty, "the screen that saw the whole turn says nothing is missing")
+    }
+
+    @Test("A turn that began while the line was down is the one shown from its first word here; the half answer of the turn before is the record's")
+    func anotherTurnAfterDrop() async throws {
+        let world = try makeWorld()
+        defer { try? FileManager.default.removeItem(at: world.root) }
+        world.server.messages["c-1"] = [message("m-1", "Hello")]
+        let flow = makeFlow(world)
+        await flow.start()
+        defer { flow.stop() }
+        try await waitUntil { world.server.opened.count == 1 }
+        let first = try #require(world.server.opened.first)
+
+        await first.push(snapshotEvent())
+        await first.push(turnEvent(.started, turnId: "t-1"))
+        await first.push(textEvent("Half of", turnId: "t-1"))
+        try await waitUntil { flow.live.text == "Half of" }
+
+        // `t-1` ends and is kept, and `t-2` begins, while the line is down.
+        world.server.messages["c-1"] = [message("m-1", "Hello"), message("m-2", "Half of it is done")]
+        await first.end()
+        try await waitUntil { world.server.opened.count == 2 && flow.streamConnected }
+        let second = try #require(world.server.opened.last)
+        await second.push(snapshotEvent(activeTurnId: "t-2"))
+        try await waitUntil { flow.live.turnId == "t-2" }
+        #expect(flow.live.text.isEmpty, "not shown twice: the record has the turn before")
+        #expect(flow.live.running && flow.live.missedWords)
+        #expect(flow.messages.map(\.id) == ["m-1", "m-2"])
+        #expect(flow.incompleteStandIns.isEmpty)
+
+        await second.push(textEvent("and now", turnId: "t-2"))
+        await second.push(textEvent(" late", turnId: "t-1"))
+        try await waitUntil { flow.live.text == "and now" }
+        try await Task.sleep(for: .milliseconds(30))
+        #expect(flow.live.text == "and now", "a late word of the turn before is not tacked on")
+    }
+
     @Test("A stream this credential may not read is refused once, said, and not asked for again")
     func streamRefused() async throws {
         let world = try makeWorld()

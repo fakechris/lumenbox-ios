@@ -37,9 +37,9 @@ where Known.RawValue == String {
 public enum VendoredContract {
     public static let packageName = "lumenbox-contract"
     /// `manifest.json` `version`: the package the models in this module were written from.
-    public static let packageVersion = "1.7.2"
+    public static let packageVersion = "1.11.8"
     /// `manifest.json` `api`, the `/api/v1` revision the package documents (`Meta.api`).
-    public static let api = "1.7"
+    public static let api = "1.11"
 }
 
 public enum InstallationMode: String, Codable, Sendable, Equatable {
@@ -66,25 +66,43 @@ public struct ServerInstallationDescriptor: Codable, Sendable, Equatable {
     }
 }
 
+/// `Meta.build`: which server build answered. Mobile clients keep their own build separately;
+/// what a client reads for compatibility is `Meta.api` and `Meta.capabilities`.
+public struct ServerBuild: Codable, Sendable, Equatable {
+    /// The server release.
+    public let version: String
+    /// The server commit, or unknown.
+    public let commit: String
+
+    public init(version: String, commit: String) {
+        self.version = version
+        self.commit = commit
+    }
+}
+
 public struct ServerMeta: Codable, Sendable, Equatable {
     public let api: String
     public let server: String
     public let installation: ServerInstallationDescriptor
     public let capabilities: [String]
     public let preview: [String]
+    /// The server's own build, from contract 1.11; absent from an older server.
+    public let build: ServerBuild?
 
     public init(
         api: String,
         server: String,
         installation: ServerInstallationDescriptor,
         capabilities: [String] = [],
-        preview: [String] = []
+        preview: [String] = [],
+        build: ServerBuild? = nil
     ) {
         self.api = api
         self.server = server
         self.installation = installation
         self.capabilities = capabilities
         self.preview = preview
+        self.build = build
     }
 }
 
