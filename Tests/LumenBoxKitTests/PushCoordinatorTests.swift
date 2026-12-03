@@ -520,6 +520,36 @@ struct PushCoordinatorTests {
         #expect(banner.usedFallback)
     }
 
+    @Test func staleExtensionWipePreservesInstallationAddedByApp() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let keychain = InMemoryKeychainStore()
+        let appStore = try InstallationStore(keychain: keychain, rootDirectory: root)
+        let removed = InstallationConnection(
+            id: "org-to-remove",
+            connId: "c_removed_1",
+            kind: .organisation,
+            displayName: "Removed org",
+            serverOriginOrRelayURL: "https://removed.example"
+        )
+        try appStore.addConnection(removed)
+        let extensionStore = try InstallationStore(keychain: keychain, rootDirectory: root)
+        let concurrentlyAdded = InstallationConnection(
+            id: "org-added-concurrently",
+            connId: "c_added_1",
+            kind: .organisation,
+            displayName: "Added org",
+            serverOriginOrRelayURL: "https://added.example"
+        )
+        try appStore.addConnection(concurrentlyAdded)
+
+        try extensionStore.wipeConnection(id: removed.id)
+
+        #expect(extensionStore.reloadConnectionsFromDisk())
+        #expect(extensionStore.connection(byId: removed.id) == nil)
+        #expect(extensionStore.connection(byId: concurrentlyAdded.id) == concurrentlyAdded)
+    }
+
     @Test func resolverUsesGenericFallbackWhenOfflineOrTimedOut() async throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: root) }

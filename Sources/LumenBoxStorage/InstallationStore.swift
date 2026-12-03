@@ -1,4 +1,5 @@
 import CryptoKit
+import Darwin
 import Foundation
 import LumenBoxContract
 import Security
@@ -167,6 +168,7 @@ public enum InstallMarker {
 public enum InstallationStoreError: Error, Sendable, Equatable {
     case personalInstallationAlreadyExists
     case installationNotFound(String)
+    case installationIndexUnavailable
 }
 
 public struct InstallationConnection: Codable, Sendable, Hashable, Identifiable {
@@ -221,6 +223,7 @@ public final class InstallationStore: @unchecked Sendable {
     /// The installations on this phone (`docs/110 §0.2`), written down to find them again at the
     /// next launch with the caches and credentials that go with them.
     private let listFileURL: URL
+    private let listLockFileURL: URL
     private var connections: [String: InstallationConnection] = [:]
     private var offlineStores: [String: ConnectionOfflineStore] = [:]
 
@@ -228,6 +231,7 @@ public final class InstallationStore: @unchecked Sendable {
         self.keychain = keychain
         self.rootDirectory = rootDirectory
         listFileURL = rootDirectory.appendingPathComponent("installations.json")
+        listLockFileURL = rootDirectory.appendingPathComponent("installations.lock")
         try FileManager.default.createDirectory(at: rootDirectory, withIntermediateDirectories: true)
         // A list that cannot be read is started over.
         if let data = try? Data(contentsOf: listFileURL) {
@@ -239,12 +243,32 @@ public final class InstallationStore: @unchecked Sendable {
     public func reloadConnectionsFromDisk() -> Bool {
         lock.lock()
         defer { lock.unlock() }
-        guard let data = try? Data(contentsOf: listFileURL),
-              let reloaded = try? JSONDecoder().decode([String: InstallationConnection].self, from: data) else {
+        do {
+            return try InstallationListFileLock.withLock(at: listLockFileURL) {
+                try reloadConnectionsFromDiskLocked(allowMissing: false)
+            }
+        } catch {
+            return false
+        }
+    }
+
+    private func reloadConnectionsFromDiskLocked(allowMissing: Bool) throws -> Bool {
+        guard FileManager.default.fileExists(atPath: listFileURL.path) else {
+            if allowMissing { connections = [:] }
+            return allowMissing
+        }
+        let data = try Data(contentsOf: listFileURL)
+        guard let reloaded = try? JSONDecoder().decode([String: InstallationConnection].self, from: data) else {
             return false
         }
         connections = reloaded
         return true
+    }
+
+    private func requireFreshConnections() throws {
+        guard try reloadConnectionsFromDiskLocked(allowMissing: true) else {
+            throw InstallationStoreError.installationIndexUnavailable
+        }
     }
 
     private func persist() throws {
@@ -254,25 +278,26 @@ public final class InstallationStore: @unchecked Sendable {
     public func addConnection(_ connection: InstallationConnection) throws {
         lock.lock()
         defer { lock.unlock() }
+        try InstallationListFileLock.withLock(at: listLockFileURL) {
+            try requireFreshConnections()
+            if connection.kind == .personalMac,
+               connections.values.contains(where: { $0.kind == .personalMac && $0.id != connection.id }) {
+                throw InstallationStoreError.personalInstallationAlreadyExists
+            }
 
-        if connection.kind == .personalMac,
-           connections.values.contains(where: { $0.kind == .personalMac && $0.id != connection.id }) {
-            throw InstallationStoreError.personalInstallationAlreadyExists
-        }
+            let previous = connections
+            let dbKey = SymmetricKey(size: .bits256).withUnsafeBytes { Data($0) }
+            try keychain.write(namespace: "conn.\(connection.id)", key: "dbKey", data: dbKey)
+            let connDir = rootDirectory.appendingPathComponent(connection.id, isDirectory: true)
+            try FileManager.default.createDirectory(at: connDir, withIntermediateDirectories: true)
 
-        // Provision a distinct 256-bit database key in this connection's isolated Keychain namespace.
-        let dbKey = SymmetricKey(size: .bits256).withUnsafeBytes { Data($0) }
-        try keychain.write(namespace: "conn.\(connection.id)", key: "dbKey", data: dbKey)
-        let connDir = rootDirectory.appendingPathComponent(connection.id, isDirectory: true)
-        try FileManager.default.createDirectory(at: connDir, withIntermediateDirectories: true)
-
-        connections[connection.id] = connection
-        do {
-            try persist()
-        } catch {
-            // Not written down: not an installation either, or it would be unreachable next time.
-            connections[connection.id] = nil
-            throw error
+            connections[connection.id] = connection
+            do {
+                try persist()
+            } catch {
+                connections = previous
+                throw error
+            }
         }
     }
 
@@ -304,32 +329,37 @@ public final class InstallationStore: @unchecked Sendable {
     public func setNeedsYouCount(_ count: Int, forConnectionId id: String) throws {
         lock.lock()
         defer { lock.unlock() }
-        let bounded = max(0, count)
-        guard var connection = connections[id], connection.needsYouCount != bounded else { return }
-        let before = connection.needsYouCount
-        connection.needsYouCount = bounded
-        connections[id] = connection
-        do {
-            try persist()
-        } catch {
-            // Not written down: not shown either, or the two would disagree.
-            connections[id]?.needsYouCount = before
-            throw error
+        try InstallationListFileLock.withLock(at: listLockFileURL) {
+            try requireFreshConnections()
+            let bounded = max(0, count)
+            guard var connection = connections[id], connection.needsYouCount != bounded else { return }
+            let before = connection.needsYouCount
+            connection.needsYouCount = bounded
+            connections[id] = connection
+            do {
+                try persist()
+            } catch {
+                connections[id]?.needsYouCount = before
+                throw error
+            }
         }
     }
 
     public func setLockScreenRedaction(_ enabled: Bool, forConnectionId id: String) throws {
         lock.lock()
         defer { lock.unlock() }
-        guard var connection = connections[id], connection.redactLockScreenNotifications != enabled else { return }
-        let before = connection.redactLockScreenNotifications
-        connection.redactLockScreenNotifications = enabled
-        connections[id] = connection
-        do {
-            try persist()
-        } catch {
-            connections[id]?.redactLockScreenNotifications = before
-            throw error
+        try InstallationListFileLock.withLock(at: listLockFileURL) {
+            try requireFreshConnections()
+            guard var connection = connections[id], connection.redactLockScreenNotifications != enabled else { return }
+            let before = connection.redactLockScreenNotifications
+            connection.redactLockScreenNotifications = enabled
+            connections[id] = connection
+            do {
+                try persist()
+            } catch {
+                connections[id]?.redactLockScreenNotifications = before
+                throw error
+            }
         }
     }
 
@@ -380,34 +410,60 @@ public final class InstallationStore: @unchecked Sendable {
     /// Every step is attempted even if an earlier one fails; the first failure is rethrown.
     public func wipeConnection(id: String) throws {
         lock.lock()
-        connections.removeValue(forKey: id)
-        let offlineStore = offlineStores.removeValue(forKey: id)
-        lock.unlock()
-
+        defer { lock.unlock() }
         var firstError: Error?
-        do {
-            try keychain.deleteNamespace("conn.\(id)")
-        } catch {
-            firstError = error
-        }
-        do {
-            try offlineStore?.close()
-        } catch {
-            firstError = firstError ?? error
-        }
-        let connDir = rootDirectory.appendingPathComponent(id, isDirectory: true)
-        if FileManager.default.fileExists(atPath: connDir.path) {
+        try InstallationListFileLock.withLock(at: listLockFileURL) {
+            let canPersist: Bool
             do {
-                try FileManager.default.removeItem(at: connDir)
+                try requireFreshConnections()
+                canPersist = true
+            } catch {
+                canPersist = false
+                firstError = error
+            }
+            connections.removeValue(forKey: id)
+            let offlineStore = offlineStores.removeValue(forKey: id)
+            do {
+                try keychain.deleteNamespace("conn.\(id)")
             } catch {
                 firstError = firstError ?? error
             }
-        }
-        do {
-            try lock.withLock { try persist() }
-        } catch {
-            firstError = firstError ?? error
+            do {
+                try offlineStore?.close()
+            } catch {
+                firstError = firstError ?? error
+            }
+            let connDir = rootDirectory.appendingPathComponent(id, isDirectory: true)
+            if FileManager.default.fileExists(atPath: connDir.path) {
+                do {
+                    try FileManager.default.removeItem(at: connDir)
+                } catch {
+                    firstError = firstError ?? error
+                }
+            }
+            if canPersist {
+                do {
+                    try persist()
+                } catch {
+                    firstError = firstError ?? error
+                }
+            }
         }
         if let firstError { throw firstError }
+    }
+}
+
+private enum InstallationListFileLock {
+    static func withLock<Value>(at url: URL, body: () throws -> Value) throws -> Value {
+        let descriptor = open(url.path, O_CREAT | O_RDWR, S_IRUSR | S_IWUSR)
+        guard descriptor >= 0 else {
+            throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
+        }
+        defer { close(descriptor) }
+        guard flock(descriptor, LOCK_EX) == 0 else {
+            throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
+        }
+        defer { _ = flock(descriptor, LOCK_UN) }
+        return try body()
     }
 }
