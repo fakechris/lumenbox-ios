@@ -264,7 +264,16 @@ public final class InstallationStore: @unchecked Sendable {
         }
         let data = try Data(contentsOf: listFileURL)
         guard let reloaded = try? JSONDecoder().decode([String: InstallationConnection].self, from: data) else {
-            return false
+            let quarantineURL = rootDirectory.appendingPathComponent(
+                "installations.corrupt-\(UUID().uuidString).json"
+            )
+            try data.write(to: quarantineURL, options: .atomic)
+            guard try Data(contentsOf: quarantineURL) == data else {
+                throw InstallationStoreError.installationIndexUnavailable
+            }
+            try FileManager.default.removeItem(at: listFileURL)
+            connections = [:]
+            return true
         }
         connections = reloaded
         return true
