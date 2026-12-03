@@ -52,4 +52,18 @@ struct XcodeGenProjectTests {
         #expect(app.contains("removing = installation"))
         #expect(app.contains(".onDelete { offsets in"))
     }
+
+    @Test func pushPreferencesLoadCurrentRedactionAndSaveExplicitUserEdits() throws {
+        let root = URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+        let screen = try String(contentsOf: root.appendingPathComponent("App/PushPreferencesScreen.swift"), encoding: .utf8)
+
+        #expect(screen.contains("store.reloadConnectionsFromDisk()"))
+        #expect(screen.contains("store.connection(byId: connection.id)?.redactLockScreenNotifications ?? true"))
+        #expect(screen.contains("private var quietFromBinding"))
+        #expect(screen.contains("private var quietUntilBinding"))
+        #expect(screen.contains("selection: quietFromBinding"))
+        #expect(screen.contains("selection: quietUntilBinding"))
+        #expect(!screen.contains(".onChange(of: quietHoursEnabled)"))
+    }
 }

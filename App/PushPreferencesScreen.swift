@@ -25,7 +25,7 @@ struct PushPreferencesScreen: View {
     var body: some View {
         Form {
             Section(String(localized: "pref_level", table: "PushPreferences")) {
-                Picker(String(localized: "pref_level", table: "PushPreferences"), selection: $level) {
+                Picker(String(localized: "pref_level", table: "PushPreferences"), selection: levelBinding) {
                     Text(String(localized: "pref_complete", table: "PushPreferences"))
                         .tag(PushNotificationLevel.needsYouAndCompletions)
                     Text(String(localized: "pref_needs_you", table: "PushPreferences"))
@@ -36,18 +36,18 @@ struct PushPreferencesScreen: View {
                 .accessibilityIdentifier("push-preferences.level")
             }
             Section {
-                Toggle(String(localized: "pref_quiet_hours", table: "PushPreferences"), isOn: $quietHoursEnabled)
+                Toggle(String(localized: "pref_quiet_hours", table: "PushPreferences"), isOn: quietHoursEnabledBinding)
                     .accessibilityIdentifier("push-preferences.quiet-hours")
                 if quietHoursEnabled {
                     DatePicker(
                         String(localized: "pref_from", table: "PushPreferences"),
-                        selection: $quietFrom,
+                        selection: quietFromBinding,
                         displayedComponents: .hourAndMinute
                     )
                     .accessibilityIdentifier("push-preferences.quiet-from")
                     DatePicker(
                         String(localized: "pref_until", table: "PushPreferences"),
-                        selection: $quietUntil,
+                        selection: quietUntilBinding,
                         displayedComponents: .hourAndMinute
                     )
                     .accessibilityIdentifier("push-preferences.quiet-until")
@@ -56,7 +56,7 @@ struct PushPreferencesScreen: View {
                 Text(String(localized: "pref_timezone", table: "PushPreferences") + TimeZone.current.identifier)
             }
             Section {
-                Toggle(String(localized: "pref_redact", table: "PushPreferences"), isOn: $redactLockScreen)
+                Toggle(String(localized: "pref_redact", table: "PushPreferences"), isOn: redactionBinding)
                     .accessibilityIdentifier("push-preferences.redact-lock-screen")
                 Text(String(localized: "pref_redact_detail", table: "PushPreferences"))
                     .font(.footnote)
@@ -74,6 +74,7 @@ struct PushPreferencesScreen: View {
         }
         .navigationTitle(String(localized: "pref_navigation_title", table: "PushPreferences"))
         .task {
+            _ = store.reloadConnectionsFromDisk()
             let preferences = pushDelegate.preferences(for: connection)
             level = preferences.level
             if let quietHours = preferences.quietHours {
@@ -81,23 +82,49 @@ struct PushPreferencesScreen: View {
                 quietFrom = date(for: quietHours.startLocalTime)
                 quietUntil = date(for: quietHours.endLocalTime)
             }
-            redactLockScreen = connection.redactLockScreenNotifications
+            redactLockScreen = store.connection(byId: connection.id)?.redactLockScreenNotifications ?? true
             loaded = true
         }
-        .onChange(of: level) { _, _ in
+    }
+
+    private var levelBinding: Binding<PushNotificationLevel> {
+        Binding(get: { level }, set: { value in
+            level = value
             if loaded { saveAndSync() }
-        }
-        .onChange(of: quietHoursEnabled) { _, _ in
+        })
+    }
+
+    private var quietHoursEnabledBinding: Binding<Bool> {
+        Binding(get: { quietHoursEnabled }, set: { value in
+            quietHoursEnabled = value
             if loaded { saveAndSync() }
-        }
-        .onChange(of: redactLockScreen) { _, enabled in
+        })
+    }
+
+    private var quietFromBinding: Binding<Date> {
+        Binding(get: { quietFrom }, set: { value in
+            quietFrom = value
+            if loaded { saveAndSync() }
+        })
+    }
+
+    private var quietUntilBinding: Binding<Date> {
+        Binding(get: { quietUntil }, set: { value in
+            quietUntil = value
+            if loaded { saveAndSync() }
+        })
+    }
+
+    private var redactionBinding: Binding<Bool> {
+        Binding(get: { redactLockScreen }, set: { enabled in
+            redactLockScreen = enabled
             guard loaded else { return }
             do {
                 try store.setLockScreenRedaction(enabled, forConnectionId: connection.id)
             } catch {
                 redactLockScreen = !enabled
             }
-        }
+        })
     }
 
     private func saveAndSync() {
