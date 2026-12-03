@@ -34,7 +34,6 @@ struct NeedsYouScreen: View {
                 await flow.load()
             }
             .refreshable { await flow.load() }
-            .onChange(of: flow.items.count) { _, _ in model.reload() }
             // A decision taken (`INV-2281`): a thump when the server took it, a warning one when it
             // was refused, a light tap when it waits on this phone to go with the next chance.
             .onChange(of: flow.lastOutcome) { _, outcome in

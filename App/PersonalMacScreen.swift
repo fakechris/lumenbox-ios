@@ -288,6 +288,10 @@ struct PersonalMacScreen: View {
         .navigationTitle(flow.displayName ?? String(localized: "Personal Mac"))
         .navigationBarTitleDisplayMode(.inline)
         .task { await flow.refresh() }
+        // What waits is kept current from the Mac's changes while it is entered, whichever screen is
+        // shown (`INV-2664`); the stream is let go on leaving, so nothing is asked of a Mac left.
+        .task { await model.watchPersonalChanges() }
+        .onDisappear { model.unwatchPersonalChanges() }
         .refreshable { await flow.refresh() }
         .onChange(of: model.installations, initial: false) { _, installations in
             if !installations.contains(where: { $0.kind == .personalMac }) { dismiss() }

@@ -103,6 +103,10 @@ final class ChatServer: StreamingTransport, @unchecked Sendable {
 
     var conversations: [Conversation] = []
     var conversationCursor: String?
+    /// What `GET /api/v1/inbox` answers: the newest page, and the page behind its cursor.
+    var inbox: [InboxItem] = []
+    var moreInbox: [InboxItem] = []
+    var inboxCursor: String?
     /// Each conversation's newest page, and the page behind its cursor.
     var messages: [String: [Message]] = [:]
     var older: [String: [Message]] = [:]
@@ -125,6 +129,9 @@ final class ChatServer: StreamingTransport, @unchecked Sendable {
     var holdNextMessagesRead: ChatGate?
     /// Optional one-shot gate that holds the next GET `/conversations?…` (the first page or one behind a cursor).
     var holdNextListRead: ChatGate?
+
+    /// Optional one-shot gate that holds the next GET `/api/v1/inbox` (no cursor).
+    var holdNextInboxRead: ChatGate?
     /// Optional one-shot gate that holds the next GET `/api/v1/work?...` list read.
     var holdNextWorkRead: ChatGate?
     /// Optional queued one-shot refusals for GET `/messages` reads.
@@ -168,6 +175,12 @@ final class ChatServer: StreamingTransport, @unchecked Sendable {
         }
         if request.method == "GET", request.path.hasPrefix("/api/v1/conversations?"),
            let gate = lock.withLock({ let g = holdNextListRead; holdNextListRead = nil; return g }) {
+            let snapshot = try read(request)
+            await gate.wait()
+            return snapshot
+        }
+        if request.method == "GET", request.path.hasPrefix("/api/v1/inbox"), !request.path.contains("cursor="),
+           let gate = lock.withLock({ let g = holdNextInboxRead; holdNextInboxRead = nil; return g }) {
             let snapshot = try read(request)
             await gate.wait()
             return snapshot
@@ -249,6 +262,10 @@ final class ChatServer: StreamingTransport, @unchecked Sendable {
                 }
                 let items = (cursor == nil ? messages[id] : older[id]) ?? []
                 return MessagePage(items: items, nextCursor: cursor == nil ? messageCursor : nil)
+            }
+        } else if path.hasPrefix("/api/v1/inbox") {
+            page = lock.withLock {
+                InboxPage(items: path.contains("cursor=") ? moreInbox : inbox, nextCursor: path.contains("cursor=") ? nil : inboxCursor)
             }
         } else if path.hasPrefix("/api/v1/board") {
             page = board ?? Board(columns: [])
@@ -343,6 +360,15 @@ func conversation(id: String, title: String = "Release notes", running: Bool = f
 
 func message(_ id: String, _ text: String, in conversation: String = "c-1", kind: Message.Kind = .agent, at: String = "2026-12-01T11:00:00Z") -> Message {
     Message(id: id, conversationId: conversation, kind: .known(kind), at: at, text: text)
+}
+
+/// An approval waiting on the person, as the inbox lists it.
+func inboxItem(_ id: String, title: String = "Allow git push") -> InboxItem {
+    InboxItem(
+        id: "approval:\(id)", kind: .known(.approval), title: title, detail: "git push origin main",
+        decision: true, actions: [.known(.allow), .known(.deny)], stepUpRequired: false,
+        approval: InboxApproval(id: id, description: "git push origin main", scopes: [.known(.once), .known(.session)], requestedAt: "2026-12-01T11:00:00Z")
+    )
 }
 
 func change(_ seq: Int64, _ type: ChangeRecord.ChangeType, id: String, conversation: String? = nil) -> ChangeRecord {

@@ -54,6 +54,10 @@ struct InstallationScreen: View {
         }
         .navigationTitle(installation.displayName)
         .navigationBarTitleDisplayMode(.inline)
+        // What waits is kept current from the installation's changes from here on, whichever screen
+        // is shown — the list above follows its count (`INV-2664`).
+        .task { await model.watchChanges(for: installation) }
+        .onDisappear { model.unwatchChanges(for: installation) }
         .onChange(of: model.installations, initial: false) { _, installations in
             // `401 access-removed`, the device removed from elsewhere, signed out: back to the list.
             if !installations.contains(where: { $0.id == installation.id }) { dismiss() }

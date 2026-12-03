@@ -13,6 +13,10 @@ import Observation
 /// The list itself is kept current too (`INV-2665`): a conversation the ledger says was added or
 /// changed — as it happens, or caught up after a drop — reads the list's first page again, once
 /// for a run of such changes, without reopening the events stream or any conversation's own.
+///
+/// The same changes keep the installation's inbox current (`INV-2664`): told of the inbox it is to
+/// keep (`keepInboxCurrent`), it has it read again — once for a run of changes — when the ledger
+/// says an item arrived or was answered elsewhere, or that everything is to be read anew.
 @MainActor
 @Observable
 public final class ConversationsFlow {
@@ -70,6 +74,16 @@ public final class ConversationsFlow {
     /// The conversations the ledger says are gone. A page asked for before one of them left does not
     /// bring it back; one the server lists again is back, and a later upsert of it says as much.
     private var gone: Set<String> = []
+
+    /// The inbox kept current with these changes, while there is one to keep.
+    private weak var inbox: InboxFlow?
+    private var inboxRefreshDelay: TimeInterval = 0.3
+    /// Rises with every `inbox` change and every ledger reset the ledger tells of; the inbox is
+    /// behind while `inboxRead` is lower than it.
+    private var inboxChanges = 0
+    private var inboxRead = 0
+    /// The reading of the inbox under way, while one is.
+    private var inboxRefresh: Task<Void, Never>?
     /// Counts ledger resets so a list read that overlaps a reset never clears `mustReload`.
     private var resetCount = 0
     /// Whether persisted `durableSeq` and `changed` markers have been restored for this flow.
@@ -195,7 +209,7 @@ public final class ConversationsFlow {
                     ledgerReset()
                 }
                 for change in page.items {
-                    apply(change)
+                    take(change)
                 }
                 count += page.items.count
                 since = page.durableSeq
@@ -219,6 +233,41 @@ public final class ConversationsFlow {
             return nil
         } catch {
             return nil
+        }
+    }
+
+    /// Has the installation's inbox read again as its changes come (`INV-2664`) — once for a run of
+    /// them, `refreshDelay` after the first — whether or not its screen is open, so what waits is
+    /// current and the list of installations shows the right number. The reading is the inbox's own
+    /// (`InboxFlow.load()`): one asked for before it is dropped, and it goes to that installation's
+    /// inbox and nowhere else. One that could not go through is asked for again at the next change.
+    public func keepInboxCurrent(_ inbox: InboxFlow, refreshDelay: TimeInterval = 0.3) {
+        self.inbox = inbox
+        inboxRefreshDelay = refreshDelay
+    }
+
+    /// One change as the ledger tells of it — from the events stream or from `/changes` — for the
+    /// list and for the inbox: an item that arrived or was answered elsewhere reads the inbox again.
+    private func take(_ change: ChangeRecord) {
+        apply(change)
+        if case .known(.inbox) = change.type {
+            inboxChanged()
+        }
+    }
+
+    private func inboxChanged() {
+        inboxChanges += 1
+        guard inbox != nil, inboxRead < inboxChanges, inboxRefresh == nil else { return }
+        inboxRefresh = Task { await self.refreshInbox() }
+    }
+
+    private func refreshInbox() async {
+        let delay = inboxRefreshDelay
+        if delay > 0 { try? await Task.sleep(for: .seconds(delay)) }
+        defer { inboxRefresh = nil }
+        while let inbox, inboxRead < inboxChanges {
+            inboxRead = inboxChanges
+            await inbox.load()
         }
     }
 
@@ -258,6 +307,7 @@ public final class ConversationsFlow {
         resetCount += 1
         changed = Set(conversations.map(\.id))
         keepChanged()
+        inboxChanged()
     }
 
     /// Whether the conversation has something new since it was last read.
@@ -354,6 +404,9 @@ public final class ConversationsFlow {
     /// ledger no longer reaches back: the list is to be read anew (`mustReload`).
     public func watch() async {
         guard !watching else { return }
+        // From where the ledger was left, if the list was not read first: the stream is opened as
+        // soon as the installation is entered, not only when its conversations are shown.
+        readPosition()
         watching = true
         watchProblem = nil
         watchRun += 1
@@ -398,7 +451,7 @@ public final class ConversationsFlow {
                     case "change":
                         if let data = event.data.data(using: .utf8),
                            let change = try? JSONDecoder().decode(ChangeRecord.self, from: data) {
-                            apply(change)
+                            take(change)
                         }
                     case "reset":
                         // Before `ready`, the replay of what was missed is a `reset` instead.
