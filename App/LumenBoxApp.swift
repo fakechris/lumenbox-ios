@@ -1,4 +1,5 @@
 import LumenBoxAuth
+import LumenBoxPush
 import LumenBoxStorage
 import LumenBoxTransport
 import SwiftUI
@@ -243,7 +244,7 @@ struct InstallationsRootView: View {
                     break
                 }
             }
-            .task(id: model.installations.map { $0.id + ":" + $0.connId }) {
+            .task(id: model.installations.map { PushConnectionSyncIdentity($0) }) {
                 await updatePushConnections()
             }
             .alert(

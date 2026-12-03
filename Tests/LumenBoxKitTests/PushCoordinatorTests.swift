@@ -143,6 +143,27 @@ private final class NonCooperativePushTestTransport: WakeNotificationTransport, 
 }
 
 struct PushCoordinatorTests {
+    @Test func pushConnectionSyncIdentityTracksInstallationGeneration() {
+        let connection = InstallationConnection(
+            id: "org-push-identity",
+            connId: "c_push_identity",
+            kind: .organisation,
+            displayName: "Org",
+            serverOriginOrRelayURL: "https://org.example",
+            installationSessionID: UUID()
+        )
+        let replacement = InstallationConnection(
+            id: connection.id,
+            connId: connection.connId,
+            kind: connection.kind,
+            displayName: connection.displayName,
+            serverOriginOrRelayURL: connection.serverOriginOrRelayURL,
+            installationSessionID: UUID()
+        )
+
+        #expect(PushConnectionSyncIdentity(connection) != PushConnectionSyncIdentity(replacement))
+    }
+
     @Test func lockScreenRedactionPersistsWithTheInstallation() throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: root) }

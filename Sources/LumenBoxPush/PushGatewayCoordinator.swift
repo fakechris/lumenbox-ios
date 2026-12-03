@@ -3,6 +3,18 @@ import LumenBoxContract
 import LumenBoxStorage
 import LumenBoxTransport
 
+public struct PushConnectionSyncIdentity: Equatable, Sendable {
+    public let connectionID: String
+    public let connId: String
+    public let installationSessionID: UUID?
+
+    public init(_ connection: InstallationConnection) {
+        connectionID = connection.id
+        connId = connection.connId
+        installationSessionID = connection.installationSessionID
+    }
+}
+
 public enum PushNotificationLevel: String, Codable, Sendable, Equatable, Hashable {
     case needsYouOnly = "needs-you-only"
     case needsYouAndCompletions = "needs-you-and-completions"
