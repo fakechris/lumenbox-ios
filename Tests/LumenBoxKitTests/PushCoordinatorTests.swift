@@ -60,10 +60,11 @@ private actor PushOperationDeadlineGate {
     }
 }
 
-private final class PushTestTransport: APITransport, @unchecked Sendable {
+private final class PushTestTransport: WakeNotificationTransport, @unchecked Sendable {
     private let lock = NSLock()
     private let response: @Sendable (TransportRequest) async throws -> TransportResponse
     private var recorded: [TransportRequest] = []
+    private var closeCount = 0
 
     init(response: @escaping @Sendable (TransportRequest) async throws -> TransportResponse) {
         self.response = response
@@ -77,16 +78,29 @@ private final class PushTestTransport: APITransport, @unchecked Sendable {
     func requests() -> [TransportRequest] {
         lock.withLock { recorded }
     }
+
+    func closeForWakeNotification() async {
+        lock.withLock { closeCount += 1 }
+    }
+
+    func closedForWakeNotification() -> Bool {
+        lock.withLock { closeCount > 0 }
+    }
 }
 
-private final class NonCooperativePushTestTransport: APITransport, @unchecked Sendable {
+private final class NonCooperativePushTestTransport: WakeNotificationTransport, @unchecked Sendable {
     private let lock = NSLock()
     private var continuation: CheckedContinuation<TransportResponse, Error>?
     private var cancelledAfterRelease = false
+    private var closeCount = 0
+    private var started = false
 
     func send(_ request: TransportRequest) async throws -> TransportResponse {
         let response = try await withCheckedThrowingContinuation { continuation in
-            lock.withLock { self.continuation = continuation }
+            lock.withLock {
+                self.continuation = continuation
+                started = true
+            }
         }
         lock.withLock { cancelledAfterRelease = Task.isCancelled }
         return response
@@ -102,6 +116,18 @@ private final class NonCooperativePushTestTransport: APITransport, @unchecked Se
 
     func observedCancellation() -> Bool {
         lock.withLock { cancelledAfterRelease }
+    }
+
+    func closeForWakeNotification() async {
+        lock.withLock { closeCount += 1 }
+    }
+
+    func closedForWakeNotification() -> Bool {
+        lock.withLock { closeCount > 0 }
+    }
+
+    func hasStarted() -> Bool {
+        lock.withLock { started }
     }
 }
 
@@ -452,6 +478,39 @@ struct PushCoordinatorTests {
         #expect(!banner.usedFallback)
     }
 
+    @Test func resolverClosesLifecycleTransportAfterSuccessAndFailure() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let store = try InstallationStore(keychain: InMemoryKeychainStore(), rootDirectory: root)
+        let connection = InstallationConnection(
+            id: "org-lifecycle",
+            connId: "c_lifecycle_1",
+            kind: .organisation,
+            displayName: "Lifecycle org",
+            serverOriginOrRelayURL: "https://lifecycle.example"
+        )
+        try store.addConnection(connection)
+        let summary = NotificationSummary(
+            seq: 17,
+            itemId: "item:17",
+            kind: .known(.approval),
+            title: "Needs attention",
+            body: "A summary",
+            at: "2026-11-28T10:00:00Z"
+        )
+        let success = PushTestTransport { _ in
+            TransportResponse(statusCode: 200, body: try JSONEncoder().encode(summary))
+        }
+        let successResolver = WakeNotificationResolver(store: store, fallbackBody: "Fallback") { _ in success }
+        _ = await successResolver.resolve(WakePayload(connId: connection.connId, seq: 17))
+        #expect(success.closedForWakeNotification())
+
+        let failure = PushTestTransport { _ in throw URLError(.cannotConnectToHost) }
+        let failureResolver = WakeNotificationResolver(store: store, fallbackBody: "Fallback") { _ in failure }
+        _ = await failureResolver.resolve(WakePayload(connId: connection.connId, seq: 17))
+        #expect(failure.closedForWakeNotification())
+    }
+
     @Test func resolverRejectsInFlightWakeAfterConnectionIsRepairedWithNewID() async throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: root) }
@@ -619,10 +678,45 @@ struct PushCoordinatorTests {
         )
         #expect(clock.now - start < .seconds(1))
         #expect(result.usedFallback)
+        for _ in 0..<20 where !transport.closedForWakeNotification() {
+            try await Task.sleep(for: .milliseconds(5))
+        }
+        #expect(transport.closedForWakeNotification())
 
         transport.release()
         try await Task.sleep(for: .milliseconds(20))
         #expect(transport.observedCancellation())
+    }
+
+    @Test func resolverClosesLifecycleTransportWhenCallerCancels() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let store = try InstallationStore(keychain: InMemoryKeychainStore(), rootDirectory: root)
+        let connection = InstallationConnection(
+            id: "org-cancelled",
+            connId: "c_cancelled_1",
+            kind: .organisation,
+            displayName: "Cancelled org",
+            serverOriginOrRelayURL: "https://cancelled.example"
+        )
+        try store.addConnection(connection)
+        let transport = NonCooperativePushTestTransport()
+        let resolver = WakeNotificationResolver(store: store, fallbackBody: "An item needs your attention") { _ in transport }
+        let resolution = Task {
+            await resolver.resolve(WakePayload(connId: connection.connId, seq: 18), timeout: .seconds(5))
+        }
+        for _ in 0..<100 where !transport.hasStarted() {
+            try await Task.sleep(for: .milliseconds(2))
+        }
+
+        resolution.cancel()
+
+        #expect((await resolution.value).usedFallback)
+        for _ in 0..<20 where !transport.closedForWakeNotification() {
+            try await Task.sleep(for: .milliseconds(5))
+        }
+        #expect(transport.closedForWakeNotification())
+        transport.release()
     }
 
     @Test func removalDeadlineReturnsWhenDeleteTransportDoesNotCooperate() async {

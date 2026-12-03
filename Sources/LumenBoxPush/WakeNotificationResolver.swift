@@ -3,6 +3,10 @@ import LumenBoxContract
 import LumenBoxStorage
 import LumenBoxTransport
 
+public protocol WakeNotificationTransport: APITransport {
+    func closeForWakeNotification() async
+}
+
 public enum LumenPushToken {
     private static let pattern = try! NSRegularExpression(pattern: #"^LumenPushToken\[[0-9A-Za-z]{22}\]$"#)
 
@@ -68,22 +72,43 @@ public struct WakeNotificationResolver: Sendable {
                 usedFallback: true
             )
         }
-        guard let transport = await transportForConnection(conn),
-              latestConnection(for: conn, wake: wake) != nil else { return fallbackContent }
+        guard let transport = await transportForConnection(conn) else { return fallbackContent }
+        guard !Task.isCancelled, latestConnection(for: conn, wake: wake) != nil else {
+            await close(transport)
+            return fallbackContent
+        }
 
+        let response: TransportResponse
         do {
-            let res = try await transport.send(
-                TransportRequest(method: "GET", path: "/api/v1/notifications/\(wake.seq)")
-            )
+            response = try await withTaskCancellationHandler {
+                try await transport.send(
+                    TransportRequest(method: "GET", path: "/api/v1/notifications/\(wake.seq)")
+                )
+            } onCancel: {
+                if let closable = transport as? any WakeNotificationTransport {
+                    Task { await closable.closeForWakeNotification() }
+                }
+            }
+        } catch {
+            await close(transport)
             guard let currentConnection = latestConnection(for: conn, wake: wake) else { return fallbackContent }
-            guard res.statusCode == 200 else {
+            return ResolvedBannerContent(
+                title: currentConnection.displayName,
+                body: fallbackBody,
+                usedFallback: true
+            )
+        }
+        await close(transport)
+        do {
+            guard let currentConnection = latestConnection(for: conn, wake: wake) else { return fallbackContent }
+            guard response.statusCode == 200 else {
                 return ResolvedBannerContent(
                     title: currentConnection.displayName,
                     body: fallbackBody,
                     usedFallback: true
                 )
             }
-            let summary = try JSONDecoder().decode(NotificationSummary.self, from: res.body)
+            let summary = try JSONDecoder().decode(NotificationSummary.self, from: response.body)
             if currentConnection.redactLockScreenNotifications {
                 return ResolvedBannerContent(
                     title: currentConnection.displayName,
@@ -104,6 +129,11 @@ public struct WakeNotificationResolver: Sendable {
                 usedFallback: true
             )
         }
+    }
+
+    private func close(_ transport: any APITransport) async {
+        guard let closable = transport as? any WakeNotificationTransport else { return }
+        await closable.closeForWakeNotification()
     }
 
     private var fallbackContent: ResolvedBannerContent {

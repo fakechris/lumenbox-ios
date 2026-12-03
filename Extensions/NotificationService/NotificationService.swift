@@ -79,11 +79,25 @@ public final class NotificationService: UNNotificationServiceExtension {
             switch connection.kind {
             case .personalMac:
                 let session = PersonalRelaySession(store: store, keychain: keychain, lockFileURL: lockFileURL)
-                do {
-                    _ = try await session.connect()
-                    return try await session.transport()
-                } catch {
-                    return nil
+                return await withTaskCancellationHandler {
+                    do {
+                        _ = try await session.connect()
+                        guard !Task.isCancelled else {
+                            await session.disconnect()
+                            return nil
+                        }
+                        let transport = try await session.transport()
+                        guard !Task.isCancelled else {
+                            await session.disconnect()
+                            return nil
+                        }
+                        return PersonalWakeTransport(transport: transport, session: session)
+                    } catch {
+                        await session.disconnect()
+                        return nil
+                    }
+                } onCancel: {
+                    Task { await session.disconnect() }
                 }
             case .organisation:
                 guard let origin = URL(string: connection.serverOriginOrRelayURL), origin.scheme == "https" else {
@@ -106,6 +120,30 @@ public final class NotificationService: UNNotificationServiceExtension {
                 return DeviceAuthenticatedTransport(session: session)
             }
         }
+    }
+}
+
+private struct PersonalWakeTransport: WakeNotificationTransport {
+    let transport: any APITransport
+    let session: PersonalRelaySession
+
+    func send(_ request: TransportRequest) async throws -> TransportResponse {
+        try await withTaskCancellationHandler {
+            do {
+                let response = try await transport.send(request)
+                await closeForWakeNotification()
+                return response
+            } catch {
+                await closeForWakeNotification()
+                throw error
+            }
+        } onCancel: {
+            Task { await session.disconnect() }
+        }
+    }
+
+    func closeForWakeNotification() async {
+        await session.disconnect()
     }
 }
 
