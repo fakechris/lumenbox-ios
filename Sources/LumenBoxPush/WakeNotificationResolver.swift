@@ -52,7 +52,7 @@ public struct WakeNotificationResolver: Sendable {
     public func resolve(_ wake: WakePayload, timeout: Duration? = nil) async -> ResolvedBannerContent {
         guard let timeout else { return await resolveWithoutTimeout(wake) }
         let fallback = fallbackContent
-        return await WakeResolutionRace().run(
+        return await PushOperationDeadline.run(
             timeout: timeout,
             fallback: fallback
         ) { await self.resolveWithoutTimeout(wake) }
@@ -136,65 +136,5 @@ public struct WakeNotificationResolver: Sendable {
               current.serverOriginOrRelayURL == original.serverOriginOrRelayURL,
               !pushIsDisabled(for: current) else { return nil }
         return current
-    }
-}
-
-private final class WakeResolutionRace: @unchecked Sendable {
-    private let lock = NSLock()
-    private var continuation: CheckedContinuation<ResolvedBannerContent, Never>?
-    private var operationTask: Task<Void, Never>?
-    private var timeoutTask: Task<Void, Never>?
-
-    func run(
-        timeout: Duration,
-        fallback: ResolvedBannerContent,
-        operation: @escaping @Sendable () async -> ResolvedBannerContent
-    ) async -> ResolvedBannerContent {
-        await withTaskCancellationHandler {
-            await withCheckedContinuation { continuation in
-                lock.withLock { self.continuation = continuation }
-                guard !Task.isCancelled else {
-                    finish(fallback)
-                    return
-                }
-                let operationTask = Task { self.finish(await operation()) }
-                let timeoutTask = Task {
-                    do {
-                        try await Task.sleep(for: timeout)
-                    } catch {
-                        return
-                    }
-                    self.finish(fallback)
-                }
-                let alreadyFinished = lock.withLock { () -> Bool in
-                    guard self.continuation != nil else { return true }
-                    self.operationTask = operationTask
-                    self.timeoutTask = timeoutTask
-                    return false
-                }
-                if alreadyFinished {
-                    operationTask.cancel()
-                    timeoutTask.cancel()
-                }
-            }
-        } onCancel: {
-            self.finish(fallback)
-        }
-    }
-
-    private func finish(_ content: ResolvedBannerContent) {
-        let completion = lock.withLock {
-            () -> (CheckedContinuation<ResolvedBannerContent, Never>?, Task<Void, Never>?, Task<Void, Never>?) in
-            guard let continuation else { return (nil, nil, nil) }
-            self.continuation = nil
-            let operationTask = self.operationTask
-            let timeoutTask = self.timeoutTask
-            self.operationTask = nil
-            self.timeoutTask = nil
-            return (continuation, operationTask, timeoutTask)
-        }
-        completion.1?.cancel()
-        completion.2?.cancel()
-        completion.0?.resume(returning: content)
     }
 }

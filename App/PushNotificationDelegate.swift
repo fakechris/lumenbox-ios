@@ -105,7 +105,9 @@ final class PushNotificationDelegate: NSObject, UIApplicationDelegate {
             )
             return false
         }
-        return (try? await syncCoordinator.disableConnectionPush(connection: connection, transport: transport)) == true
+        return await PushOperationDeadline.run(timeout: .seconds(3), fallback: false) {
+            (try? await syncCoordinator.disableConnectionPush(connection: connection, transport: transport)) == true
+        }
     }
 
     @discardableResult

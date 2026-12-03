@@ -45,6 +45,21 @@ private actor GatewayTokenRotationGate {
     }
 }
 
+private actor PushOperationDeadlineGate {
+    private var continuation: CheckedContinuation<Void, Never>?
+
+    func wait() async {
+        await withCheckedContinuation { continuation in
+            self.continuation = continuation
+        }
+    }
+
+    func release() {
+        continuation?.resume()
+        continuation = nil
+    }
+}
+
 private final class PushTestTransport: APITransport, @unchecked Sendable {
     private let lock = NSLock()
     private let response: @Sendable (TransportRequest) async throws -> TransportResponse
@@ -608,6 +623,21 @@ struct PushCoordinatorTests {
         transport.release()
         try await Task.sleep(for: .milliseconds(20))
         #expect(transport.observedCancellation())
+    }
+
+    @Test func removalDeadlineReturnsWhenDeleteTransportDoesNotCooperate() async {
+        let gate = PushOperationDeadlineGate()
+        let clock = ContinuousClock()
+        let start = clock.now
+
+        let result = await PushOperationDeadline.run(timeout: .milliseconds(40), fallback: false) {
+            await gate.wait()
+            return true
+        }
+
+        #expect(!result)
+        #expect(clock.now - start < .seconds(1))
+        await gate.release()
     }
 
     @Test func concurrentPreferenceUpdatesLeaveLatestDesiredStateOnServer() async throws {
