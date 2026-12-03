@@ -16,6 +16,48 @@ private final class Notices: @unchecked Sendable {
     }
 }
 
+/// A rendezvous for the probes of one test: each probe that arrives waits for all the others,
+/// so whether they were in flight at the same time is seen from what happened, not from the
+/// clock (`INV-2633`). A probe that never meets the others gives up after `limit`, so a connector
+/// that ran them one after another fails the test instead of hanging it.
+private actor ProbeRendezvous {
+    private let expected: Int
+    private var arrived = 0
+    private var waiting: [Int: CheckedContinuation<Void, Never>] = [:]
+    private var nextWaiting = 0
+    /// Whether every probe was in flight at one moment: the last to arrive found all the others
+    /// still waiting for it.
+    private(set) var met = false
+
+    init(expected: Int) {
+        self.expected = expected
+    }
+
+    func arriveAndWait(limit: Duration) async {
+        arrived += 1
+        if arrived >= expected {
+            met = waiting.count == expected - 1
+            let released = waiting
+            waiting = [:]
+            released.values.forEach { $0.resume() }
+            return
+        }
+        let id = nextWaiting
+        nextWaiting += 1
+        await withCheckedContinuation { continuation in
+            waiting[id] = continuation
+            Task {
+                try? await Task.sleep(for: limit)
+                giveUp(id)
+            }
+        }
+    }
+
+    private func giveUp(_ id: Int) {
+        waiting.removeValue(forKey: id)?.resume()
+    }
+}
+
 @Suite("WebSocket Noise_IK connector over a loopback relay and host", .timeLimit(.minutes(1)))
 struct RelayConnectorLoopbackTests {
     /// Session for loopback sockets: proxies are disabled so the tests never wait on the host
@@ -273,8 +315,11 @@ struct RelayConnectorLoopbackTests {
 
     @Test("Direct candidates are probed concurrently, keep their order, and the relay is the last resort")
     func candidateOrdering() async throws {
+        let probes = ProbeRendezvous(expected: 3)
         let connector = WebSocketRelayConnector(probeReachable: { url, _ in
-            try? await Task.sleep(for: .milliseconds(200))
+            // Each probe waits for the other two: only probes run at once all get through, and
+            // no clock is consulted, whatever the machine's load (`INV-2633`).
+            await probes.arriveAndWait(limit: .seconds(5))
             return url.port != 1
         })
         let relay = try #require(URL(string: "wss://relay.example.invalid/ws"))
@@ -289,13 +334,25 @@ struct RelayConnectorLoopbackTests {
             directURLs: [refused, second, third]
         )
 
-        let started = Date()
         let ordered = await connector.candidates(for: endpoint)
 
+        #expect(await probes.met, "the three probes were in flight at one moment: they ran concurrently")
         #expect(ordered.map(\.url) == [second, third, relay])
         #expect(ordered.map(\.path) == [.direct, .direct, .relay])
-        // Three probes of 200 ms each finish in one round: they ran concurrently.
-        #expect(Date().timeIntervalSince(started) < 0.6)
+    }
+
+    @Test("The rendezvous tells probes run one after another from probes run at once")
+    func rendezvousTellsApart() async {
+        let oneAfterAnother = ProbeRendezvous(expected: 2)
+        await oneAfterAnother.arriveAndWait(limit: .milliseconds(50))
+        await oneAfterAnother.arriveAndWait(limit: .milliseconds(50))
+        #expect(await oneAfterAnother.met == false, "the first had given up before the second came")
+
+        let atOnce = ProbeRendezvous(expected: 2)
+        async let first = atOnce.arriveAndWait(limit: .seconds(5))
+        async let second = atOnce.arriveAndWait(limit: .seconds(5))
+        _ = await (first, second)
+        #expect(await atOnce.met)
     }
 
     @Test("Direct URLs are built from host, port, path, and TXT records")
