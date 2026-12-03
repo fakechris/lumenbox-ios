@@ -120,10 +120,21 @@ final class PushNotificationDelegate: NSObject, UIApplicationDelegate {
     }
 
     func clearNotifications(connectionID: String) async {
+        let selection = await Self.notificationReferences(connectionID: connectionID)
+        let center = UNUserNotificationCenter.current()
+        center.removeDeliveredNotifications(withIdentifiers: selection.deliveredIdentifiers)
+        center.removePendingNotificationRequests(withIdentifiers: selection.pendingIdentifiers)
+    }
+
+    /// Read off the main actor: the system's notification objects are not `Sendable`, so only the
+    /// identifiers cross back, each with the connection it names.
+    private nonisolated static func notificationReferences(
+        connectionID: String
+    ) async -> PushNotificationCleanupSelection {
         let center = UNUserNotificationCenter.current()
         let delivered = await center.deliveredNotifications()
         let pending = await center.pendingNotificationRequests()
-        let selection = PushNotificationCleanupSelection(
+        return PushNotificationCleanupSelection(
             connectionID: connectionID,
             delivered: delivered.map {
                 PushNotificationReference(
@@ -138,8 +149,6 @@ final class PushNotificationDelegate: NSObject, UIApplicationDelegate {
                 )
             }
         )
-        center.removeDeliveredNotifications(withIdentifiers: selection.deliveredIdentifiers)
-        center.removePendingNotificationRequests(withIdentifiers: selection.pendingIdentifiers)
     }
 
     private func registerCachedTokenAndSync() async {
