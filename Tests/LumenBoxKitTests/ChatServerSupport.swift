@@ -123,6 +123,9 @@ final class ChatServer: StreamingTransport, @unchecked Sendable {
     var workStatus: (status: Int, code: String)?
     /// Optional error thrown on the next `send` call (consumed once).
     var nextSendError: (any Error)?
+    /// What `POST …/messages/{id}/send-now` answers for a sent id, once; an id it does not name
+    /// is taken as asked.
+    var sendNowRefusals: [String: (status: Int, code: String)] = [:]
     /// Optional one-shot gate that holds the next POST `/messages` request.
     var holdNextAnswer: ChatGate?
     /// Optional one-shot gate that holds the next GET `/messages` request.
@@ -312,6 +315,11 @@ final class ChatServer: StreamingTransport, @unchecked Sendable {
         } else if let (id, _) = Self.messagesRequest(request.path) {
             let message = try JSONDecoder().decode(SendMessage.self, from: request.body ?? Data())
             body = MessageSent(messageId: "m-\(number)", clientMessageId: message.clientMessageId, conversationId: id, acceptedAt: "2026-12-01T12:00:00Z")
+        } else if let (id, sentId) = Self.sendNowRequest(request.path) {
+            if let refusal = lock.withLock({ sendNowRefusals.removeValue(forKey: sentId) }) {
+                return TransportResponse(statusCode: refusal.status, body: Data(envelope(refusal.code).utf8))
+            }
+            body = SendNow(messageId: sentId, conversationId: id)
         } else {
             return TransportResponse(statusCode: 404, body: Data(envelope("api-not-found").utf8))
         }
@@ -324,6 +332,13 @@ final class ChatServer: StreamingTransport, @unchecked Sendable {
         let pieces = bare.split(separator: "/").map(String.init)
         guard pieces.count == 5, pieces[0] == "api", pieces[1] == "v1", pieces[2] == "conversations", pieces[4] == action else { return nil }
         return pieces[3].removingPercentEncoding ?? pieces[3]
+    }
+
+    /// The conversation id and sent id of a `/conversations/{id}/messages/{messageId}/send-now` path.
+    private static func sendNowRequest(_ path: String) -> (String, String)? {
+        let pieces = path.split(separator: "/").map(String.init)
+        guard pieces.count == 7, pieces[0] == "api", pieces[1] == "v1", pieces[2] == "conversations", pieces[4] == "messages", pieces[6] == "send-now" else { return nil }
+        return (pieces[3].removingPercentEncoding ?? pieces[3], pieces[5].removingPercentEncoding ?? pieces[5])
     }
 
     /// The conversation id and query of a `/conversations/{id}/…` path.
@@ -354,12 +369,12 @@ final class ChatServer: StreamingTransport, @unchecked Sendable {
 
 // MARK: - Fixtures
 
-func conversation(id: String, title: String = "Release notes", running: Bool = false, canWrite: Bool = true) -> Conversation {
-    Conversation(id: id, agentId: "ag-1", agentName: "Ada", kind: .known(.main), title: title, updatedAt: "2026-12-01T11:00:00Z", running: running, canWrite: canWrite)
+func conversation(id: String, title: String = "Release notes", running: Bool = false, canWrite: Bool = true, unreadSentIds: [String]? = nil) -> Conversation {
+    Conversation(id: id, agentId: "ag-1", agentName: "Ada", kind: .known(.main), title: title, updatedAt: "2026-12-01T11:00:00Z", running: running, canWrite: canWrite, unreadSentIds: unreadSentIds)
 }
 
-func message(_ id: String, _ text: String, in conversation: String = "c-1", kind: Message.Kind = .agent, at: String = "2026-12-01T11:00:00Z") -> Message {
-    Message(id: id, conversationId: conversation, kind: .known(kind), at: at, text: text)
+func message(_ id: String, _ text: String, in conversation: String = "c-1", kind: Message.Kind = .agent, at: String = "2026-12-01T11:00:00Z", sentIds: [String]? = nil) -> Message {
+    Message(id: id, conversationId: conversation, kind: .known(kind), at: at, text: text, sentIds: sentIds)
 }
 
 /// An approval waiting on the person, as the inbox lists it.

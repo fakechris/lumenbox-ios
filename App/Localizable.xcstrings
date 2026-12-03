@@ -44,6 +44,17 @@
         }
       }
     },
+    "%lld not read yet": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%lld 条还没读到"
+          }
+        }
+      }
+    },
     "%lld steps": {
       "extractionState": "manual",
       "localizations": {
@@ -215,6 +226,17 @@
           "stringUnit": {
             "state": "translated",
             "value": "在这里批准、回答和决定；高风险的回答会先要求面容 ID 验证。"
+          }
+        }
+      }
+    },
+    "Asked to read it now": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已请它现在读"
           }
         }
       }
@@ -548,6 +570,17 @@
           "stringUnit": {
             "state": "translated",
             "value": "无法连接服务器。请检查网络后重试。"
+          }
+        }
+      }
+    },
+    "Could not reach the server. Try again.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "无法连接服务器。请重试。"
           }
         }
       }
@@ -1185,6 +1218,17 @@
           "stringUnit": {
             "state": "translated",
             "value": "未配对"
+          }
+        }
+      }
+    },
+    "Not read yet · it will read it after this step": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "还没读到 · 等它做完这一步再看"
           }
         }
       }

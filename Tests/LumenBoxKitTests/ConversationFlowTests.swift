@@ -1043,4 +1043,353 @@ struct ConversationFlowTests {
         #expect(flow.messages.map(\.id) == ["m-1", "m-missed"])
         #expect(world.server.opened.count >= 3, "failed catch-up re-entered backoff and retried until catch-up succeeded")
     }
+
+    // MARK: - What the agent has not taken in yet (`INV-2667`)
+
+    private var sendNowPath: String { "/api/v1/conversations/c-1/messages" }
+    private var listPath: String { "/api/v1/conversations?limit=50" }
+
+    /// A person's message of the record as the server writes one: an id of its own, by its place
+    /// in the conversation, and — in `sentIds` — the ids the server answered its sends with.
+    private func personsMessage(_ sentIds: [String], text: String, place: Int = 3) -> Message {
+        Message(
+            id: "m_bax1H0tFx0ONfktIE_7_\(place)_0", conversationId: "c-1", kind: .known(.person),
+            at: "2026-12-01T11:00:00Z", text: text, sentIds: sentIds
+        )
+    }
+
+    @Test("What a person sent that the agent has not taken in yet is marked as the list says of it, and only a person's message is")
+    func unreadFollowsTheList() async throws {
+        let world = try makeWorld()
+        defer { try? FileManager.default.removeItem(at: world.root) }
+        let flow = makeFlow(world)
+        await flow.load()
+
+        // Sent elsewhere, on the page, while the agent was busy.
+        let asked = personsMessage(["v1-a", "v1-b"], text: "The blue one.")
+        world.server.messages["c-1"] = [asked, message("m-2", "Looking")]
+        try await flow.refreshNewest()
+        #expect(!flow.isUnread(asked), "the list has not said yet")
+
+        flow.follow(conversation(id: "c-1", unreadSentIds: ["v1-a"]))
+        #expect(flow.isUnread(asked))
+        #expect(flow.queuedSentId(for: asked) == "v1-a", "the oldest of what it sent that is queued")
+        #expect(!flow.wasAskedToReadNow(asked))
+        #expect(!flow.isUnread(try #require(flow.messages.last)), "the agent's own words are never queued")
+        #expect(flow.queuedSentId(for: message("m-9", "From a chat", kind: .person)) == nil, "a person's message with no send behind it")
+        #expect(flow.pending.isEmpty && flow.queued == 0, "delivered: so not one of the words waiting to go from here")
+
+        // Read: the list no longer names it.
+        flow.follow(conversation(id: "c-1"))
+        #expect(!flow.isUnread(asked))
+        #expect(flow.queuedSentId(for: asked) == nil)
+    }
+
+    @Test("The list tells each conversation it has open what the agent has not taken in yet, as often as it is read")
+    func theListTellsItsConversations() async throws {
+        let world = try makeWorld()
+        defer { try? FileManager.default.removeItem(at: world.root) }
+        let server = world.server
+        let list = ConversationsFlow(connectionId: "org-acme", store: world.store, transportProvider: { server as any StreamingTransport })
+        let open = list.conversation("c-1")
+
+        world.server.conversations = [conversation(id: "c-1", unreadSentIds: ["v1-a"]), conversation(id: "c-2", unreadSentIds: ["v1-x"])]
+        await list.load()
+        #expect(open.unreadSentIds == ["v1-a"])
+
+        world.server.conversations = [conversation(id: "c-1", unreadSentIds: ["v1-a", "v1-b"])]
+        await list.load()
+        #expect(open.unreadSentIds == ["v1-a", "v1-b"], "oldest first, as the server lists them")
+        #expect(!open.sendNowUnsupported)
+
+        world.server.conversations = [conversation(id: "c-1")]
+        await list.load()
+        #expect(open.unreadSentIds.isEmpty)
+        #expect(list.conversation("c-2").unreadSentIds.isEmpty, "opened after the list stopped naming anything")
+    }
+
+    @Test("Sent from here while the agent is working, it is marked at once; the record's message keeps the mark by its sent ids; a turn's end says when it is read")
+    func sentWhileTheAgentWorks() async throws {
+        let world = try makeWorld()
+        defer { try? FileManager.default.removeItem(at: world.root) }
+        let flow = makeFlow(world)
+        world.server.messages["c-1"] = [message("m-0", "Looking into it")]
+        await flow.start()
+        defer { flow.stop() }
+        try await waitUntil { world.server.opened.count == 1 }
+        let stream = try #require(world.server.opened.first)
+        try await waitUntil { flow.streamConnected }
+        await stream.push(snapshotEvent())
+
+        await stream.push(turnEvent(.started))
+        try await waitUntil { flow.live.running }
+        _ = await flow.send("Ship it?")
+        let echo = try #require(flow.echoes.first)
+        #expect(flow.isUnread(echo), "queued behind the turn under way")
+        #expect(flow.queuedSentId(for: echo) == echo.id, "an echo is asked for by the id the server answered its send with")
+        #expect(flow.pending.isEmpty, "delivered: so not one of the words waiting to go from here")
+        #expect(!flow.isUnread(try #require(flow.messages.first)), "what was in the record before is not")
+
+        // The record shows it, with the sent id on it: the echo goes, and the mark stays with it.
+        let kept = personsMessage([echo.id], text: "Ship it?", place: 4)
+        world.server.messages["c-1"] = [message("m-0", "Looking into it"), kept]
+        try await flow.refreshNewest()
+        #expect(flow.echoes.isEmpty, "the record's message stands for the echo by its sentIds, as the server writes them")
+        #expect(flow.messages.map(\.id) == ["m-0", kept.id])
+        #expect(flow.isUnread(kept))
+        #expect(flow.queuedSentId(for: kept) == echo.id, "by the sent id the record names")
+
+        // The turn ended on it: the list no longer names it.
+        world.server.conversations = [conversation(id: "c-1")]
+        let listReads = world.server.reads(listPath).count
+        await stream.push(turnEvent(.ended))
+        try await waitUntil { world.server.reads(listPath).count > listReads }
+        try await waitUntil { !flow.isUnread(kept) }
+        #expect(!flow.live.running)
+    }
+
+    @Test("While the agent is not working, what is sent is not said to be queued: the server's word comes with the list")
+    func sentWhileIdleIsNotMarked() async throws {
+        let world = try makeWorld()
+        defer { try? FileManager.default.removeItem(at: world.root) }
+        let flow = makeFlow(world)
+        await flow.load()
+
+        _ = await flow.send("Ship it?")
+        #expect(flow.unreadSentIds.isEmpty, "nothing is known to be queued: an idle agent takes it in at once")
+        #expect(!flow.isUnread(try #require(flow.echoes.first)))
+
+        // The list says otherwise — the agent was busy after all, or the stream was down.
+        flow.follow(conversation(id: "c-1", unreadSentIds: ["m-1"]))
+        #expect(flow.isUnread(try #require(flow.echoes.first)))
+    }
+
+    @Test("Each time the stream opens, and at a turn's start, what is queued is read again")
+    func readsWhatIsQueued() async throws {
+        let world = try makeWorld()
+        defer { try? FileManager.default.removeItem(at: world.root) }
+        let flow = makeFlow(world)
+        await flow.start()
+        defer { flow.stop() }
+        try await waitUntil { world.server.opened.count == 1 }
+        let stream = try #require(world.server.opened.first)
+        try await waitUntil { flow.streamConnected }
+        // The stream's first event is its snapshot: opening reads the list, onto no turn.
+        world.server.conversations = [conversation(id: "c-1", unreadSentIds: ["v1-open"])]
+        await stream.push(snapshotEvent())
+        try await waitUntil { flow.unreadSentIds == ["v1-open"] }
+        let before = world.server.reads(listPath).count
+
+        // Opened again: read again.
+        world.server.conversations = [conversation(id: "c-1", unreadSentIds: ["v1-a"])]
+        await stream.push(snapshotEvent())
+        try await waitUntil { flow.unreadSentIds == ["v1-a"] }
+        #expect(world.server.reads(listPath).count == before + 1, "what was queued while the line was down")
+
+        // A turn begins on what is queued: read again, and the list now says nothing is.
+        world.server.conversations = [conversation(id: "c-1")]
+        await stream.push(turnEvent(.started))
+        try await waitUntil { flow.unreadSentIds.isEmpty }
+        #expect(world.server.reads(listPath).count == before + 2, "the turn began on it")
+        // The list was read by its own newest page, not by paging.
+        #expect(world.server.reads(listPath).map(\.path).last == "/api/v1/conversations?limit=50")
+    }
+
+    @Test("A reading of the list that was on its way when the message was sent keeps its mark: that page could not have held it")
+    func aReadingUnderWayKeepsWhatWasSent() async throws {
+        let world = try makeWorld()
+        defer { try? FileManager.default.removeItem(at: world.root) }
+        let flow = makeFlow(world)
+        await flow.start()
+        defer { flow.stop() }
+        try await waitUntil { world.server.opened.count == 1 }
+        let stream = try #require(world.server.opened.first)
+        try await waitUntil { flow.streamConnected }
+        // The stream's first event is its snapshot: opening reads the list.
+        world.server.conversations = [conversation(id: "c-1", unreadSentIds: ["v1-open"])]
+        await stream.push(snapshotEvent())
+        try await waitUntil { flow.unreadSentIds == ["v1-open"] }
+        world.server.conversations = [conversation(id: "c-1")]
+
+        // The turn begins, and the page its reading asks for is held on the way back.
+        let held = ChatGate()
+        world.server.holdNextListRead = held
+        await stream.push(turnEvent(.started))
+        try await waitUntil { flow.live.running && world.server.reads(listPath).count == 2 }
+        _ = await flow.send("Ship it?")
+        let echo = try #require(flow.echoes.first)
+        #expect(flow.isUnread(echo))
+
+        // The page comes back without it, as it could not have had it.
+        await held.release()
+        await stream.push(textEvent("Working"))
+        try await waitUntil { flow.live.text == "Working" }
+        #expect(flow.unreadSentIds == [echo.id], "the page began before the send: not the server's word that it is read")
+
+        // A reading that begins after the send is the server's word.
+        flow.follow(conversation(id: "c-1"))
+        #expect(flow.unreadSentIds.isEmpty)
+    }
+
+    @Test("A step's end reads what is queued again while anything is marked, and reads nothing while nothing is")
+    func aStepsEndReadsWhatIsQueued() async throws {
+        let world = try makeWorld()
+        defer { try? FileManager.default.removeItem(at: world.root) }
+        let flow = makeFlow(world)
+        await flow.start()
+        defer { flow.stop() }
+        try await waitUntil { world.server.opened.count == 1 }
+        let stream = try #require(world.server.opened.first)
+        try await waitUntil { flow.streamConnected }
+        // The stream's first event is its snapshot: opening reads the list.
+        world.server.conversations = [conversation(id: "c-1", unreadSentIds: ["v1-open"])]
+        await stream.push(snapshotEvent())
+        try await waitUntil { flow.unreadSentIds == ["v1-open"] }
+        world.server.conversations = [conversation(id: "c-1")]
+
+        // Nothing is marked: a step's end has nothing to learn. The words after it are read once
+        // the step's end is seen to, so they say no reading was begun.
+        await stream.push(turnEvent(.started))
+        try await waitUntil { flow.live.running && world.server.reads(listPath).count == 2 }
+        await stream.push(stepEvent("Reading the notes", .started))
+        await stream.push(stepEvent("Reading the notes", .ended, ok: true))
+        await stream.push(textEvent("Working"))
+        try await waitUntil { flow.live.text == "Working" }
+        #expect(flow.live.steps.last?.ended == true)
+        #expect(world.server.reads(listPath).count == 2, "nothing marked: nothing read")
+
+        // Something is marked, and a step ends ("send now" interrupts the step for it): the server's word follows.
+        flow.follow(conversation(id: "c-1", unreadSentIds: ["v1-a"]))
+        await stream.push(stepEvent("Checking the build", .started))
+        await stream.push(stepEvent("Checking the build", .ended, ok: false))
+        try await waitUntil { world.server.reads(listPath).count == 3 }
+        try await waitUntil { flow.unreadSentIds.isEmpty }
+    }
+
+    @Test("\"Send now\" asks for the oldest still queued with a key of its own, is taken as asked while the server lists it, and is over when it stops")
+    func sendNow() async throws {
+        let world = try makeWorld()
+        defer { try? FileManager.default.removeItem(at: world.root) }
+        let flow = makeFlow(world)
+        await flow.load()
+        let kept = personsMessage(["v1-a", "v1-b"], text: "Both")
+        world.server.messages["c-1"] = [kept]
+        try await flow.refreshNewest()
+        world.server.conversations = [conversation(id: "c-1", unreadSentIds: ["v1-a", "v1-b"])]
+        flow.follow(try #require(world.server.conversations.first))
+
+        // Not marked: not asked for.
+        await flow.sendNow(sentId: "v1-zz")
+        #expect(world.server.answers("POST", sendNowPath).isEmpty)
+
+        await flow.sendNow(sentId: "v1-a")
+        let ask = try #require(world.server.answers("POST", sendNowPath).first)
+        #expect(ask.path == "/api/v1/conversations/c-1/messages/v1-a/send-now")
+        #expect(ask.idempotencyKey?.isEmpty == false, "a key of its own")
+        #expect(ask.body == nil)
+        #expect(flow.sendingNow == nil, "done")
+        #expect(flow.sendNowFailure == nil)
+        #expect(flow.askedToReadNow == ["v1-a"], "taken as asked, and the server still lists it")
+        #expect(!flow.wasAskedToReadNow(kept), "the other sent id of the same message is not asked for yet")
+        #expect(flow.queuedSentId(for: kept) == "v1-b", "the one asked for is not offered again; the next is")
+
+        await flow.sendNow(sentId: "v1-b")
+        let keys = world.server.answers("POST", sendNowPath).compactMap(\.idempotencyKey)
+        #expect(keys.count == 2 && Set(keys).count == 2, "each ask with its own key")
+        #expect(flow.wasAskedToReadNow(kept), "asked for all of it, and the server still lists it")
+        #expect(flow.queuedSentId(for: kept) == nil, "nothing of it left to ask for")
+
+        // Read, one after the other: the list stops naming each, and each is over.
+        flow.follow(conversation(id: "c-1", unreadSentIds: ["v1-b"]))
+        #expect(flow.unreadSentIds == ["v1-b"])
+        flow.follow(conversation(id: "c-1"))
+        #expect(flow.unreadSentIds.isEmpty && flow.askedToReadNow.isEmpty)
+        #expect(!flow.wasAskedToReadNow(kept) && !flow.isUnread(kept))
+        #expect(flow.queuedSentId(for: kept) == nil)
+    }
+
+    @Test("A refused \"send now\" is said by its message and it stays queued; the server's own 404 means it is no longer queued; any other 404 is a server without it")
+    func sendNowRefusals() async throws {
+        let world = try makeWorld()
+        defer { try? FileManager.default.removeItem(at: world.root) }
+        let flow = makeFlow(world)
+        await flow.load()
+        let kept = personsMessage(["v1-role", "v1-busy", "v1-gone", "v1-old", "v1-page"], text: "All of them")
+        world.server.messages["c-1"] = [kept]
+        try await flow.refreshNewest()
+        let queued = ["v1-role", "v1-busy", "v1-gone", "v1-old", "v1-page"]
+        flow.follow(conversation(id: "c-1", unreadSentIds: queued))
+
+        world.server.sendNowRefusals["v1-role"] = (403, "api-role-needed")
+        await flow.sendNow(sentId: "v1-role")
+        #expect(flow.sendNowFailure == ConversationFlow.SendNowFailure(
+            sentId: "v1-role", problem: .refused(code: "api-role-needed", message: "refused for the test", status: 403)
+        ))
+        #expect(flow.isUnread(kept), "still queued, so still marked")
+        #expect(!flow.wasAskedToReadNow(kept))
+        #expect(flow.queuedSentId(for: kept) == "v1-role", "to be asked again")
+
+        world.server.sendNowRefusals["v1-busy"] = (429, "api-rate-limited")
+        await flow.sendNow(sentId: "v1-busy")
+        #expect(flow.sendNowFailure?.problem == .refused(code: "api-rate-limited", message: "refused for the test", status: 429))
+        #expect(flow.sendNowFailure?.sentId == "v1-busy", "the one before is not kept")
+
+        world.server.sendNowRefusals["v1-gone"] = (409, "api-idempotency-conflict")
+        await flow.sendNow(sentId: "v1-gone")
+        #expect(flow.sendNowFailure?.problem == .refused(code: "api-idempotency-conflict", message: "refused for the test", status: 409))
+
+        // The server's own 404: read already, or never this person's to send. The mark goes; nothing is said.
+        world.server.sendNowRefusals["v1-old"] = (404, "api-not-found")
+        await flow.sendNow(sentId: "v1-old")
+        #expect(!flow.unreadSentIds.contains("v1-old"))
+        #expect(flow.sendNowFailure == nil)
+        #expect(!flow.sendNowUnsupported)
+
+        // Any other 404 is a server without the operation: not asked again, the marks staying.
+        world.server.sendNowRefusals["v1-page"] = (404, "api-operation-unknown")
+        await flow.sendNow(sentId: "v1-page")
+        #expect(flow.sendNowUnsupported)
+        #expect(flow.isUnread(kept), "it is still the server's word that the rest is queued")
+        let asks = world.server.answers("POST", sendNowPath).count
+        await flow.sendNow(sentId: "v1-role")
+        #expect(world.server.answers("POST", sendNowPath).count == asks, "nothing is asked of it any more")
+    }
+
+    @Test("One \"send now\" at a time: a second ask while one is under way is dropped")
+    func oneSendNowAtATime() async throws {
+        let world = try makeWorld()
+        defer { try? FileManager.default.removeItem(at: world.root) }
+        let flow = makeFlow(world)
+        await flow.load()
+        flow.follow(conversation(id: "c-1", unreadSentIds: ["v1-a", "v1-b"]))
+
+        let gate = ChatGate()
+        world.server.holdNextAnswer = gate
+        let first = Task { await flow.sendNow(sentId: "v1-a") }
+        await gate.waitUntilArrived()
+        #expect(flow.sendingNow == "v1-a")
+        await flow.sendNow(sentId: "v1-b")
+        #expect(world.server.answers("POST", sendNowPath).count == 1)
+
+        await gate.release()
+        await first.value
+        #expect(flow.sendingNow == nil)
+        #expect(flow.askedToReadNow == ["v1-a"])
+        #expect(flow.unreadSentIds == ["v1-a", "v1-b"], "the list said nothing: an empty one names no conversation")
+    }
+
+    @Test("With no line, \"send now\" is said and nothing is taken as asked")
+    func sendNowOffline() async throws {
+        let world = try makeWorld()
+        defer { try? FileManager.default.removeItem(at: world.root) }
+        let flow = makeFlow(world)
+        await flow.load()
+        flow.follow(conversation(id: "c-1", unreadSentIds: ["v1-a"]))
+
+        world.server.down = true
+        await flow.sendNow(sentId: "v1-a")
+        #expect(flow.sendNowFailure == ConversationFlow.SendNowFailure(sentId: "v1-a", problem: .offline))
+        #expect(flow.askedToReadNow.isEmpty)
+        #expect(flow.isUnread(personsMessage(["v1-a"], text: "Still")))
+    }
 }

@@ -575,10 +575,11 @@ public final class ConversationsFlow {
         try? offline.put(Array(changed).sorted(), table: "conversations", key: "changed")
     }
 
-    /// Keeps already-instantiated child flows in sync with the server's latest write permission.
+    /// Keeps already-instantiated child flows in sync with the server's latest word on each
+    /// conversation: whether it may be written in, and what the agent has not taken in yet.
     private func syncChildren(_ items: [Conversation]) {
         for item in items {
-            children[item.id]?.update(canWrite: item.canWrite)
+            children[item.id]?.follow(item)
         }
     }
 

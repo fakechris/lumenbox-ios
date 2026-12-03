@@ -20,6 +20,9 @@ import Observation
 ///   each event says which turn it is of (`turnId`; `INV-2663`). So a turn still under way across a
 ///   dropped line is shown with what was said in between missing, and a turn that ended while the
 ///   line was down gives way to the record instead of staying as a half answer under a Stop button.
+/// - What a person sent that the agent has not taken in yet is marked not read (`unreadSentIds`),
+///   as the list of conversations says of it and as the turn's start and end and each step's end
+///   say again, and "send now" asks for it to be read at once (`INV-2667`).
 /// - A message sent from here is queued with its `clientMessageId` as its `Idempotency-Key` before
 ///   it is sent, and acknowledged once the server took it; one that could not be sent stays and goes
 ///   later under the same key, so it is one message to the server whatever happens on the way. A
@@ -96,6 +99,31 @@ public final class ConversationFlow {
     public private(set) var lastProblem: InstallationProblem?
     /// Messages made on this phone that the server has not taken yet.
     public private(set) var queued = 0
+    /// What a person sent here that the agent has not taken in yet — the `messageId`s the server
+    /// answered `POST …/messages` with, oldest first (`Conversation.unreadSentIds`, `INV-2667`).
+    /// Delivered, and queued behind what the agent is doing: so not `pending`, which is not
+    /// delivered yet and goes again from here. A person's message in the record is one of these
+    /// when its `sentIds` names one; an echo is one by its own id.
+    public private(set) var unreadSentIds: [String] = []
+    /// Of those, what a "send now" was taken for: the agent takes it in once the step under way
+    /// ends. Not offered the action again while the server still lists it.
+    public private(set) var askedToReadNow: Set<String> = []
+    /// Of those, what was sent from here while a turn was under way and no reading of the list has
+    /// named yet. A reading that began before the send cannot hold it, so it is kept through that
+    /// one, as this phone's own word, until a reading names it or begins after it.
+    private var unconfirmedSentIds: Set<String> = []
+    /// The "send now" under way, by sent id, while one is.
+    public private(set) var sendingNow: String?
+    /// What the last "send now" could not do, by the sent id it was asked for.
+    public private(set) var sendNowFailure: SendNowFailure?
+    /// Whether this server has no "send now" to ask — an older one, which answered 404 with no
+    /// code of its own. The action is not offered again.
+    public private(set) var sendNowUnsupported = false
+
+    public struct SendNowFailure: Equatable, Sendable {
+        public let sentId: String
+        public let problem: InstallationProblem
+    }
 
     public let conversationId: String
     /// Whether this conversation belongs to the paired personal Mac installation.
@@ -150,6 +178,52 @@ public final class ConversationFlow {
     /// Whether the credential may write here, as the list of conversations says of it.
     public func update(canWrite: Bool) {
         self.canWrite = canWrite
+    }
+
+    /// Takes what the list of conversations says of this one now (`ConversationsFlow`): whether
+    /// the credential may write here, and what the agent has not taken in yet. What is no longer
+    /// listed is over, however it went.
+    public func follow(_ conversation: Conversation) {
+        follow(conversation, sentWhileReading: [])
+    }
+
+    /// The same, for a reading of the list that was on its way while `sentWhileReading` was sent
+    /// from here: it could not be in that page, so its absence there is not the word that it is read.
+    private func follow(_ conversation: Conversation, sentWhileReading: Set<String>) {
+        update(canWrite: conversation.canWrite)
+        let listed = conversation.unreadSentIds ?? []
+        // Named by the list, or sent before the reading began and not named: the list's word now.
+        unconfirmedSentIds.formIntersection(sentWhileReading)
+        takeUnread(listed + sentWhileReading.filter { !listed.contains($0) })
+    }
+
+    private func takeUnread(_ ids: [String]) {
+        unreadSentIds = ids
+        askedToReadNow.formIntersection(Set(ids))
+        if let failure = sendNowFailure, !ids.contains(failure.sentId) { sendNowFailure = nil }
+    }
+
+    /// A message shown, and the agent has not taken it in yet: a person's, whose `sentIds` names
+    /// one that is queued. An echo, whose id is that sent id, by it.
+    public func isUnread(_ message: Message) -> Bool {
+        guard message.kind == .known(.person) else { return false }
+        return (message.sentIds ?? [message.id]).contains { unreadSentIds.contains($0) }
+    }
+
+    /// A message marked not read, and a "send now" was taken for all it still had queued: the
+    /// server still lists it, and it is not offered the action again. One with more than one sent
+    /// id, of which one is not asked for yet, is still offered it, so is not said to be asked.
+    public func wasAskedToReadNow(_ message: Message) -> Bool {
+        guard message.kind == .known(.person) else { return false }
+        return queuedSentId(for: message) == nil && !askedToReadNow.isDisjoint(with: message.sentIds ?? [message.id])
+    }
+
+    /// The sent id a "send now" asks for, for a message marked not read yet: the oldest of what
+    /// it sent that is still queued and was not asked for already.
+    public func queuedSentId(for message: Message) -> String? {
+        guard message.kind == .known(.person) else { return nil }
+        let sent = message.sentIds ?? [message.id]
+        return unreadSentIds.first { sent.contains($0) && !askedToReadNow.contains($0) }
     }
 
     // MARK: - The record
@@ -221,6 +295,26 @@ public final class ConversationFlow {
         try await refreshNewest(expectedGeneration: nil, expectedRun: nil)
     }
 
+    /// Reads what the agent has not taken in yet as the server says of it now: the newest page of
+    /// the list of conversations, where this one is while it is being written to (`GET
+    /// /conversations`: a conversation is not read alone). Said for at a turn's start and end, at
+    /// a step's end while anything is marked (a turn takes in what is queued at a step's end, and
+    /// "send now" interrupts the step for it) and whenever the stream opens, and after a "send
+    /// now". A reading that fails changes nothing, but access removed ends the conversation as
+    /// every read does.
+    public func refreshQueued() async {
+        guard let transport = try? await transportProvider() else { return }
+        // The page cannot hold what is sent while it is on its way.
+        let readingBegan = unconfirmedSentIds
+        do {
+            let page = try JSONDecoder().decode(ConversationPage.self, from: try await get("/api/v1/conversations?limit=50", over: transport))
+            guard let row = page.items.first(where: { $0.id == conversationId }) else { return }
+            follow(row, sentWhileReading: unconfirmedSentIds.subtracting(readingBegan))
+        } catch {
+            if case .accessRemoved = InstallationProblem.of(error) { clearForAccessRemoved() }
+        }
+    }
+
     private func refreshNewest(expectedGeneration: Int?, expectedRun: Int?) async throws {
         newestReadSeq += 1
         let ticket = newestReadSeq
@@ -254,7 +348,12 @@ public final class ConversationFlow {
             olderCursor = page.nextCursor
             hasOlder = page.nextCursor != nil
         }
-        echoes.removeAll { fetchedIds.contains($0.id) }
+        // An echo stands for a person's message by the id the server answered its send with, which
+        // the record's message carries in its `sentIds` (`MessageSent.messageId`; the record gives
+        // the message an id of its own, by its place). A server that gives both one id is read too.
+        echoes.removeAll { echo in
+            fetchedIds.contains(echo.id) || fetched.contains { ($0.sentIds ?? []).contains(echo.id) }
+        }
         if !incompleteStandIns.isEmpty {
             incompleteStandIns.formIntersection(Set(messages.map(\.id)))
         }
@@ -274,6 +373,11 @@ public final class ConversationFlow {
         echoes = []
         pending = []
         incompleteStandIns = []
+        unreadSentIds = []
+        askedToReadNow = []
+        unconfirmedSentIds = []
+        sendingNow = nil
+        sendNowFailure = nil
         // The stream is not the person's to read either: its run ends here, whatever was reading
         // it — a catch-up page still on its way finds its run over and says nothing (`INV-2281`).
         endStreamRun()
@@ -383,7 +487,10 @@ public final class ConversationFlow {
                             }
                             lastProblem = problem
                         }
-                    case .turnEnded: await settle(run: number)
+                    case .turnEnded:
+                        await settle(run: number)
+                        await refreshQueued()
+                    case .readQueued: await refreshQueued()
                     }
                 }
                 if number == run { streamConnected = false }
@@ -486,6 +593,8 @@ public final class ConversationFlow {
         /// The server kept a message: the record has it.
         case readRecord
         case turnEnded
+        /// What the agent has taken in may have changed: read what is queued.
+        case readQueued
     }
 
     /// One event of the stream, and what it asks for.
@@ -497,6 +606,8 @@ public final class ConversationFlow {
         case .known(.turnSnapshot):
             guard let snapshot = change.turnSnapshot else { break }
             opened(into: snapshot)
+            // Opened onto a turn or onto none: either may have taken in what was queued.
+            return .readQueued
         case .known(.text):
             guard let text = change.text, isOfTheTurn(text.turnId) else { break }
             live.turnId = text.turnId ?? live.turnId
@@ -514,6 +625,9 @@ public final class ConversationFlow {
                     live.steps[open].ended = true
                     live.steps[open].ok = step.ok
                 }
+                // A step's end is where a turn takes in what was queued: the server's word on what
+                // still is follows, while anything is marked.
+                if !unreadSentIds.isEmpty { return .readQueued }
             case .other:
                 break
             }
@@ -528,6 +642,8 @@ public final class ConversationFlow {
                     live.turnId = turn.turnId
                 }
                 live.running = true
+                // A turn begins on what was queued: the server's word on what still is follows.
+                return .readQueued
             case .known(.ended), .known(.failed), .known(.stopped):
                 guard isOfTheTurn(turn.turnId) else { break }
                 live.running = false
@@ -684,6 +800,61 @@ public final class ConversationFlow {
         }
         activeDrain = task
         _ = await task.value
+    }
+
+    /// Asks the agent to take in what the person sent, now (`POST …/messages/{id}/send-now`): it
+    /// interrupts the step under way if it can, or waits for the step to end. One ask at a time,
+    /// each with its own `Idempotency-Key`, and only for what is marked not read yet. Taken as
+    /// asked once the server says so, and read once it stops listing it. A refusal is said by the
+    /// message it was asked for, except the two that are the server's 404: its own says the message
+    /// is no longer queued — read already, or never this person's to send — and the mark goes; any
+    /// other is a server without the operation, which is not asked again.
+    public func sendNow(sentId: String) async {
+        guard sendingNow == nil, !sendNowUnsupported, unreadSentIds.contains(sentId) else { return }
+        sendingNow = sentId
+        sendNowFailure = nil
+        defer { sendingNow = nil }
+        do {
+            let transport = try await transportProvider()
+            let response = try await transport.send(TransportRequest(
+                method: "POST",
+                path: "\(Self.messagesPath(conversationId))/\(Self.component(sentId))/send-now",
+                headers: ["accept": "application/json"]
+            ))
+            if let problem = InstallationProblem.check(response) {
+                refuseSendNow(problem, sentId: sentId, status: response.statusCode)
+                return
+            }
+            _ = try JSONDecoder().decode(SendNow.self, from: response.body)
+            askedToReadNow.insert(sentId)
+            // The step is interrupted or ends; what is queued is read after it, and this says when.
+            await refreshQueued()
+        } catch {
+            let problem = InstallationProblem.of(error)
+            if case .accessRemoved = problem {
+                clearForAccessRemoved()
+                return
+            }
+            sendNowFailure = SendNowFailure(sentId: sentId, problem: problem)
+        }
+    }
+
+    private func refuseSendNow(_ problem: InstallationProblem, sentId: String, status: Int) {
+        if case .accessRemoved = problem {
+            clearForAccessRemoved()
+            return
+        }
+        // By the status alone: a 404 with no envelope of the server's is a server without the operation too.
+        if status == 404 {
+            if case .refused("api-not-found", _, _) = problem {
+                unconfirmedSentIds.remove(sentId)
+                takeUnread(unreadSentIds.filter { $0 != sentId })
+            } else {
+                sendNowUnsupported = true
+            }
+            return
+        }
+        sendNowFailure = SendNowFailure(sentId: sentId, problem: problem)
     }
 
     /// Asks the agent to stop the turn (`POST /conversations/{id}/stop`).
@@ -863,6 +1034,12 @@ public final class ConversationFlow {
     private func taken(_ sent: MessageSent, queued action: PendingOutboundAction) {
         let message = pending.first { $0.id == sent.clientMessageId }
         pending.removeAll { $0.id == sent.clientMessageId }
+        // Queued behind the turn under way, and read once a step ends: said at once, and as the
+        // server says it at each step's end and at the turn's.
+        if live.running, !unreadSentIds.contains(sent.messageId) {
+            unreadSentIds.append(sent.messageId)
+            unconfirmedSentIds.insert(sent.messageId)
+        }
         guard !messages.contains(where: { $0.id == sent.messageId }),
               !echoes.contains(where: { $0.id == sent.messageId }) else { return }
         let queued = try? JSONDecoder().decode(SendMessage.self, from: Data(action.payloadJSON.utf8))
