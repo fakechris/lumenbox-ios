@@ -41,4 +41,15 @@ struct XcodeGenProjectTests {
         #expect(FileManager.default.fileExists(atPath: root.appendingPathComponent("Scripts/validate-ios-push-build.sh").path))
         #expect(FileManager.default.fileExists(atPath: root.appendingPathComponent("App/PushPreferences.xcstrings").path))
     }
+
+    @Test func installationListKeepsExplicitTrailingRemovalAfterAddingLeadingAction() throws {
+        let root = URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+        let app = try String(contentsOf: root.appendingPathComponent("App/LumenBoxApp.swift"), encoding: .utf8)
+
+        #expect(app.contains(".swipeActions(edge: .leading, allowsFullSwipe: false)"))
+        #expect(app.contains(".swipeActions(edge: .trailing, allowsFullSwipe: false)"))
+        #expect(app.contains("removing = installation"))
+        #expect(app.contains(".onDelete { offsets in"))
+    }
 }

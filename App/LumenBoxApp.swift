@@ -96,6 +96,13 @@ struct InstallationsRootView: View {
                             }
                             .tint(.blue)
                         }
+                        .swipeActions(edge: .trailing, allowsFullSwipe: false) {
+                            Button(role: .destructive) {
+                                removing = installation
+                            } label: {
+                                Label("Remove", systemImage: "trash")
+                            }
+                        }
                     }
                     .onDelete { offsets in
                         removing = offsets.first.map { model.installations[$0] }
