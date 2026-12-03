@@ -278,6 +278,46 @@ struct OrganisationSignInFlowTests {
         #expect(again.phase == .failed(.refused(code: "pairing-code-invalid", message: "pairing-code-invalid: the request was refused.")))
     }
 
+    @Test("A pairing link from outside is redeemed only after it was confirmed, and once (INV-2662)")
+    func openedPairingLinkWaitsForConfirmation() async throws {
+        let world = try World.make()
+        defer { world.cleanup() }
+        let browser = ScriptedWebAuth { _, _ in
+            Issue.record("A pairing code must not open the browser")
+            throw WebAuthError.failedToStart
+        }
+        let uri = "lumenbox://pair#server=https%3A%2F%2FOrg.Example.Test%2F&code=pair-code-1"
+        guard case .organisation(let link) = InstallationLinkRoute.parse(uri, hasPersonalMac: true) else {
+            Issue.record("A pairing link routes to an organisation link")
+            return
+        }
+        var gate = OrganisationLinkConfirmationGate()
+
+        // Offered, it waits: nothing is read and nothing is sent.
+        gate.offer(link)
+        #expect(world.server.calls.isEmpty)
+
+        // Cancelled, it stays that way: the code is never redeemed.
+        gate.cancel(link)
+        #expect(gate.continueToSignIn(link) == nil)
+        #expect(world.server.calls.isEmpty)
+
+        // Offered again and continued, it is handed over once — and redeemed once.
+        gate.offer(link)
+        guard case .pairing(let offer) = gate.continueToSignIn(link) else {
+            Issue.record("Continuing the offered link hands it over")
+            return
+        }
+        #expect(gate.continueToSignIn(link) == nil)
+        let flow = makeFlow(world: world, webAuth: browser)
+        flow.address = link.serverOrigin.absoluteString
+        await flow.signIn(with: offer)
+
+        #expect(flow.phase == .signedIn(connectionId: OrganisationInstallation.identity(of: URL(string: "https://org.example.test")!), me: Me(id: "p_dee", name: "Dee", role: .known(.driver), homeAgentId: "a7", credential: FakeOrganisationServer.deeCredential)))
+        #expect(browser.openings.isEmpty)
+        #expect(world.server.calls("POST", "/api/v1/auth/pair").count == 1)
+    }
+
     @Test("The same server is always the same installation")
     func installationIdentity() {
         func identity(_ origin: String) -> String {

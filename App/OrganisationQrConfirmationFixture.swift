@@ -26,7 +26,7 @@ struct OrganisationQrConfirmationFixture: View {
         case handoffPreview(OrganisationDiscoveryOffer)
     }
 
-    @State private var gate = OrganisationDiscoveryConfirmationGate()
+    @State private var gate = OrganisationLinkConfirmationGate()
     @State private var screen: Screen = .unavailable
 
     var body: some View {
@@ -92,17 +92,17 @@ struct OrganisationQrConfirmationFixture: View {
             screen = .unavailable
             return
         }
-        gate.offer(offer)
+        gate.offer(.discovery(offer))
         screen = .confirming(offer)
     }
 
     private func cancel(_ offer: OrganisationDiscoveryOffer) {
-        gate.cancel(offer)
+        gate.cancel(.discovery(offer))
         screen = .cancelled
     }
 
     private func confirm(_ offer: OrganisationDiscoveryOffer) {
-        guard let confirmedOffer = gate.continueToSignIn(offer) else { return }
+        guard case .discovery(let confirmedOffer) = gate.continueToSignIn(.discovery(offer)) else { return }
         screen = .handoffPreview(confirmedOffer)
     }
 }

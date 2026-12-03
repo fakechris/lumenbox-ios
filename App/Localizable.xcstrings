@@ -2322,6 +2322,17 @@
         }
       }
     },
+    "This QR code carries a server address and a pairing code. Continue to open organisation sign-in at this server and sign in with the code. It grants no membership on its own.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "此二维码包含服务器地址和配对码。点击继续将在该服务器打开组织登录，并用该配对码登录。它本身不授予成员资格。"
+          }
+        }
+      }
+    },
     "This QR code carries only a server address and grants no access on its own. Continue to open organisation sign-in with this address pre-filled.": {
       "extractionState": "manual",
       "localizations": {

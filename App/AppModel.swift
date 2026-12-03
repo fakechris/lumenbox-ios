@@ -397,24 +397,16 @@ final class AppModel {
         }
     }
 
-    /// Routes an incoming `lumenbox://` link (`INV-2523`, `INV-2615`):
-    /// - `lumenbox://pair#server=…&code=…`: organisation pairing code opening sign-in directly.
-    /// - `lumenbox://org#server=…`: credential-free organisation server discovery, confirmed once
-    ///   before pre-filling the existing sign-in address form.
+    /// Routes an incoming `lumenbox://` link (`INV-2523`, `INV-2615`, `INV-2662`), opening nothing:
+    /// - `lumenbox://pair#server=…&code=…` and `lumenbox://org#server=…`: an organisation link. It
+    ///   reaches sign-in only after the person confirms the server once
+    ///   (`OrganisationLinkConfirmationGate`); then sign-in opens with that address pre-filled, and
+    ///   redeems the code if the link carries one.
     /// - `lumenbox://pair#hostPub=…`: personal Mac pairing code held for confirmation (ignored when
     ///   a personal Mac is already paired).
-    func open(_ url: URL) -> OpenedLink? {
+    func open(_ url: URL) -> InstallationLinkRoute? {
         let paired = store.connection(byId: PersonalRelaySession.installationId) != nil
-        switch InstallationLinkRoute.parse(url.absoluteString, hasPersonalMac: paired) {
-        case .organisationPairing(let offer):
-            return .organisation(SignInSheet(flow: makeFlow(), pairing: offer))
-        case .organisationDiscovery(let offer):
-            return .organisationDiscovery(offer)
-        case .personalMac(let link):
-            return .personalMac(link)
-        case nil:
-            return nil
-        }
+        return InstallationLinkRoute.parse(url.absoluteString, hasPersonalMac: paired)
     }
 
     /// The screens of signing in to one more organisation.
@@ -448,17 +440,7 @@ final class AppModel {
     }
 }
 
-/// What a `lumenbox://` link the app was opened with leads to.
-enum OpenedLink {
-    /// The QR code a signed-in page showed: the sign-in screens with that code.
-    case organisation(SignInSheet)
-    /// Credential-free organisation server discovery QR: confirmed once before pre-filling sign-in.
-    case organisationDiscovery(OrganisationDiscoveryOffer)
-    /// A personal Mac's pairing code, to be confirmed in the pairing sheet before anything is sent.
-    case personalMac(String)
-}
-
-/// The sign-in screens as they are presented: from the list, or with a pairing code in hand.
+/// The sign-in screens as they are presented: from the list, or with a confirmed pairing code in hand.
 struct SignInSheet: Identifiable {
     let id = UUID()
     let flow: OrganisationSignInFlow
