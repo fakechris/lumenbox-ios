@@ -67,6 +67,9 @@ public final class ConversationsFlow {
     private var directoryRefresh: Task<Void, Never>?
     /// Whether pages behind the first were read (`loadMore()`); a first page read again keeps them.
     private var loadedBehind = false
+    /// The conversations the ledger says are gone. A page asked for before one of them left does not
+    /// bring it back; one the server lists again is back, and a later upsert of it says as much.
+    private var gone: Set<String> = []
     /// Counts ledger resets so a list read that overlaps a reset never clears `mustReload`.
     private var resetCount = 0
     /// Whether persisted `durableSeq` and `changed` markers have been restored for this flow.
@@ -132,11 +135,12 @@ public final class ConversationsFlow {
         guard asked == generation else { return }
         let resetsBefore = resetCount
         let seen = directoryChanges
+        let knownGone = gone
         do {
             let page = try JSONDecoder().decode(ConversationPage.self, from: try await get("/api/v1/conversations?limit=50", over: transport))
             guard asked == generation else { return }
             loadedBehind = false
-            showFirstPage(page)
+            showFirstPage(page, since: knownGone)
             directoryRead = seen
             if resetCount == resetsBefore { mustReload = false }
         } catch {
@@ -149,13 +153,17 @@ public final class ConversationsFlow {
     public func loadMore() async {
         guard let cursor = nextCursor else { return }
         let asked = generation
+        let knownGone = gone
         guard let transport = try? await transportProvider() else { return }
         do {
             let page = try JSONDecoder().decode(ConversationPage.self, from: try await get("/api/v1/conversations?limit=50&cursor=\(Self.query(cursor))", over: transport))
             guard asked == generation else { return }
-            let known = Set(conversations.map(\.id))
-            conversations += page.items.filter { !known.contains($0.id) }
-            syncChildren(page.items)
+            // What the list has already is not this page's to say again — least of all whether it may
+            // be written, which a first page read again may have changed while this one was on its way.
+            let known = Set(conversations.map(\.id)).union(gone.subtracting(knownGone))
+            let added = page.items.filter { !known.contains($0.id) }
+            conversations += added
+            syncChildren(added)
             nextCursor = page.nextCursor
             loadedBehind = true
             remember()
@@ -222,10 +230,12 @@ public final class ConversationsFlow {
         switch change.type {
         case .known(.conversation):
             if case .known(.delete) = change.op {
+                gone.insert(change.id)
                 conversations.removeAll { $0.id == change.id }
                 changedUpdated = changed.remove(change.id) != nil
                 remember()
             } else {
+                gone.remove(change.id)
                 changedUpdated = changed.insert(change.id).inserted
                 directoryChanged()
             }
@@ -279,18 +289,32 @@ public final class ConversationsFlow {
     private func refreshDirectory() async {
         let delay = refreshDelay()
         if delay > 0 { try? await Task.sleep(for: .seconds(delay)) }
-        defer { directoryRefresh = nil }
+        // Whether the list may still be behind once this reading is over: so when a page that said
+        // nothing (a whole read began after it was asked for) is let go, another is asked for at once.
+        // A page that could not be read is not: the next change asks, as before.
+        var behind = false
+        defer {
+            directoryRefresh = nil
+            if behind { readDirectorySoon() }
+        }
         while directoryRead < directoryChanges {
             guard !reading, let transport = try? await transportProvider() else { return }
             let seen = directoryChanges
+            let knownGone = gone
             let asked = generation
             do {
                 let page = try JSONDecoder().decode(ConversationPage.self, from: try await get("/api/v1/conversations?limit=50", over: transport))
-                guard asked == generation else { return }
+                guard asked == generation else {
+                    behind = directoryRead < directoryChanges
+                    return
+                }
                 directoryRead = max(directoryRead, seen)
-                showFirstPage(page)
+                showFirstPage(page, since: knownGone)
             } catch let problem as InstallationProblem {
-                guard asked == generation else { return }
+                guard asked == generation else {
+                    behind = directoryRead < directoryChanges
+                    return
+                }
                 failed(problem)
                 return
             } catch {
@@ -304,15 +328,19 @@ public final class ConversationsFlow {
     /// whole read would have it. With pages behind it read, they stay where they were read: a
     /// conversation that is new or has moved up is where the server has it and nowhere else, and
     /// one that has fallen back a page keeps its place, in front of what was read behind it.
-    private func showFirstPage(_ page: ConversationPage) {
+    private func showFirstPage(_ page: ConversationPage, since knownGone: Set<String>) {
+        // Asked for before a conversation left: the page may still hold it, and it does not come back.
+        let left = gone.subtracting(knownGone)
+        let items = page.items.filter { !left.contains($0.id) }
+        gone.subtract(Set(items.map(\.id)))
         if loadedBehind {
-            let current = Set(page.items.map(\.id))
-            conversations = page.items + conversations.filter { !current.contains($0.id) }
+            let current = Set(items.map(\.id))
+            conversations = items + conversations.filter { !current.contains($0.id) }
         } else {
-            conversations = page.items
+            conversations = items
             nextCursor = page.nextCursor
         }
-        syncChildren(page.items)
+        syncChildren(items)
         phase = .ready
         lastProblem = nil
         remember()
@@ -456,6 +484,7 @@ public final class ConversationsFlow {
             nextCursor = nil
             changed = []
             loadedBehind = false
+            gone = []
         }
         lastProblem = problem
         if conversations.isEmpty { phase = .failed(problem) }

@@ -313,6 +313,111 @@ struct ConversationsFlowTests {
         #expect(firstPageReads(world) == before + 1)
     }
 
+    @Test("A first page asked for before a conversation left does not bring it back; listed again, with the ledger saying so, it is back")
+    func pageAskedBeforeALeavingDoesNotBringItBack() async throws {
+        let world = try makeWorld()
+        defer { try? FileManager.default.removeItem(at: world.root) }
+        world.server.conversations = [conversation(id: "c-1"), conversation(id: "c-2")]
+        let flow = makeFlow(world)
+        await flow.load()
+        await flow.watch()
+        defer { flow.unwatch() }
+        try await waitUntil { world.server.opened.count == 1 }
+        let stream = try #require(world.server.opened.last)
+
+        // A change: the first page is asked for, and held on the way back with both conversations on it.
+        let held = ChatGate()
+        world.server.holdNextListRead = held
+        world.server.changes = [Changes(items: [change(31, .conversation, id: "c-1")], durableSeq: 31, hasMore: false, reset: false)]
+        await flow.catchUp()
+        await held.waitUntilArrived()
+
+        // `c-2` is gone meanwhile; then the held page comes back.
+        await stream.push(changeEvent(gone(32, "c-2")))
+        try await waitUntil { flow.conversations.map(\.id) == ["c-1"] }
+        await held.release()
+        try await Task.sleep(for: .milliseconds(80))
+        #expect(flow.conversations.map(\.id) == ["c-1"], "a page asked for before it left does not bring it back")
+        #expect(flow.cachedConversations().map(\.id) == ["c-1"])
+
+        // The server lists it again, and the ledger says so: it is back.
+        world.server.conversations = [conversation(id: "c-2"), conversation(id: "c-1")]
+        await stream.push(changeEvent(change(33, .conversation, id: "c-2")))
+        try await waitUntil { flow.conversations.first?.id == "c-2" }
+        #expect(flow.conversations.map(\.id) == ["c-2", "c-1"])
+    }
+
+    @Test("A first page that says nothing because a whole read began meanwhile is let go, and what changed during that read is still read after it")
+    func refreshLetGoByAWholeReadAsksAgain() async throws {
+        let world = try makeWorld()
+        defer { try? FileManager.default.removeItem(at: world.root) }
+        world.server.conversations = [conversation(id: "c-1"), conversation(id: "c-2")]
+        let flow = makeFlow(world)
+        await flow.load()
+        await flow.watch()
+        defer { flow.unwatch() }
+
+        // A refresh's page is held…
+        let heldRefresh = ChatGate()
+        world.server.holdNextListRead = heldRefresh
+        world.server.changes = [Changes(items: [change(31, .conversation, id: "c-1")], durableSeq: 31, hasMore: false, reset: false)]
+        await flow.catchUp()
+        await heldRefresh.waitUntilArrived()
+
+        // …and a whole read of the list begins meanwhile, its own page held too.
+        let heldLoad = ChatGate()
+        world.server.holdNextListRead = heldLoad
+        let loading = Task { await flow.load() }
+        await heldLoad.waitUntilArrived()
+
+        // A conversation is added while that page is on its way.
+        world.server.conversations = [conversation(id: "c-0"), conversation(id: "c-1"), conversation(id: "c-2")]
+        world.server.changes = [Changes(items: [change(32, .conversation, id: "c-0")], durableSeq: 32, hasMore: false, reset: false)]
+        await flow.catchUp()
+        await heldLoad.release()
+        await loading.value
+        #expect(flow.conversations.map(\.id) == ["c-1", "c-2"], "the whole read's page was asked for before `c-0` was added")
+
+        // The refresh's page comes back, says nothing — and the list is read once more, for `c-0`.
+        await heldRefresh.release()
+        try await waitUntil { flow.conversations.first?.id == "c-0" }
+        try await Task.sleep(for: .milliseconds(80))
+        #expect(flow.conversations.map(\.id) == ["c-0", "c-1", "c-2"])
+        #expect(firstPageReads(world) == 4, "the first read, the held refresh, the whole read, and once more")
+    }
+
+    @Test("A page behind the first, asked for before the first was read again, keeps its rows and does not say again whether a conversation may be written")
+    func staleNextPageDoesNotRewritePermissions() async throws {
+        let world = try makeWorld()
+        defer { try? FileManager.default.removeItem(at: world.root) }
+        world.server.conversations = [conversation(id: "c-1"), conversation(id: "c-2")]
+        world.server.conversationCursor = "page-2"
+        let flow = makeFlow(world)
+        await flow.load()
+        #expect(flow.conversation("c-2").canWrite)
+
+        // The page behind is asked for — and held.
+        world.server.conversations = [conversation(id: "c-2"), conversation(id: "c-3")]
+        let held = ChatGate()
+        world.server.holdNextListRead = held
+        let loading = Task { await flow.loadMore() }
+        await held.waitUntilArrived()
+
+        // Meanwhile the first page is read again: `c-2` may no longer be written.
+        world.server.conversations = [conversation(id: "c-1"), conversation(id: "c-2", canWrite: false)]
+        world.server.changes = [Changes(items: [change(41, .conversation, id: "c-2")], durableSeq: 41, hasMore: false, reset: false)]
+        await flow.catchUp()
+        try await waitUntil { flow.conversations.last?.canWrite == false }
+        #expect(flow.conversation("c-2").canWrite == false)
+
+        // The held page comes back: its new row is kept, and its old word on `c-2` is not taken.
+        await held.release()
+        await loading.value
+        #expect(flow.conversations.map(\.id) == ["c-1", "c-2", "c-3"], "the page behind is kept")
+        #expect(flow.conversation("c-2").canWrite == false, "not said again by a page asked for earlier")
+        #expect(flow.conversation("c-3").canWrite)
+    }
+
     @Test("A conversation the ledger says is gone leaves the list and the cache, without the list being read again")
     func removedConversationLeaves() async throws {
         let world = try makeWorld()
