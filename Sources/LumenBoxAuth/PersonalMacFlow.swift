@@ -286,8 +286,10 @@ public final class PersonalMacFlow {
         case .online, .reconnecting, .sleeping:
             break
         }
-        phase = .reconnecting(lastSeenAt: await session.recordedHostStatus()?.lastSeenAt)
+        let lastSeenAt = await session.recordedHostStatus()?.lastSeenAt
+        // Stopped, or unpaired, while that was read: the pairing's last word on its phase stands.
         guard asked == run else { reachingNow = false; return }
+        phase = .reconnecting(lastSeenAt: lastSeenAt)
         keepConnected()
         reachingRun = run
     }

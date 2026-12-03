@@ -66,4 +66,49 @@ struct ConversationDraftsTests {
         #expect(drafts.draft(installation: "org-globex", conversation: "c-1").text == "Stays")
         #expect(drafts.forget(installation: "org-acme") == 0, "nothing left to let go of")
     }
+
+    @Test("An installation gone from the list takes its drafts along, whatever way it went, and nothing is kept for it until it stands again")
+    func goneFromTheList() {
+        let drafts = ConversationDrafts()
+        for installation in ["org-acme", "org-globex", "personal-mac"] {
+            drafts.keep(ConversationDrafts.Draft(text: "To \(installation)"), installation: installation, conversation: "c-1")
+        }
+
+        // The Mac removed this phone: it is gone from the list, as a sign-out or a forgetting would make it.
+        #expect(drafts.keepOnly(["org-acme", "org-globex"]) == 1)
+        #expect(drafts.count == 2)
+        #expect(drafts.draft(installation: "personal-mac", conversation: "c-1").isEmpty)
+
+        // An upload that lands late writes nothing for it — neither a whole draft nor an attachment.
+        drafts.keep(ConversationDrafts.Draft(text: "Late"), installation: "personal-mac", conversation: "c-1")
+        drafts.attach(upload("up-9"), installation: "personal-mac", conversation: "c-1")
+        #expect(drafts.count == 2)
+        #expect(drafts.draft(installation: "personal-mac", conversation: "c-1").isEmpty)
+
+        // Back in the list — paired again — it is kept for again.
+        _ = drafts.keepOnly(["org-acme", "org-globex", "personal-mac"])
+        drafts.keep(ConversationDrafts.Draft(text: "New"), installation: "personal-mac", conversation: "c-1")
+        #expect(drafts.draft(installation: "personal-mac", conversation: "c-1").text == "New")
+        #expect(drafts.keepOnly(["org-acme", "org-globex", "personal-mac"]) == 0, "nobody else went")
+    }
+
+    @Test("An upload that lands after the person left joins the draft as it stands, not the composer's old words, and only once")
+    func attachToTheDraftAsItStands() {
+        let drafts = ConversationDrafts()
+        drafts.attach(upload("up-1"), installation: "org-acme", conversation: "c-1")
+        #expect(drafts.draft(installation: "org-acme", conversation: "c-1").attachments.map(\.id) == ["up-1"], "no draft yet: the upload starts one")
+
+        // The person came back and wrote anew: the upload joins those words, and leaves them.
+        drafts.keep(ConversationDrafts.Draft(text: "Written since", attachments: [upload("up-1")]), installation: "org-acme", conversation: "c-1")
+        drafts.attach(upload("up-2"), installation: "org-acme", conversation: "c-1")
+        let draft = drafts.draft(installation: "org-acme", conversation: "c-1")
+        #expect(draft.text == "Written since")
+        #expect(draft.attachments.map(\.id) == ["up-1", "up-2"])
+
+        // Once: the same upload again changes nothing. And never in another conversation.
+        drafts.attach(upload("up-2"), installation: "org-acme", conversation: "c-1")
+        #expect(drafts.draft(installation: "org-acme", conversation: "c-1") == draft)
+        drafts.attach(upload("up-3"), installation: "org-acme", conversation: "c-2")
+        #expect(drafts.draft(installation: "org-acme", conversation: "c-2").attachments.map(\.id) == ["up-3"])
+    }
 }

@@ -135,6 +135,9 @@ struct InstallationsRootView: View {
                         model.reload()
                     }
                 }
+                // A sheet's own: an alert of the view under a sheet is not shown while it is up,
+                // and a stale callback can arrive while the sign-in is still on its address step.
+                .staleSignInAlert($staleSignIn)
             }
             .sheet(item: $confirmingLink, onDismiss: {
                 if let link = handedOff {
@@ -187,11 +190,11 @@ struct InstallationsRootView: View {
             .onChange(of: model.personal.needsYouCount) { _, _ in
                 model.reload()
             }
-            .alert("Sign-in request expired", isPresented: $staleSignIn) {
-                Button("OK", role: .cancel) {}
-            } message: {
-                Text("That sign-in is no longer under way. Please sign in again from the list of installations.")
-            }
+            // With no sign-in sheet up, it is said from here.
+            .staleSignInAlert(Binding(
+                get: { staleSignIn && signInSheet == nil },
+                set: { if !$0 { staleSignIn = false } }
+            ))
             .onOpenURL { url in
                 // `lumenbox://pair#server=…&code=…` and `lumenbox://org#server=…` are confirmed
                 // once before sign-in opens with that server; `lumenbox://pair#hostPub=…` opens
@@ -317,5 +320,25 @@ private struct OrganisationLinkConfirmSheet: View {
         case .pairing:
             Text("This QR code carries a server address and a pairing code. Continue to open organisation sign-in at this server and sign in with the code. It grants no membership on its own.")
         }
+    }
+}
+
+/// "Sign-in request expired" (`INV-2666`): a sign-in's callback came back with no sign-in waiting
+/// for it. Said from wherever the person is — the list, or the sign-in sheet still open.
+struct StaleSignInAlert: ViewModifier {
+    @Binding var isPresented: Bool
+
+    func body(content: Content) -> some View {
+        content.alert("Sign-in request expired", isPresented: $isPresented) {
+            Button("OK", role: .cancel) {}
+        } message: {
+            Text("That sign-in is no longer under way. Please sign in again from the list of installations.")
+        }
+    }
+}
+
+extension View {
+    func staleSignInAlert(_ isPresented: Binding<Bool>) -> some View {
+        modifier(StaleSignInAlert(isPresented: isPresented))
     }
 }

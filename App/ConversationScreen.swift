@@ -139,6 +139,9 @@ struct ConversationScreen: View {
     @State private var problem: InstallationProblem?
     /// What the server said of an upload, in its own three terms (`UploadRefused`, `INV-2666`).
     @State private var uploadProblem: UploadRefused.Reason?
+    /// Whether this composer is the one on screen. An upload can land after the person has left;
+    /// then this composer's words are not what is kept — the draft as it stands gets the upload.
+    @State private var onScreen = false
     @State private var voice = VoiceMemo()
     /// Where the person is reading: at the bottom, or up in earlier words (`INV-2281`).
     @State private var anchor = ConversationScrollAnchor()
@@ -241,10 +244,14 @@ struct ConversationScreen: View {
         }
         // What was being written when the person left this conversation: back whole, attachments
         // too, and only from this conversation of this installation (`ConversationDrafts`, `INV-2666`).
-        .onAppear { restoreDraft() }
+        .onAppear {
+            onScreen = true
+            restoreDraft()
+        }
         .onChange(of: drafting) { _, _ in keepDraft() }
         .onChange(of: attachments) { _, _ in keepDraft() }
         .onDisappear {
+            onScreen = false
             voice.cancel()
             working.stop()
             flow.stop()
@@ -724,7 +731,13 @@ struct ConversationScreen: View {
             knownUploads[uploaded.id] = uploaded
             attachments.append(uploaded)
             // Kept here as well as by the observers: an upload can land after the person has left.
-            keepDraft()
+            // Off screen, the composer's own words are old news — the person may have written anew
+            // since — so only the upload goes to the draft as it stands.
+            if onScreen {
+                keepDraft()
+            } else {
+                model.drafts.attach(uploaded, installation: flow.connectionId, conversation: flow.conversationId)
+            }
             problem = nil
             uploadProblem = nil
         } catch let refused as UploadRefused {

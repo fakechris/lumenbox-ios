@@ -113,6 +113,9 @@ final class AppModel {
 
     func reload() {
         installations = store.topLevelNeedsYouProjection().compactMap { store.connection(byId: $0.installationId) }
+        // Whoever is gone from the list takes its drafts along, whatever way it went — signed out
+        // of, forgotten, removed from the Mac, its access removed (`ConversationDrafts`, `INV-2666`).
+        drafts.keepOnly(installations.map(\.id))
         retryUnfinishedWipes()
     }
 

@@ -430,6 +430,23 @@ struct PersonalMacFlowTests {
         await flow.unpair()
         await flow.reconnectNow()
         #expect(flow.phase == .scanning(problem: nil))
+
+    }
+
+    @Test("An ask that was waiting when the Mac was forgotten ends in the waiting screen: the pairing's last word on its phase stands (`INV-2666`)")
+    func reconnectNowForgottenMeanwhile() async throws {
+        let world = try await makeWorld()
+        defer { Task { await self.tearDown(world) } }
+        let flow = try makeFlow(world, reconnectDelay: 60)
+        try await paired(world, flow: flow)
+
+        // The ask begins, and waits to read the session; the Mac is forgotten before it goes on.
+        let asking = Task { await flow.reconnectNow() }
+        await flow.unpair()
+        await asking.value
+        #expect(flow.phase == .scanning(problem: nil), "not left reaching a Mac that is forgotten")
+        #expect(!flow.reachingNow)
+        #expect(world.store.connection(byId: "personal-mac") == nil)
     }
 
     @Test("A relaunch finds the Mac as it was last seen, asleep, until a session says otherwise")
