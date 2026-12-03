@@ -258,6 +258,20 @@ public final class PersonalMacFlow {
         }
     }
 
+    /// Reaches for the Mac now, without waiting out the backoff (`INV-2666`): for someone at its
+    /// page who sees it as asleep or out of reach and knows better. The keeper under way is let go
+    /// and one begins that reaches at once; a session still open gives way to the one it opens.
+    /// With no Mac paired, or one being paired, there is nothing to reach and nothing happens.
+    public func reconnectNow() async {
+        guard await session.state != .unpaired else { return }
+        switch phase {
+        case .scanning, .confirming, .pairing: return
+        case .online, .reconnecting, .sleeping: break
+        }
+        phase = .reconnecting(lastSeenAt: await session.recordedHostStatus()?.lastSeenAt)
+        keepConnected()
+    }
+
     /// With no Mac paired a problem with a code is the scanning screen's; with one paired the Mac's
     /// session stands as it was, and the problem is kept for the sheet that asked.
     private func report(_ problem: Problem) {

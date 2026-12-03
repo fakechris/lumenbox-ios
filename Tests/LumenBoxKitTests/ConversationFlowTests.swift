@@ -756,6 +756,41 @@ struct ConversationFlowTests {
         } catch let problem as InstallationProblem {
             #expect(problem == .refused(code: "api-too-large", message: "refused for the test", status: 413))
         }
+
+        // The server's own three refusals of an upload come back as what they are, by the type
+        // sent (`INV-2666`).
+        let megabyte = 1024 * 1024
+        let refusals: [(scripted: (Int, String), name: String, type: String, reason: UploadRefused.Reason)] = [
+            ((413, "upload-too-large"), "big.png", "image/png", .tooLarge(kind: .image, limitBytes: 10 * megabyte)),
+            ((415, "upload-type-refused"), "odd.png", "image/png", .typeRefused),
+            ((503, "box-not-running"), "notes.txt", "text/plain", .boxNotRunning),
+        ]
+        for refusal in refusals {
+            world.server.refusalForAnswers = refusal.scripted
+            do {
+                _ = try await flow.upload(Data([1]), name: refusal.name, mimeType: refusal.type)
+                Issue.record("The upload was expected to be refused: \(refusal.reason)")
+            } catch let refused as UploadRefused {
+                #expect(refused == UploadRefused(reason: refusal.reason))
+            }
+        }
+
+        // Over what its kind may be: refused here, and nothing asked of the server.
+        let asked = world.server.answers("POST", "/api/v1/uploads?").count
+        let oversized: [(bytes: Int, name: String, type: String, reason: UploadRefused.Reason)] = [
+            (10 * megabyte + 1, "big.png", "image/png", .tooLarge(kind: .image, limitBytes: 10 * megabyte)),
+            (20 * megabyte + 1, "long.m4a", "audio/m4a", .tooLarge(kind: .voiceNote, limitBytes: 20 * megabyte)),
+            (20 * megabyte + 1, "big.bin", "application/octet-stream", .tooLarge(kind: .file, limitBytes: 20 * megabyte)),
+        ]
+        for file in oversized {
+            do {
+                _ = try await flow.upload(Data(repeating: 0, count: file.bytes), name: file.name, mimeType: file.type)
+                Issue.record("The upload was expected to be refused here: \(file.reason)")
+            } catch let refused as UploadRefused {
+                #expect(refused == UploadRefused(reason: file.reason))
+            }
+        }
+        #expect(world.server.answers("POST", "/api/v1/uploads?").count == asked, "asked of no server")
     }
 
     @Test("A conversation id that needs encoding travels encoded, and comes back from a queued path")

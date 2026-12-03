@@ -137,6 +137,8 @@ struct ConversationScreen: View {
     @State private var uploadingCount = 0
     @State private var sending = false
     @State private var problem: InstallationProblem?
+    /// What the server said of an upload, in its own three terms (`UploadRefused`, `INV-2666`).
+    @State private var uploadProblem: UploadRefused.Reason?
     @State private var voice = VoiceMemo()
     /// Where the person is reading: at the bottom, or up in earlier words (`INV-2281`).
     @State private var anchor = ConversationScrollAnchor()
@@ -237,6 +239,11 @@ struct ConversationScreen: View {
             list.markRead(flow.conversationId)
             updateWorking()
         }
+        // What was being written when the person left this conversation: back whole, attachments
+        // too, and only from this conversation of this installation (`ConversationDrafts`, `INV-2666`).
+        .onAppear { restoreDraft() }
+        .onChange(of: drafting) { _, _ in keepDraft() }
+        .onChange(of: attachments) { _, _ in keepDraft() }
         .onDisappear {
             voice.cancel()
             working.stop()
@@ -519,6 +526,11 @@ struct ConversationScreen: View {
             if uploadingCount > 0 {
                 ProgressView("Uploading…")
             }
+            if let uploadProblem {
+                uploadProblemText(uploadProblem)
+                    .font(.caption)
+                    .foregroundStyle(.red)
+            }
             if let problem {
                 problem.message
                     .font(.caption)
@@ -596,6 +608,7 @@ struct ConversationScreen: View {
         drafting = ""
         attachments = []
         problem = nil
+        uploadProblem = nil
         Task {
             defer { sending = false }
             let failure = await flow.send(words, attachmentIds: ids)
@@ -608,6 +621,51 @@ struct ConversationScreen: View {
                     attachments = sentAttachments
                 }
             }
+        }
+    }
+
+    /// What was kept for this conversation of this installation, when the composer holds nothing of
+    /// this visit's own (`INV-2666`).
+    private func restoreDraft() {
+        let kept = model.drafts.draft(installation: flow.connectionId, conversation: flow.conversationId)
+        guard drafting.isEmpty, attachments.isEmpty, !kept.isEmpty else { return }
+        // An upload is the server's for a day: one that has expired is not brought back.
+        let now = Date()
+        let uploads = kept.attachments.filter { upload in
+            guard let expiry = APITime.parse(upload.expiresAt) else { return true }
+            return expiry > now
+        }
+        drafting = kept.text
+        attachments = uploads
+        for upload in uploads { knownUploads[upload.id] = upload }
+    }
+
+    /// Keeps what the composer holds — words, attachments — or lets it go once it is empty, as it
+    /// is once a message is sent (`INV-2666`).
+    private func keepDraft() {
+        model.drafts.keep(
+            ConversationDrafts.Draft(text: drafting, attachments: attachments),
+            installation: flow.connectionId, conversation: flow.conversationId
+        )
+    }
+
+    /// What the server said of an upload, in words for the kind of file (`UploadPolicy`, `INV-2666`).
+    private func uploadProblemText(_ reason: UploadRefused.Reason) -> Text {
+        switch reason {
+        case .tooLarge(let kind, let limit):
+            let size = ByteCountFormatter.string(fromByteCount: Int64(limit), countStyle: .file)
+            switch kind {
+            case .image:
+                return Text(L10n.format("Images can be at most %@. Choose a smaller one.", size))
+            case .voiceNote:
+                return Text(L10n.format("Voice notes can be at most %@. Record a shorter one.", size))
+            case .file:
+                return Text(L10n.format("Files can be at most %@. Choose a smaller one.", size))
+            }
+        case .typeRefused:
+            return Text("This kind of file cannot be sent here. An image must be PNG, JPEG, GIF, WebP or HEIC, and its bytes must be the image it says it is.")
+        case .boxNotRunning:
+            return Text("The agent's box is not running, so a file cannot be put in it now. Start it and try again.")
         }
     }
 
@@ -666,8 +724,14 @@ struct ConversationScreen: View {
             knownUploads[uploaded.id] = uploaded
             attachments.append(uploaded)
             problem = nil
+            uploadProblem = nil
+        } catch let refused as UploadRefused {
+            // Too large, a type not taken, or the box not running: said by what was sent.
+            uploadProblem = refused.reason
+            problem = nil
         } catch {
             problem = InstallationProblem.of(error)
+            uploadProblem = nil
         }
     }
 }

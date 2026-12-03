@@ -233,8 +233,9 @@ public enum ConversationTimeline {
 
                 appendToBuffer(messageID: message.id, entries: extracted)
 
-                if split.visibleText.isEmpty && !hasFiles && !extracted.isEmpty {
-                    // Pure reasoning/steps message: keep it coalesced in the process capsule.
+                if split.visibleText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, !hasFiles {
+                    // Only reasoning or steps: coalesced in the process capsule. Nothing at all —
+                    // no words, files or steps: no row (`INV-2666`).
                     continue
                 }
                 flushBuffer()

@@ -55,6 +55,8 @@ struct InstallationsRootView: View {
     @State private var signInSheet: SignInSheet?
     @State private var pairingMac = false
     @State private var removing: InstallationConnection?
+    /// A sign-in's callback arrived with no sign-in under way (`INV-2666`).
+    @State private var staleSignIn = false
     @State private var linkGate = OrganisationLinkConfirmationGate()
     @State private var confirmingLink: LinkSheet?
     /// The link the person continued: sign-in opens with it once the confirmation sheet has gone.
@@ -171,7 +173,13 @@ struct InstallationsRootView: View {
                 }
                 Button("Cancel", role: .cancel) { removing = nil }
             } message: {
-                Text("The device signs out of it, and its data is deleted from this phone.")
+                // What goes, named (`INV-2666`): the installation, and what of it this phone holds.
+                Text(removing.map { installation in
+                    L10n.format(
+                        "This device signs out of %@. Its credential and the encrypted copy of its conversations, inbox, work and board kept on this phone are deleted. Nothing is removed from the server.",
+                        installation.displayName
+                    )
+                } ?? "")
             }
             .onAppear {
                 model.reload()
@@ -183,10 +191,20 @@ struct InstallationsRootView: View {
             .onChange(of: model.personal.needsYouCount) { _, _ in
                 model.reload()
             }
+            .alert("Sign-in request expired", isPresented: $staleSignIn) {
+                Button("OK", role: .cancel) {}
+            } message: {
+                Text("That sign-in is no longer under way. Please sign in again from the list of installations.")
+            }
             .onOpenURL { url in
                 // `lumenbox://pair#server=…&code=…` and `lumenbox://org#server=…` are confirmed
                 // once before sign-in opens with that server; `lumenbox://pair#hostPub=…` opens
                 // personal Mac pairing, which asks on its own.
+                // The sign-in's own address with no sign-in under way is what is left of one that
+                // was given up: said, not ignored (`INV-2666`). Under way, it is the sign-in's to take.
+                if SignInCallbackParser.arrival(of: url, signingIn: signInSheet != nil) == .stale {
+                    staleSignIn = true
+                }
                 switch model.open(url) {
                 case .organisation(let link):
                     handedOff = nil

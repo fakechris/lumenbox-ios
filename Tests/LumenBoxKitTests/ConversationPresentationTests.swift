@@ -137,6 +137,21 @@ struct ConversationTimelineTests {
         #expect(group.latestSummary == "Checking")
     }
 
+    @Test("An agent's message with no words, files or steps takes no row (`INV-2666`)")
+    func emptyAgentMessageTakesNoRow() throws {
+        let items = ConversationTimeline.build(from: [
+            message("m-1", .agent, text: "Here it is."),
+            message("m-2", .agent, text: nil),
+            message("m-3", .agent, text: "  \n "),
+            message("m-4", .person, text: "Thanks"),
+        ])
+        #expect(items.map(\.id) == ["msg:m-1", "msg:m-4"], "nothing is left between them")
+        #expect(ConversationTimeline.build(from: [message("m-1", .agent, text: "")]).isEmpty)
+
+        // Its files alone make it a row.
+        #expect(ConversationTimeline.build(from: [message("m-1", .agent, text: nil, files: ["notes.md"])]).map(\.id) == ["msg:m-1"])
+    }
+
     @Test("An answer with nothing to fold stays exactly as it was")
     func plainAnswerIsUntouched() {
         let plain = message("m-1", .agent, text: "Plain words.")
