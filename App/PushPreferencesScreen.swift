@@ -74,7 +74,7 @@ struct PushPreferencesScreen: View {
         }
         .navigationTitle(String(localized: "pref_navigation_title", table: "PushPreferences"))
         .task {
-            _ = store.reloadConnectionsFromDisk()
+            let reloaded = store.reloadConnectionsFromDisk()
             let preferences = pushDelegate.preferences(for: connection)
             level = preferences.level
             if let quietHours = preferences.quietHours {
@@ -82,7 +82,9 @@ struct PushPreferencesScreen: View {
                 quietFrom = date(for: quietHours.startLocalTime)
                 quietUntil = date(for: quietHours.endLocalTime)
             }
-            redactLockScreen = store.connection(byId: connection.id)?.redactLockScreenNotifications ?? true
+            redactLockScreen = reloaded
+                ? (store.connection(byId: connection.id)?.redactLockScreenNotifications ?? true)
+                : true
             loaded = true
         }
     }

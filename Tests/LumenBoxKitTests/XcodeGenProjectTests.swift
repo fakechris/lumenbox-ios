@@ -58,8 +58,9 @@ struct XcodeGenProjectTests {
             .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
         let screen = try String(contentsOf: root.appendingPathComponent("App/PushPreferencesScreen.swift"), encoding: .utf8)
 
-        #expect(screen.contains("store.reloadConnectionsFromDisk()"))
+        #expect(screen.contains("let reloaded = store.reloadConnectionsFromDisk()"))
         #expect(screen.contains("store.connection(byId: connection.id)?.redactLockScreenNotifications ?? true"))
+        #expect(screen.contains(": true"))
         #expect(screen.contains("private var quietFromBinding"))
         #expect(screen.contains("private var quietUntilBinding"))
         #expect(screen.contains("selection: quietFromBinding"))
