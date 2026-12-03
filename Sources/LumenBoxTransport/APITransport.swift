@@ -118,6 +118,7 @@ public final class DirectHTTPSTransport: APITransport, StreamingTransport, @unch
 
     private let baseURL: URL
     private let connectionId: String
+    private let installation: InstallationConnection?
     private let store: InstallationStore
     private let roundTrip: RoundTripper
     private let openStream: ByteOpener
@@ -128,6 +129,7 @@ public final class DirectHTTPSTransport: APITransport, StreamingTransport, @unch
         baseURL: URL,
         connectionId: String,
         store: InstallationStore,
+        installation: InstallationConnection? = nil,
         initialAccessToken: String? = nil,
         roundTrip: @escaping RoundTripper = { req in
             let (data, res) = try await URLSession.shared.data(for: req)
@@ -140,6 +142,7 @@ public final class DirectHTTPSTransport: APITransport, StreamingTransport, @unch
     ) {
         self.baseURL = baseURL
         self.connectionId = connectionId
+        self.installation = installation
         self.store = store
         self.accessTokenInMemory = initialAccessToken
         self.roundTrip = roundTrip
@@ -152,7 +155,9 @@ public final class DirectHTTPSTransport: APITransport, StreamingTransport, @unch
         if http.statusCode == 401,
            let err = try? JSONDecoder().decode(ApiErrorEnvelope.self, from: data),
            err.isAccessRemoved {
-            try store.wipeConnection(id: connectionId)
+            if let installation, installation.id == connectionId {
+                _ = try store.wipeConnection(id: connectionId, matchingInstallation: installation)
+            }
             throw err
         }
 

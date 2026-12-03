@@ -105,8 +105,14 @@ final class AppModel {
 
     /// Reaches an organisation's `/api/v1` over HTTPS, with the system's trust (an organisation's
     /// own root certificate installed by MDM is trusted the same way).
-    private func transport(to origin: URL, connectionId: String) -> any APITransport {
-        DirectHTTPSTransport(baseURL: origin, connectionId: connectionId, store: store)
+    private func transport(for connection: InstallationConnection) -> any APITransport {
+        let origin = URL(string: connection.serverOriginOrRelayURL) ?? URL(string: "https://unreachable.invalid")!
+        return DirectHTTPSTransport(
+            baseURL: origin,
+            connectionId: connection.id,
+            store: store,
+            installation: connection
+        )
     }
 
     // MARK: - Installations
@@ -124,18 +130,19 @@ final class AppModel {
     private func retryUnfinishedWipes() {
         for (id, session) in unfinished {
             Task {
-                if await session.retryWipe() { unfinished[id] = nil }
+                if await session.retryWipe(), unfinished[id] === session { unfinished[id] = nil }
             }
         }
     }
 
     /// The device credential of one installation, the same for everyone who asks.
     func session(for connection: InstallationConnection) -> DeviceSession {
-        if let session = sessions[connection.id] { return session }
-        let origin = URL(string: connection.serverOriginOrRelayURL) ?? URL(string: "https://unreachable.invalid")!
+        if let session = sessions[connection.id],
+           session.installationSessionID == connection.installationSessionID { return session }
+        if sessions[connection.id] != nil { forgetFlows(connection.id) }
         let session = DeviceSession(
             connectionId: connection.id,
-            transport: transport(to: origin, connectionId: connection.id),
+            transport: transport(for: connection),
             keychain: keychain,
             store: store,
             lockFileURL: lockFileURL,
@@ -151,6 +158,7 @@ final class AppModel {
                 if case .ended(_, wipeComplete: false) = event {
                     unfinished[connection.id] = session
                 }
+                guard sessions[connection.id] === session else { continue }
                 sessions[connection.id] = nil
                 forgetFlows(connection.id)
                 watchers[connection.id] = nil
@@ -423,10 +431,12 @@ final class AppModel {
         let stepUp = Self.stepUpRegistration(signer: stepUpCoordinator)
         let flow = OrganisationSignInFlow(
             transport: { origin in
-                DirectHTTPSTransport(
+                let connectionId = OrganisationInstallation.identity(of: origin)
+                return DirectHTTPSTransport(
                     baseURL: origin,
-                    connectionId: OrganisationInstallation.identity(of: origin),
-                    store: store
+                    connectionId: connectionId,
+                    store: store,
+                    installation: try? store.currentConnection(byId: connectionId)
                 )
             },
             webAuth: webAuth,

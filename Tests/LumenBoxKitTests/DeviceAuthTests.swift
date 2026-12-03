@@ -102,6 +102,45 @@ func nextEvent(of session: DeviceSession) async -> DeviceSessionEvent? {
     return await iterator.next()
 }
 
+private actor AccessRemovedResponseGate {
+    private var continuation: CheckedContinuation<Void, Never>?
+    private var started = false
+
+    func wait() async {
+        await withCheckedContinuation { continuation in
+            started = true
+            self.continuation = continuation
+        }
+    }
+
+    func hasStarted() -> Bool { started }
+
+    func release() {
+        continuation?.resume()
+        continuation = nil
+    }
+}
+
+private final class GatedAccessRemovedTransport: APITransport, @unchecked Sendable {
+    private let downstream: any APITransport
+    private let gate: AccessRemovedResponseGate
+
+    init(downstream: any APITransport, gate: AccessRemovedResponseGate) {
+        self.downstream = downstream
+        self.gate = gate
+    }
+
+    func send(_ request: TransportRequest) async throws -> TransportResponse {
+        guard request.path == "/api/v1/me" else { return try await downstream.send(request) }
+        await gate.wait()
+        return TransportResponse(
+            statusCode: 401,
+            headers: ["content-type": "application/json"],
+            body: Data("{\"code\":\"access-removed\",\"error\":\"Directory marked left\",\"requestId\":\"req_1\"}".utf8)
+        )
+    }
+}
+
 /// A keychain that can be told to refuse deleting a namespace, as the system one does on a phone
 /// that has not been unlocked since it restarted.
 final class UnwillingKeychain: KeychainStoreProtocol, @unchecked Sendable {
@@ -732,6 +771,161 @@ struct DeviceAuthTests {
         #expect(await nextEvent(of: session) == .ended(reason: .accessRemoved, wipeComplete: true))
     }
 
+    @Test("A stale access-removed response cannot wipe a replacement sign-in")
+    func staleAccessRemovedCannotWipeReplacement() async throws {
+        let world = try World.make()
+        defer { world.cleanup() }
+        let gate = AccessRemovedResponseGate()
+        let oldSession = world.session(transport: GatedAccessRemovedTransport(downstream: world.server, gate: gate))
+        _ = try await world.signIn(through: oldSession)
+        let oldCache = try world.cacheSomething()
+        let pendingRequest = Task {
+            try await DeviceAuthenticatedTransport(session: oldSession).send(
+                TransportRequest(method: "GET", path: "/api/v1/me")
+            )
+        }
+        for _ in 0..<100 {
+            if await gate.hasStarted() { break }
+            try await Task.sleep(for: .milliseconds(2))
+        }
+        #expect(await gate.hasStarted())
+
+        let replacement = InstallationConnection(
+            id: World.installation.id,
+            connId: World.installation.connId,
+            kind: World.installation.kind,
+            displayName: World.installation.displayName,
+            serverOriginOrRelayURL: World.installation.serverOriginOrRelayURL
+        )
+        let replacementSession = DeviceSession(
+            connectionId: replacement.id,
+            transport: world.server,
+            keychain: world.keychain,
+            store: world.store,
+            lockFileURL: world.lockURL,
+            installation: replacement
+        )
+        _ = try await world.signIn(through: replacementSession)
+        await gate.release()
+        do {
+            _ = try await pendingRequest.value
+            Issue.record("The stale request was expected to be refused")
+        } catch let envelope as ApiErrorEnvelope {
+            #expect(envelope.code == "access-removed")
+        }
+
+        #expect(world.store.connection(byId: replacement.id)?.installationSessionID == replacement.installationSessionID)
+        #expect(world.entry(Keys.refreshToken) != nil)
+        #expect(world.entries(of: world.namespace)[Keys.dbKey] != nil)
+        #expect(FileManager.default.fileExists(atPath: oldCache.path))
+        #expect(await nextEvent(of: oldSession) == .ended(reason: .accessRemoved, wipeComplete: true))
+    }
+
+    @Test("A stale direct transport refusal cannot wipe a replacement installation")
+    func staleDirectTransportAccessRemovedCannotWipeReplacement() async throws {
+        let world = try World.make()
+        defer { world.cleanup() }
+        try world.store.addConnection(World.installation)
+        let replacement = InstallationConnection(
+            id: World.installation.id,
+            connId: World.installation.connId,
+            kind: World.installation.kind,
+            displayName: World.installation.displayName,
+            serverOriginOrRelayURL: World.installation.serverOriginOrRelayURL
+        )
+        #expect(try world.store.replaceConnectionSession(
+            replacement,
+            matchingSessionID: World.installation.installationSessionID
+        ))
+
+        let body = Data("{\"code\":\"access-removed\",\"error\":\"Directory marked left\"}".utf8)
+        let baseURL = URL(string: "https://org.example.test")!
+        let transport = DirectHTTPSTransport(
+            baseURL: baseURL,
+            connectionId: World.installation.id,
+            store: world.store,
+            installation: World.installation,
+            roundTrip: { _ in
+                let response = HTTPURLResponse(
+                    url: baseURL,
+                    statusCode: 401,
+                    httpVersion: nil,
+                    headerFields: nil
+                )!
+                return (body, response)
+            }
+        )
+        await #expect(throws: ApiErrorEnvelope.self) {
+            _ = try await transport.send(TransportRequest(method: "GET", path: "/api/v1/me"))
+        }
+
+        #expect(try world.store.currentConnection(byId: replacement.id)?.installationSessionID == replacement.installationSessionID)
+        #expect(world.entries(of: world.namespace)[Keys.dbKey] != nil)
+    }
+
+    @Test("A new sign-in generation does not restore the previous generation's credentials")
+    func newSignInGenerationDoesNotRestorePreviousCredentials() async throws {
+        let world = try World.make()
+        defer { world.cleanup() }
+
+        let original = world.session()
+        _ = try await world.signIn(through: original)
+        let previousToken = try #require(world.entry(Keys.refreshToken))
+        let replacement = InstallationConnection(
+            id: World.installation.id,
+            connId: World.installation.connId,
+            kind: World.installation.kind,
+            displayName: World.installation.displayName,
+            serverOriginOrRelayURL: World.installation.serverOriginOrRelayURL
+        )
+        let replacementSession = DeviceSession(
+            connectionId: replacement.id,
+            transport: world.server,
+            keychain: world.keychain,
+            store: world.store,
+            lockFileURL: world.lockURL,
+            installation: replacement
+        )
+
+        #expect(!(await replacementSession.restore()))
+        #expect(await replacementSession.state == .signedOut)
+        #expect(world.entry(Keys.refreshToken) == previousToken)
+        _ = try await world.signIn(through: replacementSession)
+
+        #expect(try world.store.currentConnection(byId: replacement.id)?.installationSessionID == replacement.installationSessionID)
+        #expect(await replacementSession.state != .signedOut)
+    }
+
+    @Test("A temporary installation-index read error does not end a current session")
+    func transientInstallationIndexReadErrorPreservesSession() async throws {
+        let world = try World.make()
+        defer { world.cleanup() }
+        let session = world.session()
+        let signIn = try await world.signIn(through: session)
+        let tokens = try #require(signIn.authenticated?.tokens)
+        let signedInState = DeviceSessionState.signedIn(deviceId: tokens.deviceId, me: signIn.me)
+        let indexURL = world.root.appendingPathComponent("installations.json")
+        let index = try Data(contentsOf: indexURL)
+
+        try FileManager.default.removeItem(at: indexURL)
+        try FileManager.default.createDirectory(at: indexURL, withIntermediateDirectories: true)
+        var readFailed = false
+        do {
+            _ = try await session.forceRefresh()
+        } catch {
+            readFailed = true
+        }
+        #expect(readFailed)
+        #expect(await session.state == signedInState)
+        #expect(world.entry(Keys.refreshToken) != nil)
+        #expect(world.store.connection(byId: World.installation.id) == World.installation)
+
+        try FileManager.default.removeItem(at: indexURL)
+        try index.write(to: indexURL)
+        _ = try await session.forceRefresh()
+        #expect(await session.state == signedInState)
+    }
+
     @Test("A refresh token that ran out asks for a sign-in and keeps the cache")
     func deadRefreshToken() async throws {
         let world = try World.make()
@@ -929,6 +1123,88 @@ struct DeviceAuthTests {
         #expect(await session.state == .signedOut)
         #expect(world.entries(of: world.namespace).isEmpty)
         #expect(world.store.connection(byId: "org-acme") == nil)
+    }
+
+    @Test("Forgetting a legacy Mac while refresh is in flight does not restore its credentials")
+    func forgottenLegacyInstallationCannotKeepRefreshResponse() async throws {
+        let world = try World.make()
+        defer { world.cleanup() }
+        let original = InstallationConnection(
+            id: "personal-mac",
+            connId: "c_legacy_mac",
+            kind: .personalMac,
+            displayName: "Mac",
+            serverOriginOrRelayURL: "wss://mac.example.test"
+        )
+        try world.store.addConnection(original)
+        let originalSession = DeviceSession(
+            connectionId: original.id,
+            transport: world.server,
+            keychain: world.keychain,
+            store: world.store,
+            lockFileURL: world.lockURL,
+            installation: original
+        )
+        _ = try await world.signIn(through: originalSession)
+
+        let legacy = InstallationConnection(
+            id: original.id,
+            connId: original.connId,
+            kind: original.kind,
+            displayName: original.displayName,
+            serverOriginOrRelayURL: original.serverOriginOrRelayURL,
+            installationSessionID: nil
+        )
+        #expect(try world.store.replaceConnectionSession(legacy, matchingSessionID: original.installationSessionID))
+        let gate = RefreshGate()
+        let session = DeviceSession(
+            connectionId: legacy.id,
+            transport: GatedTransport(world.server, gate: gate),
+            keychain: world.keychain,
+            store: world.store,
+            lockFileURL: world.lockURL,
+            installation: legacy
+        )
+        #expect(await session.restore())
+
+        let refreshing = Task { try await session.forceRefresh() }
+        await gate.waitUntilHeld()
+        try world.store.wipeConnection(id: legacy.id)
+        await gate.open()
+
+        var refreshFailed = false
+        do {
+            _ = try await refreshing.value
+        } catch {
+            refreshFailed = true
+        }
+        #expect(refreshFailed)
+        #expect(await session.state == .signedOut)
+        #expect(world.store.connection(byId: legacy.id) == nil)
+        #expect(world.entries(of: "conn.\(legacy.id)").isEmpty)
+
+        var currentMutationRan = false
+        let currentMutation = try world.store.withCurrentInstallation(legacy) {
+            currentMutationRan = true
+            return true
+        }
+        #expect(currentMutation == nil)
+        #expect(!currentMutationRan)
+
+        var offlineMutationRan = false
+        var offlineResult: Bool?
+        var offlineReadFailed = false
+        do {
+            offlineResult = try world.store.withOfflineStore(for: legacy) { _ in
+                offlineMutationRan = true
+                return true
+            }
+        } catch {
+            offlineReadFailed = true
+        }
+        #expect(!offlineReadFailed)
+        #expect(offlineResult == nil)
+        #expect(!offlineMutationRan)
     }
 
     @Test("A transport that wipes the installation itself and throws `access-removed` ends the session too")

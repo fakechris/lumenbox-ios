@@ -75,6 +75,7 @@ struct RefreshAttempt: Codable, Equatable {
 /// ended is kept afterwards.
 public actor DeviceSession {
     public let connectionId: String
+    public nonisolated let installationSessionID: UUID?
     public private(set) var state: DeviceSessionState = .signedOut
     /// Something stored for the installation refused to be destroyed when the session ended.
     public private(set) var hasPendingWipe = false
@@ -131,6 +132,7 @@ public actor DeviceSession {
         self.now = now
         self.refreshMargin = refreshMargin
         self.installation = installation
+        installationSessionID = installation.installationSessionID
     }
 
     /// What happens to this installation: `.ended` when the app must leave its screens.
@@ -163,6 +165,11 @@ public actor DeviceSession {
     @discardableResult
     public func restore() -> Bool {
         guard ended == nil else { return false }
+        guard store.isCurrentInstallation(installation) else {
+            heldToken = nil
+            state = .signedOut
+            return false
+        }
         let deviceId = (try? readString(Keys.deviceId)) ?? nil
         let hasRefreshToken = ((try? readString(Keys.refreshToken)) ?? nil) != nil
         guard let deviceId, hasRefreshToken else {
@@ -284,7 +291,10 @@ public actor DeviceSession {
         while true {
             presentations += 1
             let attempt = try refreshAttempt(for: stored)
-            try keychain.write(namespace: namespace, key: Keys.refreshAttempt, data: JSONEncoder().encode(attempt))
+            guard try store.withCurrentInstallation(installation, perform: {
+                try keychain.write(namespace: namespace, key: Keys.refreshAttempt, data: JSONEncoder().encode(attempt))
+                return ()
+            }) != nil else { throw DeviceSessionError.signInRequired }
             // The key is on disk before the request leaves, so a retry of this attempt — a lost
             // answer, or a relaunch — carries it and is answered the same pair.
             let request = try TransportRequest(
@@ -384,12 +394,15 @@ public actor DeviceSession {
         var first = request
         first.headers["Authorization"] = "Bearer \(try await accessToken())"
         let response = try endedIfRemoved(await send(first))
+        if ended == nil { try ensureLive() }
         guard response.statusCode == 401, Self.deadAccessTokenCodes.contains(envelope(response)?.code ?? "") else {
             return response
         }
         var again = request
         again.headers["Authorization"] = "Bearer \(try await refreshNow())"
-        return try endedIfRemoved(await send(again))
+        let retried = try endedIfRemoved(await send(again))
+        if ended == nil { try ensureLive() }
+        return retried
     }
 
     /// A stream of a `GET`, as `sendAuthorized` sends a request: the access token as a Bearer, one
@@ -401,7 +414,9 @@ public actor DeviceSession {
             throw DeviceSessionError.unexpectedResponse("stream")
         }
         do {
-            return try await streaming.openEvents(authorized(request, with: try await accessToken()))
+            let stream = try await streaming.openEvents(authorized(request, with: try await accessToken()))
+            if ended == nil { try ensureLive() }
+            return stream
         } catch let refusal as StreamRefusal {
             try endedIfRemoved(refusal)
             guard refusal.status == 401,
@@ -410,7 +425,9 @@ public actor DeviceSession {
             else { throw refusal }
         }
         do {
-            return try await streaming.openEvents(authorized(request, with: try await refreshNow()))
+            let stream = try await streaming.openEvents(authorized(request, with: try await refreshNow()))
+            if ended == nil { try ensureLive() }
+            return stream
         } catch let refusal as StreamRefusal {
             try endedIfRemoved(refusal)
             throw refusal
@@ -442,22 +459,42 @@ public actor DeviceSession {
     /// The session ended, and stays ended: nothing is asked of it any more.
     private func ensureLive() throws {
         guard ended == nil else { throw DeviceSessionError.signInRequired }
+        if case .signedIn = state {
+            guard let current = try store.currentConnection(byId: connectionId),
+                  current.installationSessionID == installationSessionID else {
+                end(.signedOut)
+                throw DeviceSessionError.signInRequired
+            }
+        }
     }
 
     private func exchange<Body: Encodable>(_ path: String, _ body: Body) async throws -> DeviceSignIn {
         try ensureLive()
+        let startingInstallation = try store.currentConnection(byId: connectionId)
         let response = try await post(path, body)
         let signIn = try decode(DeviceSignIn.self, from: response)
         try ensureLive()
         if let authenticated = signIn.authenticated {
+            let sessionLock = try await CrossProcessFileLock.lock(at: lockFileURL)
+            defer { sessionLock.unlock() }
+            let currentInstallation = try store.currentConnection(byId: connectionId)
+            guard currentInstallation?.installationSessionID == startingInstallation?.installationSessionID,
+                  (currentInstallation != nil) == (startingInstallation != nil) else {
+                throw DeviceSessionError.signInRequired
+            }
             // The cache belongs to the person who signed in last. Another person signing in on this
             // phone gets none of it: everything of the installation goes first, and starts over.
             if let previous = try readString(Keys.personId), previous != authenticated.me.id {
-                try store.wipeConnection(id: connectionId)
+                guard try store.wipeConnection(id: connectionId, matchingInstallation: startingInstallation) else {
+                    throw DeviceSessionError.signInRequired
+                }
             }
-            // The installation first: a sign-in whose installation cannot be written down keeps no
-            // credential that nothing would find again.
-            if store.connection(byId: connectionId) == nil {
+            if let current = try store.currentConnection(byId: connectionId) {
+                guard try store.replaceConnectionSession(
+                    installation,
+                    matchingSessionID: current.installationSessionID
+                ) else { throw DeviceSessionError.signInRequired }
+            } else {
                 try store.addConnection(installation)
             }
             try adopt(authenticated.tokens)
@@ -480,10 +517,17 @@ public actor DeviceSession {
     /// Stores the new pair: the refresh token in the keychain, the access token in memory only.
     private func adopt(_ tokens: DeviceTokens) throws {
         try ensureLive()
-        try write(tokens.refreshToken, key: Keys.refreshToken)
-        try write(tokens.deviceId, key: Keys.deviceId)
-        try write(tokens.refreshTokenExpiresAt, key: Keys.refreshTokenExpiresAt)
-        try keychain.remove(namespace: namespace, key: Keys.refreshAttempt)
+        guard try store.withCurrentInstallation(installation, perform: {
+            try keychain.write(namespace: namespace, key: Keys.refreshToken, data: Data(tokens.refreshToken.utf8))
+            try keychain.write(namespace: namespace, key: Keys.deviceId, data: Data(tokens.deviceId.utf8))
+            try keychain.write(
+                namespace: namespace,
+                key: Keys.refreshTokenExpiresAt,
+                data: Data(tokens.refreshTokenExpiresAt.utf8)
+            )
+            try keychain.remove(namespace: namespace, key: Keys.refreshAttempt)
+            return ()
+        }) != nil else { throw DeviceSessionError.signInRequired }
         let expiresAt = APITime.parse(tokens.accessTokenExpiresAt)
             ?? now().addingTimeInterval(TimeInterval(tokens.expiresInSeconds))
         heldToken = AccessToken(value: tokens.accessToken, expiresAt: expiresAt, refreshToken: tokens.refreshToken)
@@ -498,10 +542,19 @@ public actor DeviceSession {
     /// and the next sign-in finds it. Used when the refresh token itself no longer works.
     private func clearCredentials() {
         heldToken = nil
-        for key in [Keys.refreshToken, Keys.deviceId, Keys.refreshTokenExpiresAt, Keys.refreshAttempt] {
-            try? keychain.remove(namespace: namespace, key: key)
-        }
+        _ = try? store.withCurrentInstallation(installation, perform: {
+            for key in [Keys.refreshToken, Keys.deviceId, Keys.refreshTokenExpiresAt, Keys.refreshAttempt] {
+                try keychain.remove(namespace: namespace, key: key)
+            }
+            return true
+        })
         state = .signedOut
+    }
+
+    private func write(_ value: String, key: String) throws {
+        guard try store.withCurrentInstallation(installation, perform: {
+            try keychain.write(namespace: namespace, key: key, data: Data(value.utf8))
+        }) != nil else { throw DeviceSessionError.signInRequired }
     }
 
     /// Ends the installation. Whatever refused to be destroyed stays to be destroyed (`wipe()`).
@@ -524,12 +577,7 @@ public actor DeviceSession {
     private func wipe() -> Bool {
         var failure: Error?
         do {
-            try keychain.deleteNamespace(namespace)
-        } catch {
-            failure = error
-        }
-        do {
-            try store.wipeConnection(id: connectionId)
+            _ = try store.wipeConnection(id: connectionId, matchingInstallation: installation)
         } catch {
             failure = failure ?? error
         }
@@ -620,10 +668,6 @@ public actor DeviceSession {
     private func readString(_ key: String) throws -> String? {
         guard let data = try keychain.read(namespace: namespace, key: key), !data.isEmpty else { return nil }
         return String(decoding: data, as: UTF8.self)
-    }
-
-    private func write(_ value: String, key: String) throws {
-        try keychain.write(namespace: namespace, key: key, data: Data(value.utf8))
     }
 
     /// `Idempotency-Key`: 8 to 128 of `A-Z a-z 0-9 _ . : -`.

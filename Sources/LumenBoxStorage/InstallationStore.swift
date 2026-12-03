@@ -1,4 +1,5 @@
 import CryptoKit
+import Darwin
 import Foundation
 import LumenBoxContract
 import Security
@@ -167,6 +168,7 @@ public enum InstallMarker {
 public enum InstallationStoreError: Error, Sendable, Equatable {
     case personalInstallationAlreadyExists
     case installationNotFound(String)
+    case installationIndexUnavailable
 }
 
 public struct InstallationConnection: Codable, Sendable, Hashable, Identifiable {
@@ -180,6 +182,7 @@ public struct InstallationConnection: Codable, Sendable, Hashable, Identifiable 
     public let kind: Kind
     public let displayName: String
     public let serverOriginOrRelayURL: String
+    public let installationSessionID: UUID?
     public var needsYouCount: Int
     public var redactLockScreenNotifications: Bool
 
@@ -189,6 +192,7 @@ public struct InstallationConnection: Codable, Sendable, Hashable, Identifiable 
         kind: Kind,
         displayName: String,
         serverOriginOrRelayURL: String,
+        installationSessionID: UUID? = UUID(),
         needsYouCount: Int = 0,
         redactLockScreenNotifications: Bool = false
     ) {
@@ -197,6 +201,7 @@ public struct InstallationConnection: Codable, Sendable, Hashable, Identifiable 
         self.kind = kind
         self.displayName = displayName
         self.serverOriginOrRelayURL = serverOriginOrRelayURL
+        self.installationSessionID = installationSessionID
         self.needsYouCount = needsYouCount
         self.redactLockScreenNotifications = redactLockScreenNotifications
     }
@@ -212,23 +217,71 @@ public struct NeedsYouProjection: Sendable, Equatable {
 }
 
 public final class InstallationStore: @unchecked Sendable {
+    private struct OfflineStoreEntry {
+        let installationSessionID: UUID?
+        let store: ConnectionOfflineStore
+    }
+
     private let lock = NSLock()
     private let keychain: KeychainStoreProtocol
     private let rootDirectory: URL
     /// The installations on this phone (`docs/110 §0.2`), written down to find them again at the
     /// next launch with the caches and credentials that go with them.
     private let listFileURL: URL
+    private let listLockFileURL: URL
     private var connections: [String: InstallationConnection] = [:]
-    private var offlineStores: [String: ConnectionOfflineStore] = [:]
+    private var offlineStores: [String: OfflineStoreEntry] = [:]
 
     public init(keychain: KeychainStoreProtocol, rootDirectory: URL) throws {
         self.keychain = keychain
         self.rootDirectory = rootDirectory
         listFileURL = rootDirectory.appendingPathComponent("installations.json")
+        listLockFileURL = rootDirectory.appendingPathComponent("installations.lock")
         try FileManager.default.createDirectory(at: rootDirectory, withIntermediateDirectories: true)
         // A list that cannot be read is started over.
         if let data = try? Data(contentsOf: listFileURL) {
             connections = (try? JSONDecoder().decode([String: InstallationConnection].self, from: data)) ?? [:]
+        }
+    }
+
+    @discardableResult
+    public func reloadConnectionsFromDisk() -> Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        do {
+            return try InstallationListFileLock.withLock(at: listLockFileURL) {
+                try reloadConnectionsFromDiskLocked(allowMissing: false)
+            }
+        } catch {
+            return false
+        }
+    }
+
+    private func reloadConnectionsFromDiskLocked(allowMissing: Bool) throws -> Bool {
+        guard FileManager.default.fileExists(atPath: listFileURL.path) else {
+            if allowMissing { connections = [:] }
+            return allowMissing
+        }
+        let data = try Data(contentsOf: listFileURL)
+        guard let reloaded = try? JSONDecoder().decode([String: InstallationConnection].self, from: data) else {
+            let quarantineURL = rootDirectory.appendingPathComponent(
+                "installations.corrupt-\(UUID().uuidString).json"
+            )
+            try data.write(to: quarantineURL, options: .atomic)
+            guard try Data(contentsOf: quarantineURL) == data else {
+                throw InstallationStoreError.installationIndexUnavailable
+            }
+            try FileManager.default.removeItem(at: listFileURL)
+            connections = [:]
+            return true
+        }
+        connections = reloaded
+        return true
+    }
+
+    private func requireFreshConnections() throws {
+        guard try reloadConnectionsFromDiskLocked(allowMissing: true) else {
+            throw InstallationStoreError.installationIndexUnavailable
         }
     }
 
@@ -239,25 +292,26 @@ public final class InstallationStore: @unchecked Sendable {
     public func addConnection(_ connection: InstallationConnection) throws {
         lock.lock()
         defer { lock.unlock() }
+        try InstallationListFileLock.withLock(at: listLockFileURL) {
+            try requireFreshConnections()
+            if connection.kind == .personalMac,
+               connections.values.contains(where: { $0.kind == .personalMac && $0.id != connection.id }) {
+                throw InstallationStoreError.personalInstallationAlreadyExists
+            }
 
-        if connection.kind == .personalMac,
-           connections.values.contains(where: { $0.kind == .personalMac && $0.id != connection.id }) {
-            throw InstallationStoreError.personalInstallationAlreadyExists
-        }
+            let previous = connections
+            let dbKey = SymmetricKey(size: .bits256).withUnsafeBytes { Data($0) }
+            try keychain.write(namespace: "conn.\(connection.id)", key: "dbKey", data: dbKey)
+            let connDir = rootDirectory.appendingPathComponent(connection.id, isDirectory: true)
+            try FileManager.default.createDirectory(at: connDir, withIntermediateDirectories: true)
 
-        // Provision a distinct 256-bit database key in this connection's isolated Keychain namespace.
-        let dbKey = SymmetricKey(size: .bits256).withUnsafeBytes { Data($0) }
-        try keychain.write(namespace: "conn.\(connection.id)", key: "dbKey", data: dbKey)
-        let connDir = rootDirectory.appendingPathComponent(connection.id, isDirectory: true)
-        try FileManager.default.createDirectory(at: connDir, withIntermediateDirectories: true)
-
-        connections[connection.id] = connection
-        do {
-            try persist()
-        } catch {
-            // Not written down: not an installation either, or it would be unreachable next time.
-            connections[connection.id] = nil
-            throw error
+            connections[connection.id] = connection
+            do {
+                try persist()
+            } catch {
+                connections = previous
+                throw error
+            }
         }
     }
 
@@ -265,6 +319,77 @@ public final class InstallationStore: @unchecked Sendable {
         lock.lock()
         defer { lock.unlock() }
         return connections[id]
+    }
+
+    public func currentConnection(byId id: String) throws -> InstallationConnection? {
+        lock.lock()
+        defer { lock.unlock() }
+        return try InstallationListFileLock.withLock(at: listLockFileURL) {
+            try requireFreshConnections()
+            return connections[id]
+        }
+    }
+
+    public func isCurrentInstallation(_ expected: InstallationConnection) -> Bool {
+        guard let current = try? currentConnection(byId: expected.id) else { return false }
+        return current.installationSessionID == expected.installationSessionID
+    }
+
+    @discardableResult
+    public func replaceConnectionSession(
+        _ connection: InstallationConnection,
+        matchingSessionID expectedSessionID: UUID?
+    ) throws -> Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        return try InstallationListFileLock.withLock(at: listLockFileURL) {
+            try requireFreshConnections()
+            guard let current = connections[connection.id],
+                  current.installationSessionID == expectedSessionID else { return false }
+            var replacement = connection
+            replacement.needsYouCount = current.needsYouCount
+            replacement.redactLockScreenNotifications = current.redactLockScreenNotifications
+            connections[connection.id] = replacement
+            do {
+                try persist()
+            } catch {
+                connections[connection.id] = current
+                throw error
+            }
+            return true
+        }
+    }
+
+    public func withOfflineStore<Value>(
+        for connection: InstallationConnection,
+        perform operation: (ConnectionOfflineStore) throws -> Value
+    ) throws -> Value? {
+        lock.lock()
+        defer { lock.unlock() }
+        return try InstallationListFileLock.withLock(at: listLockFileURL) {
+            try requireFreshConnections()
+            guard let current = connections[connection.id],
+                  current.installationSessionID == connection.installationSessionID else {
+                return nil
+            }
+            return try operation(offlineStoreLocked(forConnectionId: connection.id))
+        }
+    }
+
+    public func withCurrentInstallation<Value>(
+        _ expected: InstallationConnection,
+        perform operation: () throws -> Value
+    ) throws -> Value? {
+        lock.lock()
+        defer { lock.unlock() }
+        return try InstallationListFileLock.withLock(at: listLockFileURL) {
+            try requireFreshConnections()
+            guard let current = connections[expected.id],
+                  current.installationSessionID == expected.installationSessionID else {
+                return nil
+            }
+            return try operation()
+        }
     }
 
     public func connection(byConnId connId: String) -> InstallationConnection? {
@@ -289,17 +414,37 @@ public final class InstallationStore: @unchecked Sendable {
     public func setNeedsYouCount(_ count: Int, forConnectionId id: String) throws {
         lock.lock()
         defer { lock.unlock() }
-        let bounded = max(0, count)
-        guard var connection = connections[id], connection.needsYouCount != bounded else { return }
-        let before = connection.needsYouCount
-        connection.needsYouCount = bounded
-        connections[id] = connection
-        do {
-            try persist()
-        } catch {
-            // Not written down: not shown either, or the two would disagree.
-            connections[id]?.needsYouCount = before
-            throw error
+        try InstallationListFileLock.withLock(at: listLockFileURL) {
+            try requireFreshConnections()
+            let bounded = max(0, count)
+            guard var connection = connections[id], connection.needsYouCount != bounded else { return }
+            let before = connection.needsYouCount
+            connection.needsYouCount = bounded
+            connections[id] = connection
+            do {
+                try persist()
+            } catch {
+                connections[id]?.needsYouCount = before
+                throw error
+            }
+        }
+    }
+
+    public func setLockScreenRedaction(_ enabled: Bool, forConnectionId id: String) throws {
+        lock.lock()
+        defer { lock.unlock() }
+        try InstallationListFileLock.withLock(at: listLockFileURL) {
+            try requireFreshConnections()
+            guard var connection = connections[id], connection.redactLockScreenNotifications != enabled else { return }
+            let before = connection.redactLockScreenNotifications
+            connection.redactLockScreenNotifications = enabled
+            connections[id] = connection
+            do {
+                try persist()
+            } catch {
+                connections[id]?.redactLockScreenNotifications = before
+                throw error
+            }
         }
     }
 
@@ -324,9 +469,14 @@ public final class InstallationStore: @unchecked Sendable {
     public func offlineStore(forConnectionId id: String) throws -> ConnectionOfflineStore {
         lock.lock()
         defer { lock.unlock() }
+        return try offlineStoreLocked(forConnectionId: id)
+    }
 
+    private func offlineStoreLocked(forConnectionId id: String) throws -> ConnectionOfflineStore {
+        let sessionID = connections[id]?.installationSessionID
         if let open = offlineStores[id] {
-            if !open.isClosed { return open }
+            if open.installationSessionID == sessionID, !open.store.isClosed { return open.store }
+            try open.store.close()
             offlineStores[id] = nil
         }
         guard let dbKey = try keychain.read(namespace: "conn.\(id)", key: "dbKey") else {
@@ -336,7 +486,7 @@ public final class InstallationStore: @unchecked Sendable {
             .appendingPathComponent(id, isDirectory: true)
             .appendingPathComponent(ConnectionOfflineStore.databaseFileName)
         let store = try ConnectionOfflineStore(connectionId: id, databaseURL: databaseURL, dbKey: dbKey)
-        offlineStores[id] = store
+        offlineStores[id] = OfflineStoreEntry(installationSessionID: sessionID, store: store)
         return store
     }
 
@@ -349,35 +499,95 @@ public final class InstallationStore: @unchecked Sendable {
     ///
     /// Every step is attempted even if an earlier one fails; the first failure is rethrown.
     public func wipeConnection(id: String) throws {
-        lock.lock()
-        connections.removeValue(forKey: id)
-        let offlineStore = offlineStores.removeValue(forKey: id)
-        lock.unlock()
+        _ = try wipeConnection(id: id, matchingSessionID: nil, expectedExists: nil, requiresMatch: false)
+    }
 
+    @discardableResult
+    public func wipeConnection(id: String, matchingSessionID: UUID?) throws -> Bool {
+        try wipeConnection(id: id, matchingSessionID: matchingSessionID, expectedExists: true, requiresMatch: true)
+    }
+
+    @discardableResult
+    public func wipeConnection(id: String, matchingInstallation expected: InstallationConnection?) throws -> Bool {
+        try wipeConnection(
+            id: id,
+            matchingSessionID: expected?.installationSessionID,
+            expectedExists: expected != nil,
+            requiresMatch: true
+        )
+    }
+
+    private func wipeConnection(
+        id: String,
+        matchingSessionID: UUID?,
+        expectedExists: Bool?,
+        requiresMatch: Bool
+    ) throws -> Bool {
+        lock.lock()
+        defer { lock.unlock() }
         var firstError: Error?
-        do {
-            try keychain.deleteNamespace("conn.\(id)")
-        } catch {
-            firstError = error
-        }
-        do {
-            try offlineStore?.close()
-        } catch {
-            firstError = firstError ?? error
-        }
-        let connDir = rootDirectory.appendingPathComponent(id, isDirectory: true)
-        if FileManager.default.fileExists(atPath: connDir.path) {
+        let wiped = try InstallationListFileLock.withLock(at: listLockFileURL) {
+            let canPersist: Bool
             do {
-                try FileManager.default.removeItem(at: connDir)
+                try requireFreshConnections()
+                canPersist = true
+            } catch {
+                if requiresMatch { throw error }
+                canPersist = false
+                firstError = error
+            }
+            if requiresMatch {
+                let current = connections[id]
+                if let current {
+                    guard expectedExists == true,
+                          current.installationSessionID == matchingSessionID else { return false }
+                }
+            }
+            connections.removeValue(forKey: id)
+            let offlineStore = offlineStores.removeValue(forKey: id)?.store
+            do {
+                try keychain.deleteNamespace("conn.\(id)")
             } catch {
                 firstError = firstError ?? error
             }
-        }
-        do {
-            try lock.withLock { try persist() }
-        } catch {
-            firstError = firstError ?? error
+            do {
+                try offlineStore?.close()
+            } catch {
+                firstError = firstError ?? error
+            }
+            let connDir = rootDirectory.appendingPathComponent(id, isDirectory: true)
+            if FileManager.default.fileExists(atPath: connDir.path) {
+                do {
+                    try FileManager.default.removeItem(at: connDir)
+                } catch {
+                    firstError = firstError ?? error
+                }
+            }
+            if canPersist {
+                do {
+                    try persist()
+                } catch {
+                    firstError = firstError ?? error
+                }
+            }
+            return true
         }
         if let firstError { throw firstError }
+        return wiped
+    }
+}
+
+private enum InstallationListFileLock {
+    static func withLock<Value>(at url: URL, body: () throws -> Value) throws -> Value {
+        let descriptor = open(url.path, O_CREAT | O_RDWR, S_IRUSR | S_IWUSR)
+        guard descriptor >= 0 else {
+            throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
+        }
+        defer { close(descriptor) }
+        guard flock(descriptor, LOCK_EX) == 0 else {
+            throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
+        }
+        defer { _ = flock(descriptor, LOCK_UN) }
+        return try body()
     }
 }
