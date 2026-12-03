@@ -94,12 +94,19 @@ private final class NonCooperativePushTestTransport: WakeNotificationTransport, 
     private var cancelledAfterRelease = false
     private var closeCount = 0
     private var started = false
+    private var requestsSent = 0
+    private let response: TransportResponse
+
+    init(response: TransportResponse = TransportResponse(statusCode: 200)) {
+        self.response = response
+    }
 
     func send(_ request: TransportRequest) async throws -> TransportResponse {
         let response = try await withCheckedThrowingContinuation { continuation in
             lock.withLock {
                 self.continuation = continuation
                 started = true
+                requestsSent += 1
             }
         }
         lock.withLock { cancelledAfterRelease = Task.isCancelled }
@@ -111,7 +118,7 @@ private final class NonCooperativePushTestTransport: WakeNotificationTransport, 
             defer { self.continuation = nil }
             return self.continuation
         }
-        continuation?.resume(returning: TransportResponse(statusCode: 200))
+        continuation?.resume(returning: response)
     }
 
     func observedCancellation() -> Bool {
@@ -128,6 +135,10 @@ private final class NonCooperativePushTestTransport: WakeNotificationTransport, 
 
     func hasStarted() -> Bool {
         lock.withLock { started }
+    }
+
+    func requestCount() -> Int {
+        lock.withLock { requestsSent }
     }
 }
 
@@ -732,6 +743,52 @@ struct PushCoordinatorTests {
         #expect(!result)
         #expect(clock.now - start < .seconds(1))
         await gate.release()
+    }
+
+    @Test func timedOutQueuedCleanupCannotDisableReplacementInstallation() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let keychain = InMemoryKeychainStore()
+        let store = try InstallationStore(keychain: keychain, rootDirectory: root)
+        let connection = InstallationConnection(
+            id: "org-queued-cleanup",
+            connId: "c_queued_cleanup",
+            kind: .organisation,
+            displayName: "Queued cleanup",
+            serverOriginOrRelayURL: "https://queued.example"
+        )
+        try store.addConnection(connection)
+        let gateway = PushGatewayClient(keychain: keychain)
+        let coordinator = DevicePushSyncCoordinator(store: store, gatewayClient: gateway)
+        let transport = NonCooperativePushTestTransport()
+        let first = Task {
+            try await coordinator.disableConnectionPush(connection: connection, transport: transport)
+        }
+        for _ in 0..<100 where !transport.hasStarted() {
+            try await Task.sleep(for: .milliseconds(2))
+        }
+        #expect(transport.hasStarted())
+
+        let queuedResult = await PushOperationDeadline.run(timeout: .milliseconds(40), fallback: false) {
+            (try? await coordinator.disableConnectionPush(connection: connection, transport: transport)) ?? false
+        }
+        #expect(!queuedResult)
+
+        let replacement = InstallationConnection(
+            id: connection.id,
+            connId: connection.connId,
+            kind: connection.kind,
+            displayName: connection.displayName,
+            serverOriginOrRelayURL: connection.serverOriginOrRelayURL
+        )
+        #expect(try store.replaceConnectionSession(replacement, matchingSessionID: connection.installationSessionID))
+        let desired = ConnectionPushPreferences(level: .needsYouAndCompletions)
+        #expect(try coordinator.savePreferencesLocal(for: replacement, preferences: desired))
+
+        transport.release()
+        _ = try await first.value
+        #expect(coordinator.readPreferences(for: replacement) == desired)
+        #expect(transport.requestCount() == 1)
     }
 
     @Test func concurrentPreferenceUpdatesLeaveLatestDesiredStateOnServer() async throws {

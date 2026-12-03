@@ -217,6 +217,11 @@ public struct NeedsYouProjection: Sendable, Equatable {
 }
 
 public final class InstallationStore: @unchecked Sendable {
+    private struct OfflineStoreEntry {
+        let installationSessionID: UUID?
+        let store: ConnectionOfflineStore
+    }
+
     private let lock = NSLock()
     private let keychain: KeychainStoreProtocol
     private let rootDirectory: URL
@@ -225,7 +230,7 @@ public final class InstallationStore: @unchecked Sendable {
     private let listFileURL: URL
     private let listLockFileURL: URL
     private var connections: [String: InstallationConnection] = [:]
-    private var offlineStores: [String: ConnectionOfflineStore] = [:]
+    private var offlineStores: [String: OfflineStoreEntry] = [:]
 
     public init(keychain: KeychainStoreProtocol, rootDirectory: URL) throws {
         self.keychain = keychain
@@ -307,6 +312,75 @@ public final class InstallationStore: @unchecked Sendable {
         return connections[id]
     }
 
+    public func currentConnection(byId id: String) throws -> InstallationConnection? {
+        lock.lock()
+        defer { lock.unlock() }
+        return try InstallationListFileLock.withLock(at: listLockFileURL) {
+            try requireFreshConnections()
+            return connections[id]
+        }
+    }
+
+    public func isCurrentInstallation(_ expected: InstallationConnection) -> Bool {
+        guard let current = try? currentConnection(byId: expected.id) else { return false }
+        return current.installationSessionID == expected.installationSessionID
+    }
+
+    @discardableResult
+    public func replaceConnectionSession(
+        _ connection: InstallationConnection,
+        matchingSessionID expectedSessionID: UUID?
+    ) throws -> Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        return try InstallationListFileLock.withLock(at: listLockFileURL) {
+            try requireFreshConnections()
+            guard let current = connections[connection.id],
+                  current.installationSessionID == expectedSessionID else { return false }
+            var replacement = connection
+            replacement.needsYouCount = current.needsYouCount
+            replacement.redactLockScreenNotifications = current.redactLockScreenNotifications
+            connections[connection.id] = replacement
+            do {
+                try persist()
+            } catch {
+                connections[connection.id] = current
+                throw error
+            }
+            return true
+        }
+    }
+
+    public func withOfflineStore<Value>(
+        for connection: InstallationConnection,
+        perform operation: (ConnectionOfflineStore) throws -> Value
+    ) throws -> Value? {
+        lock.lock()
+        defer { lock.unlock() }
+        return try InstallationListFileLock.withLock(at: listLockFileURL) {
+            try requireFreshConnections()
+            guard connections[connection.id]?.installationSessionID == connection.installationSessionID else {
+                return nil
+            }
+            return try operation(offlineStoreLocked(forConnectionId: connection.id))
+        }
+    }
+
+    public func withCurrentInstallation<Value>(
+        _ expected: InstallationConnection,
+        perform operation: () throws -> Value
+    ) throws -> Value? {
+        lock.lock()
+        defer { lock.unlock() }
+        return try InstallationListFileLock.withLock(at: listLockFileURL) {
+            try requireFreshConnections()
+            guard connections[expected.id]?.installationSessionID == expected.installationSessionID else {
+                return nil
+            }
+            return try operation()
+        }
+    }
+
     public func connection(byConnId connId: String) -> InstallationConnection? {
         lock.lock()
         defer { lock.unlock() }
@@ -384,9 +458,14 @@ public final class InstallationStore: @unchecked Sendable {
     public func offlineStore(forConnectionId id: String) throws -> ConnectionOfflineStore {
         lock.lock()
         defer { lock.unlock() }
+        return try offlineStoreLocked(forConnectionId: id)
+    }
 
+    private func offlineStoreLocked(forConnectionId id: String) throws -> ConnectionOfflineStore {
+        let sessionID = connections[id]?.installationSessionID
         if let open = offlineStores[id] {
-            if !open.isClosed { return open }
+            if open.installationSessionID == sessionID, !open.store.isClosed { return open.store }
+            try open.store.close()
             offlineStores[id] = nil
         }
         guard let dbKey = try keychain.read(namespace: "conn.\(id)", key: "dbKey") else {
@@ -396,7 +475,7 @@ public final class InstallationStore: @unchecked Sendable {
             .appendingPathComponent(id, isDirectory: true)
             .appendingPathComponent(ConnectionOfflineStore.databaseFileName)
         let store = try ConnectionOfflineStore(connectionId: id, databaseURL: databaseURL, dbKey: dbKey)
-        offlineStores[id] = store
+        offlineStores[id] = OfflineStoreEntry(installationSessionID: sessionID, store: store)
         return store
     }
 
@@ -409,20 +488,52 @@ public final class InstallationStore: @unchecked Sendable {
     ///
     /// Every step is attempted even if an earlier one fails; the first failure is rethrown.
     public func wipeConnection(id: String) throws {
+        _ = try wipeConnection(id: id, matchingSessionID: nil, expectedExists: nil, requiresMatch: false)
+    }
+
+    @discardableResult
+    public func wipeConnection(id: String, matchingSessionID: UUID?) throws -> Bool {
+        try wipeConnection(id: id, matchingSessionID: matchingSessionID, expectedExists: true, requiresMatch: true)
+    }
+
+    @discardableResult
+    public func wipeConnection(id: String, matchingInstallation expected: InstallationConnection?) throws -> Bool {
+        try wipeConnection(
+            id: id,
+            matchingSessionID: expected?.installationSessionID,
+            expectedExists: expected != nil,
+            requiresMatch: true
+        )
+    }
+
+    private func wipeConnection(
+        id: String,
+        matchingSessionID: UUID?,
+        expectedExists: Bool?,
+        requiresMatch: Bool
+    ) throws -> Bool {
         lock.lock()
         defer { lock.unlock() }
         var firstError: Error?
-        try InstallationListFileLock.withLock(at: listLockFileURL) {
+        let wiped = try InstallationListFileLock.withLock(at: listLockFileURL) {
             let canPersist: Bool
             do {
                 try requireFreshConnections()
                 canPersist = true
             } catch {
+                if requiresMatch { throw error }
                 canPersist = false
                 firstError = error
             }
+            if requiresMatch {
+                let current = connections[id]
+                if let current {
+                    guard expectedExists == true,
+                          current.installationSessionID == matchingSessionID else { return false }
+                }
+            }
             connections.removeValue(forKey: id)
-            let offlineStore = offlineStores.removeValue(forKey: id)
+            let offlineStore = offlineStores.removeValue(forKey: id)?.store
             do {
                 try keychain.deleteNamespace("conn.\(id)")
             } catch {
@@ -448,8 +559,10 @@ public final class InstallationStore: @unchecked Sendable {
                     firstError = firstError ?? error
                 }
             }
+            return true
         }
         if let firstError { throw firstError }
+        return wiped
     }
 }
 

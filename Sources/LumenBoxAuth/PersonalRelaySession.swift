@@ -174,6 +174,7 @@ public actor PersonalRelaySession {
     private let lockFileURL: URL
     private let now: @Sendable () -> Date
     private let refreshMargin: TimeInterval
+    private var installationIdentity: InstallationConnection?
     private let sessionTransport = SessionTransport()
     private var relay: RelaySession?
     private var deviceSession: DeviceSession?
@@ -224,6 +225,7 @@ public actor PersonalRelaySession {
         self.lockFileURL = lockFileURL
         self.now = now
         self.refreshMargin = refreshMargin
+        installationIdentity = try? store.currentConnection(byId: Self.installationId)
     }
 
     deinit {
@@ -302,8 +304,10 @@ public actor PersonalRelaySession {
     }
 
     private func recordHostStatus(_ status: HostStatus) {
-        guard let offline = try? store.offlineStore(forConnectionId: connectionId) else { return }
-        try? offline.put(status, table: Self.hostStatusTable, key: Self.hostStatusKey)
+        guard let installationIdentity else { return }
+        try? store.withOfflineStore(for: installationIdentity) { offline in
+            try offline.put(status, table: Self.hostStatusTable, key: Self.hostStatusKey)
+        }
     }
 
     // MARK: - Pairing
@@ -349,6 +353,7 @@ public actor PersonalRelaySession {
         let signedIn = pairing.tokens != nil
         do {
             try store.addConnection(installation)
+            installationIdentity = installation
             try keychain.write(namespace: namespace, key: Keys.hostPublicKey, data: offer.hostPublicKey)
             try keychain.write(namespace: namespace, key: Keys.deviceKeySeed, data: deviceKeypair.privateKey)
             try keychain.write(namespace: namespace, key: Keys.routeId, data: Data(offer.routeId.utf8))
@@ -362,7 +367,7 @@ public actor PersonalRelaySession {
             watcher?.cancel()
             watcher = nil
             deviceSession = nil
-            hasPendingCleanup = destroyInstallation() != nil
+            hasPendingCleanup = destroyInstallation(matching: installationIdentity) != nil
             state = .unpaired
             throw error
         }
@@ -378,6 +383,9 @@ public actor PersonalRelaySession {
     public func connect() async throws -> RelaySession {
         guard !pairing else { throw SessionError.pairingInProgress }
         guard let installation = store.connection(byId: connectionId) else { throw SessionError.notPaired }
+        guard installationIdentity?.installationSessionID == installation.installationSessionID else {
+            throw SessionError.notPaired
+        }
         if try credential(for: installation) == .lost {
             // It signed this device in, and the credential is gone: nothing can be asked without it,
             // so the pairing is forgotten here, and pairing again is the way back.
@@ -445,7 +453,7 @@ public actor PersonalRelaySession {
         watcher = nil
         deviceSession = nil
         signEndedBy = nil
-        let left = destroyInstallation()
+        let left = destroyInstallation(matching: installationIdentity)
         hasPendingCleanup = left != nil
         state = .unpaired
         if let left { throw left }
@@ -455,7 +463,7 @@ public actor PersonalRelaySession {
     @discardableResult
     public func retryCleanup() -> Bool {
         guard hasPendingCleanup else { return true }
-        let left = destroyInstallation()
+        let left = destroyInstallation(matching: installationIdentity)
         hasPendingCleanup = left != nil
         return left == nil
     }
@@ -768,28 +776,20 @@ public actor PersonalRelaySession {
         watcher = nil
         deviceSession = nil
         signEndedBy = nil
-        let left = destroyInstallation()
+        let left = destroyInstallation(matching: installation)
         hasPendingCleanup = left != nil
         state = .unpaired
         if let left { throw left }
     }
 
-    /// The installation's Keychain namespace and its entry in the store, each attempted whatever the
-    /// other did. What refused to be destroyed, or nil for nothing.
-    private func destroyInstallation() -> Error? {
+    private func destroyInstallation(matching installation: InstallationConnection?) -> Error? {
         var failure: Error?
         do {
-            try keychain.deleteNamespace(namespace)
-        } catch {
-            failure = error
-        }
-        do {
-            // With no entry left in memory this still writes the list without it, which is what a
-            // relaunch reads.
-            try store.wipeConnection(id: connectionId)
+            _ = try store.wipeConnection(id: connectionId, matchingInstallation: installation)
         } catch {
             failure = failure ?? error
         }
+        if failure == nil { installationIdentity = nil }
         return failure
     }
 

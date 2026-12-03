@@ -82,7 +82,7 @@ final class PushNotificationDelegate: NSObject, UIApplicationDelegate {
     ) async throws -> Bool {
         guard let syncCoordinator else { return false }
         guard let transport = transports[connection.id] else {
-            try syncCoordinator.savePreferencesLocal(connectionID: connection.id, preferences: preferences)
+            _ = try syncCoordinator.savePreferencesLocal(for: connection, preferences: preferences)
             return false
         }
         return try await syncCoordinator.syncConnectionPush(
@@ -93,14 +93,14 @@ final class PushNotificationDelegate: NSObject, UIApplicationDelegate {
     }
 
     func preferences(for connection: InstallationConnection) -> ConnectionPushPreferences {
-        syncCoordinator?.readPreferences(connectionID: connection.id) ?? ConnectionPushPreferences()
+        syncCoordinator?.readPreferences(for: connection) ?? ConnectionPushPreferences()
     }
 
     func disablePush(for connection: InstallationConnection) async -> Bool {
         guard let syncCoordinator else { return false }
         guard let transport = transports[connection.id] else {
             try? syncCoordinator.savePreferencesLocal(
-                connectionID: connection.id,
+                for: connection,
                 preferences: ConnectionPushPreferences(level: .off)
             )
             return false

@@ -199,17 +199,16 @@ struct LumenBoxKitTests {
         }
 
         // Multiple organisation connections are allowed and isolated
-        try store.addConnection(
-            .init(
-                id: "org-acme",
-                connId: "c_acme",
-                kind: .organisation,
-                displayName: "Acme Corp",
-                serverOriginOrRelayURL: "https://lumenbox.acme.example",
-                needsYouCount: 5,
-                redactLockScreenNotifications: true
-            )
+        let organisation = InstallationConnection(
+            id: "org-acme",
+            connId: "c_acme",
+            kind: .organisation,
+            displayName: "Acme Corp",
+            serverOriginOrRelayURL: "https://lumenbox.acme.example",
+            needsYouCount: 5,
+            redactLockScreenNotifications: true
         )
+        try store.addConnection(organisation)
         try store.saveRefreshToken("rt_acme_secret", forConnectionId: "org-acme")
         #expect(store.topLevelNeedsYouProjection().count == 2)
 
@@ -222,6 +221,7 @@ struct LumenBoxKitTests {
                 baseURL: URL(string: "https://lumenbox.acme.example")!,
                 connectionId: conn.id,
                 store: store,
+                installation: conn,
                 initialAccessToken: "at_123"
             ) { req in
                 let payload = try JSONEncoder().encode(
@@ -248,6 +248,7 @@ struct LumenBoxKitTests {
             baseURL: URL(string: "https://lumenbox.acme.example")!,
             connectionId: "org-acme",
             store: store,
+            installation: organisation,
             initialAccessToken: "at_revoked"
         ) { req in
             let body = Data(#"{"code":"access-removed","error":"Directory marked left"}"#.utf8)

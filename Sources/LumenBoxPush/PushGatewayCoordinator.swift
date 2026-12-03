@@ -313,12 +313,37 @@ public final class DevicePushSyncCoordinator: Sendable {
         )) ?? ConnectionPushPreferences()
     }
 
+    public func readPreferences(for connection: InstallationConnection) -> ConnectionPushPreferences {
+        do {
+            return try store.withOfflineStore(for: connection) { offline in
+                (try? offline.value(
+                    ConnectionPushPreferences.self,
+                    table: Keys.preferencesTable,
+                    key: Keys.preferencesRow
+                )) ?? ConnectionPushPreferences()
+            } ?? ConnectionPushPreferences()
+        } catch {
+            return ConnectionPushPreferences()
+        }
+    }
+
     public func savePreferencesLocal(
         connectionID: String,
         preferences: ConnectionPushPreferences
     ) throws {
         let offline = try store.offlineStore(forConnectionId: connectionID)
         try offline.put(preferences, table: Keys.preferencesTable, key: Keys.preferencesRow)
+    }
+
+    @discardableResult
+    public func savePreferencesLocal(
+        for connection: InstallationConnection,
+        preferences: ConnectionPushPreferences
+    ) throws -> Bool {
+        try store.withOfflineStore(for: connection) { offline in
+            try offline.put(preferences, table: Keys.preferencesTable, key: Keys.preferencesRow)
+            return true
+        } ?? false
     }
 
     public func syncConnectionPush(
@@ -353,15 +378,20 @@ public final class DevicePushSyncCoordinator: Sendable {
         transport: any APITransport,
         preferencesOverride: ConnectionPushPreferences?
     ) async throws -> Bool {
+        try Task.checkCancellation()
+        guard store.isCurrentInstallation(connection) else { return false }
         if let preferencesOverride {
-            try savePreferencesLocal(connectionID: connection.id, preferences: preferencesOverride)
+            guard try savePreferencesLocal(for: connection, preferences: preferencesOverride) else { return false }
         }
 
         while true {
-            guard store.connection(byId: connection.id) != nil else { return false }
-            let preferences = readPreferences(connectionID: connection.id)
+            try Task.checkCancellation()
+            guard store.isCurrentInstallation(connection) else { return false }
+            let preferences = readPreferences(for: connection)
             if preferences.level == .off {
                 _ = try await deleteConnectionPush(using: transport)
+                try Task.checkCancellation()
+                guard store.isCurrentInstallation(connection) else { return false }
             } else {
                 guard let token = gatewayClient.cachedCapabilityToken() else { return false }
                 let level: OpenEnum<DevicePushRequest.Level> = switch preferences.level {
@@ -386,6 +416,8 @@ public final class DevicePushSyncCoordinator: Sendable {
                         idempotencyKey: UUID().uuidString.lowercased()
                     )
                 )
+                try Task.checkCancellation()
+                guard store.isCurrentInstallation(connection) else { return false }
                 guard (200...299).contains(response.statusCode) else {
                     throw PushSyncError.httpStatus(response.statusCode)
                 }
@@ -396,8 +428,8 @@ public final class DevicePushSyncCoordinator: Sendable {
                     throw PushSyncError.connectionMismatch
                 }
             }
-            guard store.connection(byId: connection.id) != nil else { return false }
-            if readPreferences(connectionID: connection.id) == preferences { return true }
+            guard store.isCurrentInstallation(connection) else { return false }
+            if readPreferences(for: connection) == preferences { return true }
         }
     }
 
@@ -411,12 +443,17 @@ public final class DevicePushSyncCoordinator: Sendable {
         transport: any APITransport
     ) async throws -> Bool {
         try await operationQueue.run(connectionID: connection.id) {
-            try self.savePreferencesLocal(
-                connectionID: connection.id,
+            try Task.checkCancellation()
+            guard self.store.isCurrentInstallation(connection) else { return false }
+            guard try self.savePreferencesLocal(
+                for: connection,
                 preferences: ConnectionPushPreferences(level: .off)
-            )
-            guard self.store.connection(byId: connection.id) != nil else { return false }
-            return try await self.deleteConnectionPush(using: transport)
+            ) else { return false }
+            try Task.checkCancellation()
+            guard self.store.isCurrentInstallation(connection) else { return false }
+            let deleted = try await self.deleteConnectionPush(using: transport)
+            try Task.checkCancellation()
+            return self.store.isCurrentInstallation(connection) && deleted
         }
     }
 
@@ -460,10 +497,15 @@ private actor PushSyncOperationQueue {
         let predecessor = tails[connectionID]
         let current = Task<Result, Error> {
             if let predecessor { await predecessor.value }
+            try Task.checkCancellation()
             return try await operation()
         }
         tails[connectionID] = Task { _ = try? await current.value }
-        return try await current.value
+        return try await withTaskCancellationHandler {
+            try await current.value
+        } onCancel: {
+            current.cancel()
+        }
     }
 }
 
