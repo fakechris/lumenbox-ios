@@ -112,6 +112,10 @@ public final class ConversationFlow {
     /// named yet. A reading that began before the send cannot hold it, so it is kept through that
     /// one, as this phone's own word, until a reading names it or begins after it.
     private var unconfirmedSentIds: Set<String> = []
+    /// This flow's own readings of the list (`refreshQueued`), by the order they began, and the
+    /// newest begun whose page has landed.
+    private var queuedReadSeq = 0
+    private var appliedQueuedReadSeq = 0
     /// The "send now" under way, by sent id, while one is.
     public private(set) var sendingNow: String?
     /// What the last "send now" could not do, by the sent id it was asked for.
@@ -182,19 +186,21 @@ public final class ConversationFlow {
 
     /// Takes what the list of conversations says of this one now (`ConversationsFlow`): whether
     /// the credential may write here, and what the agent has not taken in yet. What is no longer
-    /// listed is over, however it went.
+    /// listed is over, however it went — but for what was sent from here and not settled by a
+    /// reading yet, which stays: the list's reading cannot say when it began.
     public func follow(_ conversation: Conversation) {
-        follow(conversation, sentWhileReading: [])
+        follow(conversation, keeping: unconfirmedSentIds)
     }
 
-    /// The same, for a reading of the list that was on its way while `sentWhileReading` was sent
-    /// from here: it could not be in that page, so its absence there is not the word that it is read.
-    private func follow(_ conversation: Conversation, sentWhileReading: Set<String>) {
+    /// `keeping` is marked even where the page does not name it: all that is unsettled for the
+    /// list's reading, and only what was sent while the reading was on its way for this flow's own
+    /// (`refreshQueued`), whose page could not have held it.
+    private func follow(_ conversation: Conversation, keeping: Set<String>) {
         update(canWrite: conversation.canWrite)
         let listed = conversation.unreadSentIds ?? []
-        // Named by the list, or sent before the reading began and not named: the list's word now.
-        unconfirmedSentIds.formIntersection(sentWhileReading)
-        takeUnread(listed + sentWhileReading.filter { !listed.contains($0) })
+        // Named by the page, or not kept: settled, as the page says.
+        unconfirmedSentIds.formIntersection(keeping)
+        takeUnread(listed + keeping.filter { !listed.contains($0) })
     }
 
     private func takeUnread(_ ids: [String]) {
@@ -295,21 +301,34 @@ public final class ConversationFlow {
         try await refreshNewest(expectedGeneration: nil, expectedRun: nil)
     }
 
-    /// Reads what the agent has not taken in yet as the server says of it now: the newest page of
-    /// the list of conversations, where this one is while it is being written to (`GET
-    /// /conversations`: a conversation is not read alone). Said for at a turn's start and end, at
-    /// a step's end while anything is marked (a turn takes in what is queued at a step's end, and
-    /// "send now" interrupts the step for it) and whenever the stream opens, and after a "send
-    /// now". A reading that fails changes nothing, but access removed ends the conversation as
-    /// every read does.
+    /// Reads what the agent has not taken in yet as the server says of it now: the list of
+    /// conversations, where this one is while it is being written to (`GET /conversations`: a
+    /// conversation is not read alone) — its newest page, of the most the server gives at once,
+    /// and the page behind it for a conversation that is held behind many newer ones. Said for at
+    /// a turn's start and end, at a step's end while anything is marked (a turn takes in what is
+    /// queued at a step's end, and "send now" interrupts the step for it) and whenever the stream
+    /// opens, and after a "send now". A reading that fails changes nothing, but access removed
+    /// ends the conversation as every read does. Of two readings under way, one begun before the
+    /// other says nothing once that other has landed.
     public func refreshQueued() async {
         guard let transport = try? await transportProvider() else { return }
         // The page cannot hold what is sent while it is on its way.
         let readingBegan = unconfirmedSentIds
+        queuedReadSeq += 1
+        let reading = queuedReadSeq
         do {
-            let page = try JSONDecoder().decode(ConversationPage.self, from: try await get("/api/v1/conversations?limit=50", over: transport))
-            guard let row = page.items.first(where: { $0.id == conversationId }) else { return }
-            follow(row, sentWhileReading: unconfirmedSentIds.subtracting(readingBegan))
+            var path = "/api/v1/conversations?limit=100"
+            for _ in 0..<2 {
+                let page = try JSONDecoder().decode(ConversationPage.self, from: try await get(path, over: transport))
+                if let row = page.items.first(where: { $0.id == conversationId }) {
+                    guard reading > appliedQueuedReadSeq else { return }
+                    appliedQueuedReadSeq = reading
+                    follow(row, keeping: unconfirmedSentIds.subtracting(readingBegan))
+                    return
+                }
+                guard let next = page.nextCursor else { return }
+                path = "/api/v1/conversations?limit=100&cursor=\(Self.query(next))"
+            }
         } catch {
             if case .accessRemoved = InstallationProblem.of(error) { clearForAccessRemoved() }
         }

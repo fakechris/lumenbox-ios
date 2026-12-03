@@ -151,7 +151,12 @@ struct ConversationFlowTests {
 
         // The turn ends: the words stand in, not written down, until the server says the message is kept.
         await stream.push(turnEvent(.ended))
-        try await waitUntil { flow.messages.count == 2 && !flow.live.running && world.server.reads(messagesPath + "?").count == 2 }
+        // The record is read at the turn's end, and the list after it (`INV-2667`): the list's reading
+        // — the second, after the turn's start — says the record's has landed before the record changes.
+        try await waitUntil {
+            flow.messages.count == 2 && !flow.live.running
+                && world.server.reads(messagesPath + "?").count == 2 && world.server.reads(listPath).count == 2
+        }
         let standIn = try #require(flow.messages.last)
         #expect(standIn.id.hasPrefix(ConversationFlow.standInPrefix))
         #expect(standIn.text == "Hello")
@@ -1047,7 +1052,7 @@ struct ConversationFlowTests {
     // MARK: - What the agent has not taken in yet (`INV-2667`)
 
     private var sendNowPath: String { "/api/v1/conversations/c-1/messages" }
-    private var listPath: String { "/api/v1/conversations?limit=50" }
+    private var listPath: String { "/api/v1/conversations?limit=100" }
 
     /// A person's message of the record as the server writes one: an id of its own, by its place
     /// in the conversation, and — in `sentIds` — the ids the server answered its sends with.
@@ -1191,8 +1196,51 @@ struct ConversationFlowTests {
         await stream.push(turnEvent(.started))
         try await waitUntil { flow.unreadSentIds.isEmpty }
         #expect(world.server.reads(listPath).count == before + 2, "the turn began on it")
-        // The list was read by its own newest page, not by paging.
-        #expect(world.server.reads(listPath).map(\.path).last == "/api/v1/conversations?limit=50")
+        // Each by the list's newest page alone: nothing behind it was asked for.
+        #expect(world.server.reads(listPath).map(\.path).allSatisfy { $0 == listPath })
+    }
+
+    @Test("A conversation that has sunk behind the list's newest page is found on the page behind it")
+    func aConversationBehindTheNewestPage() async throws {
+        let world = try makeWorld()
+        defer { try? FileManager.default.removeItem(at: world.root) }
+        let flow = makeFlow(world)
+        // The newest page holds newer conversations, and says there is one behind it.
+        world.server.conversations = [conversation(id: "c-9")]
+        world.server.conversationCursor = "page-2"
+        let held = ChatGate()
+        world.server.holdNextListRead = held
+        let reading = Task { await flow.refreshQueued() }
+        await held.waitUntilArrived()
+        // The page behind it is the conversation's.
+        world.server.conversations = [conversation(id: "c-1", unreadSentIds: ["v1-a"])]
+        await held.release()
+        await reading.value
+        #expect(flow.unreadSentIds == ["v1-a"])
+        #expect(world.server.reads(listPath).map(\.path) == [listPath, listPath + "&cursor=page-2"])
+    }
+
+    @Test("A reading of the list begun before another says nothing once that other has landed")
+    func anOlderReadingSaysNothing() async throws {
+        let world = try makeWorld()
+        defer { try? FileManager.default.removeItem(at: world.root) }
+        let flow = makeFlow(world)
+        world.server.conversations = [conversation(id: "c-1", unreadSentIds: ["v1-a"])]
+
+        // The older reading's page, held on the way back, says v1-a is queued.
+        let held = ChatGate()
+        world.server.holdNextListRead = held
+        let older = Task { await flow.refreshQueued() }
+        await held.waitUntilArrived()
+
+        // The newer reading lands first, with a page that says nothing is.
+        world.server.conversations = [conversation(id: "c-1")]
+        await flow.refreshQueued()
+        #expect(flow.unreadSentIds.isEmpty)
+
+        await held.release()
+        await older.value
+        #expect(flow.unreadSentIds.isEmpty, "a page of a reading begun earlier is of no account")
     }
 
     @Test("A reading of the list that was on its way when the message was sent keeps its mark: that page could not have held it")
@@ -1226,8 +1274,11 @@ struct ConversationFlowTests {
         try await waitUntil { flow.live.text == "Working" }
         #expect(flow.unreadSentIds == [echo.id], "the page began before the send: not the server's word that it is read")
 
-        // A reading that begins after the send is the server's word.
+        // The list's own reading, which cannot say when it began, keeps it; one of this flow's,
+        // begun after the send, is the server's word.
         flow.follow(conversation(id: "c-1"))
+        #expect(flow.unreadSentIds == [echo.id], "the list's reading may have begun before the send")
+        await flow.refreshQueued()
         #expect(flow.unreadSentIds.isEmpty)
     }
 
