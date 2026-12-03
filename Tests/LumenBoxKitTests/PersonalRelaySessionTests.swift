@@ -625,6 +625,34 @@ struct PersonalRelaySessionTests {
         #expect(state == .unpaired)
     }
 
+    @Test("A reach for the Mac superseded while its handshake ran closes its own session, and the one in use stays (`INV-2666`)")
+    func supersededReachTakesNoPlace() async throws {
+        let world = try await makeWorld()
+        defer { Task { await self.tearDown(world) } }
+        let (session, _) = try await paired(world)
+        let reached = Gate()
+        let release = Gate()
+        await world.host.holdNextSession(reached: reached, release: release)
+
+        // The first reach's handshake is held; a second — a "reconnect" — does not wait for it.
+        let older = Task { try await session.connect() }
+        await reached.wait()
+        _ = try await session.connect()
+
+        // The held one finishes after it: its session is nobody's, and takes no one's place.
+        release.open()
+        let outcome = await older.result
+        guard case .failure(let error) = outcome else {
+            Issue.record("The superseded reach should not have published a session")
+            return
+        }
+        #expect(error as? PersonalRelaySession.SessionError == .connectSuperseded)
+
+        // A request goes over the one in use, and is answered: it was not closed in the other's place.
+        let response = try await session.transport().send(TransportRequest(method: "GET", path: "/api/v1/me"))
+        #expect(response.statusCode == 200)
+    }
+
     @Test("An ending reported by a sign-in that was replaced ends nothing of the one that stands")
     func anEndingOfAReplacedSignInEndsNothing() async throws {
         let world = try await makeWorld()

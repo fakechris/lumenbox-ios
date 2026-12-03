@@ -173,13 +173,9 @@ struct InstallationsRootView: View {
                 }
                 Button("Cancel", role: .cancel) { removing = nil }
             } message: {
-                // What goes, named (`INV-2666`): the installation, and what of it this phone holds.
-                Text(removing.map { installation in
-                    L10n.format(
-                        "This device signs out of %@. Its credential and the encrypted copy of its conversations, inbox, work and board kept on this phone are deleted. Nothing is removed from the server.",
-                        installation.displayName
-                    )
-                } ?? "")
+                // What goes, named, by what the installation is (`INV-2666`): a Mac is forgotten
+                // here and stays as it is; an organisation is signed out of.
+                Text(removing.map(RemovalCopy.message(for:)) ?? "")
             }
             .onAppear {
                 model.reload()
@@ -200,9 +196,12 @@ struct InstallationsRootView: View {
                 // `lumenbox://pair#server=…&code=…` and `lumenbox://org#server=…` are confirmed
                 // once before sign-in opens with that server; `lumenbox://pair#hostPub=…` opens
                 // personal Mac pairing, which asks on its own.
-                // The sign-in's own address with no sign-in under way is what is left of one that
-                // was given up: said, not ignored (`INV-2666`). Under way, it is the sign-in's to take.
-                if SignInCallbackParser.arrival(of: url, signingIn: signInSheet != nil) == .stale {
+                // The sign-in's own address while no sign-in waits for its browser is what is left
+                // of one that was given up: said, not ignored (`INV-2666`). While one waits, it is the
+                // sign-in's own to take — and a sheet still open on the address step, or after a
+                // failure, is not one waiting.
+                let waiting = signInSheet?.flow.phase.waitsForCallback == true
+                if SignInCallbackParser.arrival(of: url, signingIn: waiting) == .stale {
                     staleSignIn = true
                 }
                 switch model.open(url) {

@@ -386,15 +386,28 @@ struct PersonalMacFlowTests {
 
         await flow.reconnectNow()
         #expect(isReconnecting(flow), "said at once")
+        #expect(flow.reachingNow, "and still reaching, so the page holds the button")
         try await online(flow)
         #expect(flow.phase == .online(path: .relay))
+        #expect(!flow.reachingNow, "the attempt ended: another may be asked for")
         let response = try await flow.transport().send(TransportRequest(method: "GET", path: "/api/v1/me"))
         #expect(response.statusCode == 200)
 
         // With the session open, it is asked for again and is back.
         await flow.reconnectNow()
+        #expect(flow.reachingNow)
         try await online(flow)
         #expect(flow.phase == .online(path: .relay))
+        #expect(!flow.reachingNow)
+
+        // An attempt that fails ends too: the relay no longer knows the Mac.
+        await world.host.setRelayHostRegistered(false)
+        await world.host.abortAllClients()
+        try await waitUntil { self.isReconnecting(flow) }
+        await flow.reconnectNow()
+        #expect(flow.reachingNow)
+        try await waitUntil { !flow.reachingNow }
+        #expect(isReconnecting(flow), "not reached, and still said so")
 
         // With no Mac paired there is nothing to reach: the waiting screen stays.
         await flow.unpair()

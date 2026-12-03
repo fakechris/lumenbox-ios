@@ -723,6 +723,8 @@ struct ConversationScreen: View {
             let uploaded = try await flow.upload(data, name: name, mimeType: mimeType)
             knownUploads[uploaded.id] = uploaded
             attachments.append(uploaded)
+            // Kept here as well as by the observers: an upload can land after the person has left.
+            keepDraft()
             problem = nil
             uploadProblem = nil
         } catch let refused as UploadRefused {

@@ -413,4 +413,17 @@ struct OrganisationSignInFlowTests {
             "https://proxy.example.test/team%20box/api/v1/me",
         ])
     }
+
+    @Test("Only a sign-in in its browser waits for the callback; at any other phase a callback is stale (`INV-2666`)")
+    func waitingForTheCallback() {
+        let oauth = AuthProvider(id: "dt-acme", type: .known(.dingtalk), displayName: "Acme DingTalk")
+        #expect(OrganisationSignInFlow.Phase.signingIn(.oauth(oauth)).waitsForCallback)
+        #expect(!OrganisationSignInFlow.Phase.signingIn(.pairingCode).waitsForCallback, "the QR code is read on the page, and nothing comes back to this phone")
+        for elsewhere: OrganisationSignInFlow.Phase in [
+            .address(problem: nil), .discovering(address: "box.example.net"), .chooseProvider,
+            .askedToJoin(message: "later"), .signedIn(connectionId: "org-acme", me: nil), .failed(.couldNotReach),
+        ] {
+            #expect(!elsewhere.waitsForCallback, "\(elsewhere)")
+        }
+    }
 }

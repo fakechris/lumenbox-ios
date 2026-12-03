@@ -108,6 +108,12 @@ public final class PersonalMacFlow {
     /// keeper of a pairing that is gone stops at its next step. Also what tells an answer that came
     /// late that the pairing it asked about is gone.
     private var run = 0
+    /// A "reconnect" asked for from the page (`reconnectNow()`) is reaching for the Mac still: until
+    /// the attempt it began ends, either way. Not throughout a backoff, which "reconnect" is there to
+    /// bypass — so the page can hold the button only while an ask would truly overlap another.
+    public private(set) var reachingNow = false
+    /// The keeper whose first attempt is that of a "reconnect", while it is under way.
+    private var reachingRun: Int?
     /// A scan under way from the camera to the code standing to be confirmed: one at a time.
     private var scanning = false
     /// The link whose code stands to be confirmed; what `confirmPairing()` pairs with.
@@ -260,8 +266,10 @@ public final class PersonalMacFlow {
 
     /// Reaches for the Mac now, without waiting out the backoff (`INV-2666`): for someone at its
     /// page who sees it as asleep or out of reach and knows better. The keeper under way is let go
-    /// and one begins that reaches at once; a session still open gives way to the one it opens.
-    /// With no Mac paired, or one being paired, there is nothing to reach and nothing happens.
+    /// and one begins that reaches at once; a session still open gives way to the one it opens, and
+    /// a handshake the old one had begun closes its own session rather than taking its place
+    /// (`PersonalRelaySession`). With no Mac paired, or one being paired, there is nothing to reach
+    /// and nothing happens.
     public func reconnectNow() async {
         guard await session.state != .unpaired else { return }
         switch phase {
@@ -270,6 +278,8 @@ public final class PersonalMacFlow {
         }
         phase = .reconnecting(lastSeenAt: await session.recordedHostStatus()?.lastSeenAt)
         keepConnected()
+        reachingRun = run
+        reachingNow = true
     }
 
     /// With no Mac paired a problem with a code is the scanning screen's; with one paired the Mac's
@@ -288,6 +298,8 @@ public final class PersonalMacFlow {
         run += 1
         keeper?.cancel()
         keeper = nil
+        reachingRun = nil
+        reachingNow = false
         sleepReader?.cancel()
         sleepReader = nil
     }
@@ -339,6 +351,7 @@ public final class PersonalMacFlow {
             do {
                 let relay = try await session.connect()
                 guard number == run else { return }
+                reached(number)
                 attempts = 0
                 phase = .online(path: relay.path)
                 await refresh()
@@ -353,6 +366,7 @@ public final class PersonalMacFlow {
                 }
             } catch {
                 guard number == run else { return }
+                reached(number)
                 attempts += 1
                 // The Mac removed this phone, or its credential is gone: nothing is left to keep.
                 if await session.state == .unpaired {
@@ -369,6 +383,13 @@ public final class PersonalMacFlow {
                 try? await Task.sleep(for: .seconds(delay))
             }
         }
+    }
+
+    /// The first attempt of a "reconnect" has ended, online or not: another may be asked for.
+    private func reached(_ number: Int) {
+        guard reachingRun == number else { return }
+        reachingRun = nil
+        reachingNow = false
     }
 
     private func keepConnected() {

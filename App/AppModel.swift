@@ -375,7 +375,7 @@ final class AppModel {
         }
         if let relayError = error as? PersonalRelaySession.SessionError {
             switch relayError {
-            case .disconnected, .notPaired, .endpointMissing, .pairingInProgress, .pairingSuperseded:
+            case .disconnected, .notPaired, .endpointMissing, .pairingInProgress, .pairingSuperseded, .connectSuperseded:
                 return .disconnected
             case .credentialLost:
                 return .notSignedIn

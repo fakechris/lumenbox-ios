@@ -201,7 +201,6 @@ struct PersonalMacScreen: View {
     @Environment(AppModel.self) private var model
     @Environment(\.dismiss) private var dismiss
     @State private var confirmingForget = false
-    @State private var reconnecting = false
 
     private var flow: PersonalMacFlow { model.personal }
     /// The Mac's name as the list shows it, when it is paired; the app's words otherwise.
@@ -310,10 +309,7 @@ struct PersonalMacScreen: View {
             }
             Button("Cancel", role: .cancel) { confirmingForget = false }
         } message: {
-            Text(L10n.format(
-                "This phone forgets %@. Its pairing, credential and the encrypted copy of its conversations, inbox, work and board kept on this phone are deleted. The Mac itself stays as it is.",
-                macName
-            ))
+            Text(RemovalCopy.personalMac(named: macName))
         }
     }
 
@@ -361,14 +357,10 @@ struct PersonalMacScreen: View {
     /// Asks for the Mac now, not when the backoff says (`PersonalMacFlow.reconnectNow`, `INV-2666`),
     /// while it is out of reach or asleep.
     private var reconnect: some View {
-        Button("Reconnect") {
-            reconnecting = true
-            Task {
-                await flow.reconnectNow()
-                reconnecting = false
-            }
-        }
-        .disabled(reconnecting)
+        Button("Reconnect") { Task { await flow.reconnectNow() } }
+            // Held only while the ask is still reaching, so a second one cannot cut across the
+            // first's handshake; not through a backoff, which this is here to bypass.
+            .disabled(flow.reachingNow)
     }
 
     private static func when(_ iso: String) -> String {

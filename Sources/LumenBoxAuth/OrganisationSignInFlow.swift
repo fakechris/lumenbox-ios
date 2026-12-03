@@ -68,6 +68,14 @@ public final class OrganisationSignInFlow {
         /// Signed in; the installation is in the list.
         case signedIn(connectionId: String, me: Me?)
         case failed(Problem)
+
+        /// The sign-in is in its browser, waiting to come back to the callback address: only then is
+        /// such a callback the sign-in's own (`INV-2666`). At any other phase — the address step, the
+        /// pairing code, a failure — a callback is stale, and is to be said, not taken.
+        public var waitsForCallback: Bool {
+            if case .signingIn(.oauth(_)) = self { return true }
+            return false
+        }
     }
 
     /// Why the sign-in did not go on. What each says to the person is the app's to say, in the

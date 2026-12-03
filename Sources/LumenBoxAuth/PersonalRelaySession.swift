@@ -140,6 +140,9 @@ public actor PersonalRelaySession {
         /// The phone was unpaired while the pairing's handshake ran: the offer was spent, and
         /// nothing was written for a pairing nobody asked to keep.
         case pairingSuperseded
+        /// Another reach for the Mac began while this one's handshake ran (a "reconnect", which
+        /// does not wait for it): the session it opened is nobody's, and is closed, not published.
+        case connectSuperseded
         /// The Mac refused the stream (`status`, and the refusal's `code` when it sent one).
         case streamRefused(status: Int, code: String?)
     }
@@ -395,7 +398,8 @@ public actor PersonalRelaySession {
                 Task { await self?.macWentToSleep(notice, from: opening) }
             }
         } catch {
-            connecting = nil
+            // Only its own: a reach begun meanwhile is still the one being opened.
+            if connecting == opening { connecting = nil }
             throw error
         }
         do {
@@ -403,13 +407,16 @@ public actor PersonalRelaySession {
             guard generation == startedFor, store.connection(byId: connectionId) != nil else {
                 throw SessionError.notPaired
             }
+            // Superseded while the handshake ran, and that one may be the Mac's session already:
+            // published in its place it would close the session in use.
+            guard connecting == opening else { throw SessionError.connectSuperseded }
             // After a relaunch the credential is where it was kept; `restore()` takes it up again. It is
             // done before anything is published: a failure here leaves no session behind.
             if try credential(for: installation) == .bearer {
                 _ = try await deviceSessionIfNeeded().restore()
             }
         } catch {
-            connecting = nil
+            if connecting == opening { connecting = nil }
             await session.close()
             throw error
         }
