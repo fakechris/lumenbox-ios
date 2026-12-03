@@ -459,9 +459,12 @@ public actor DeviceSession {
     /// The session ended, and stays ended: nothing is asked of it any more.
     private func ensureLive() throws {
         guard ended == nil else { throw DeviceSessionError.signInRequired }
-        if case .signedIn = state, !store.isCurrentInstallation(installation) {
-            end(.signedOut)
-            throw DeviceSessionError.signInRequired
+        if case .signedIn = state {
+            let current = try store.currentConnection(byId: connectionId)
+            guard current?.installationSessionID == installationSessionID else {
+                end(.signedOut)
+                throw DeviceSessionError.signInRequired
+            }
         }
     }
 

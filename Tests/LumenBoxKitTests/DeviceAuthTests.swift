@@ -876,6 +876,36 @@ struct DeviceAuthTests {
         #expect(await replacementSession.state != .signedOut)
     }
 
+    @Test("A temporary installation-index read error does not end a current session")
+    func transientInstallationIndexReadErrorPreservesSession() async throws {
+        let world = try World.make()
+        defer { world.cleanup() }
+        let session = world.session()
+        let signIn = try await world.signIn(through: session)
+        let tokens = try #require(signIn.authenticated?.tokens)
+        let signedInState = DeviceSessionState.signedIn(deviceId: tokens.deviceId, me: signIn.me)
+        let indexURL = world.root.appendingPathComponent("installations.json")
+        let index = try Data(contentsOf: indexURL)
+
+        try FileManager.default.removeItem(at: indexURL)
+        try FileManager.default.createDirectory(at: indexURL, withIntermediateDirectories: true)
+        var readFailed = false
+        do {
+            _ = try await session.forceRefresh()
+        } catch {
+            readFailed = true
+        }
+        #expect(readFailed)
+        #expect(await session.state == signedInState)
+        #expect(world.entry(Keys.refreshToken) != nil)
+        #expect(world.store.connection(byId: World.installation.id) == World.installation)
+
+        try FileManager.default.removeItem(at: indexURL)
+        try index.write(to: indexURL)
+        _ = try await session.forceRefresh()
+        #expect(await session.state == signedInState)
+    }
+
     @Test("A refresh token that ran out asks for a sign-in and keeps the cache")
     func deadRefreshToken() async throws {
         let world = try World.make()
