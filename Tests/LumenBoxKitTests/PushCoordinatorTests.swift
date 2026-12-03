@@ -478,6 +478,48 @@ struct PushCoordinatorTests {
         #expect(banner.usedFallback)
     }
 
+    @Test func resolverRejectsPreviousAccountResponseAfterReLoginWithSameServerIDs() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let store = try InstallationStore(keychain: InMemoryKeychainStore(), rootDirectory: root)
+        let previousAccount = InstallationConnection(
+            id: "org-relogin",
+            connId: "c_reused_by_server",
+            kind: .organisation,
+            displayName: "Shared installation",
+            serverOriginOrRelayURL: "https://org.example"
+        )
+        let newAccount = InstallationConnection(
+            id: previousAccount.id,
+            connId: previousAccount.connId,
+            kind: previousAccount.kind,
+            displayName: previousAccount.displayName,
+            serverOriginOrRelayURL: previousAccount.serverOriginOrRelayURL
+        )
+        #expect(previousAccount.installationSessionID != newAccount.installationSessionID)
+        try store.addConnection(previousAccount)
+        let summary = NotificationSummary(
+            seq: 16,
+            itemId: "private:16",
+            kind: .known(.approval),
+            title: "Previous account content",
+            body: "Must not be shown after re-login",
+            at: "2026-11-28T10:00:00Z"
+        )
+        let transport = PushTestTransport { _ in
+            try store.wipeConnection(id: previousAccount.id)
+            try store.addConnection(newAccount)
+            return TransportResponse(statusCode: 200, body: try JSONEncoder().encode(summary))
+        }
+        let resolver = WakeNotificationResolver(store: store, fallbackBody: "An item needs your attention") { _ in transport }
+
+        let banner = await resolver.resolve(WakePayload(connId: previousAccount.connId, seq: 16))
+
+        #expect(banner.title == WakeNotificationResolver.fallbackTitle)
+        #expect(banner.body == "An item needs your attention")
+        #expect(banner.usedFallback)
+    }
+
     @Test func resolverUsesGenericFallbackWhenOfflineOrTimedOut() async throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: root) }

@@ -131,6 +131,7 @@ public struct WakeNotificationResolver: Sendable {
         guard store.reloadConnectionsFromDisk(),
               let current = store.connection(byId: original.id),
               current.connId == wake.connId,
+              current.installationSessionID == original.installationSessionID,
               current.kind == original.kind,
               current.serverOriginOrRelayURL == original.serverOriginOrRelayURL,
               !pushIsDisabled(for: current) else { return nil }

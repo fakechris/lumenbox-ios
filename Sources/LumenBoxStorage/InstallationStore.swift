@@ -180,6 +180,7 @@ public struct InstallationConnection: Codable, Sendable, Hashable, Identifiable 
     public let kind: Kind
     public let displayName: String
     public let serverOriginOrRelayURL: String
+    public let installationSessionID: UUID?
     public var needsYouCount: Int
     public var redactLockScreenNotifications: Bool
 
@@ -189,6 +190,7 @@ public struct InstallationConnection: Codable, Sendable, Hashable, Identifiable 
         kind: Kind,
         displayName: String,
         serverOriginOrRelayURL: String,
+        installationSessionID: UUID? = UUID(),
         needsYouCount: Int = 0,
         redactLockScreenNotifications: Bool = false
     ) {
@@ -197,6 +199,7 @@ public struct InstallationConnection: Codable, Sendable, Hashable, Identifiable 
         self.kind = kind
         self.displayName = displayName
         self.serverOriginOrRelayURL = serverOriginOrRelayURL
+        self.installationSessionID = installationSessionID
         self.needsYouCount = needsYouCount
         self.redactLockScreenNotifications = redactLockScreenNotifications
     }
