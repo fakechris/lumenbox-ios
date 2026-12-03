@@ -400,6 +400,23 @@ struct PersonalMacFlowTests {
         #expect(flow.phase == .online(path: .relay))
         #expect(!flow.reachingNow)
 
+        // A second ask while the first is still reaching asks for nothing: the first's handshake
+        // is held on purpose, and goes on being the one under way.
+        let reached = Gate()
+        let release = Gate()
+        await world.host.holdNextSession(reached: reached, release: release)
+        await world.host.abortAllClients()
+        try await waitUntil { self.isReconnecting(flow) }
+        await flow.reconnectNow()
+        await reached.wait()
+        await flow.reconnectNow()
+        #expect(flow.reachingNow, "still the first ask's")
+        try await Task.sleep(for: .milliseconds(300))
+        #expect(isReconnecting(flow) && flow.reachingNow, "no second attempt was begun: the first is held, and nothing else reached the Mac")
+        release.open()
+        try await online(flow)
+        #expect(!flow.reachingNow)
+
         // An attempt that fails ends too: the relay no longer knows the Mac.
         await world.host.setRelayHostRegistered(false)
         await world.host.abortAllClients()

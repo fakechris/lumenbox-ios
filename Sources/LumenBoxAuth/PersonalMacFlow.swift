@@ -271,15 +271,25 @@ public final class PersonalMacFlow {
     /// (`PersonalRelaySession`). With no Mac paired, or one being paired, there is nothing to reach
     /// and nothing happens.
     public func reconnectNow() async {
-        guard await session.state != .unpaired else { return }
+        // One ask at a time, said before anything waits: a second while this one reads the state
+        // below is dropped here, not allowed to cut across the first's handshake.
+        guard !reachingNow else { return }
+        reachingNow = true
+        let asked = run
+        guard await session.state != .unpaired else { reachingNow = false; return }
+        // Stopped, or unpaired, while that was read: nothing is asked of a pairing that is gone.
+        guard asked == run else { reachingNow = false; return }
         switch phase {
-        case .scanning, .confirming, .pairing: return
-        case .online, .reconnecting, .sleeping: break
+        case .scanning, .confirming, .pairing:
+            reachingNow = false
+            return
+        case .online, .reconnecting, .sleeping:
+            break
         }
         phase = .reconnecting(lastSeenAt: await session.recordedHostStatus()?.lastSeenAt)
+        guard asked == run else { reachingNow = false; return }
         keepConnected()
         reachingRun = run
-        reachingNow = true
     }
 
     /// With no Mac paired a problem with a code is the scanning screen's; with one paired the Mac's

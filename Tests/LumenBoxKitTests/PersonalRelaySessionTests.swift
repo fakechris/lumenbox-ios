@@ -653,6 +653,63 @@ struct PersonalRelaySessionTests {
         #expect(response.statusCode == 200)
     }
 
+    @Test("A reach superseded once its handshake is over, while its credential is taken up again, closes its own session too (`INV-2666`)")
+    func supersededAfterTheHandshake() async throws {
+        let world = try await makeWorld()
+        defer { Task { await self.tearDown(world) } }
+        let (session, _) = try await paired(world)
+        let reached = Gate()
+        let release = Gate()
+        await session.holdNextReachBeforePublishing {
+            reached.open()
+            await release.wait()
+        }
+
+        // Past its handshake and its first look, the older reach waits; a newer one publishes.
+        let older = Task { try await session.connect() }
+        await reached.wait()
+        _ = try await session.connect()
+
+        // Let on: its last look finds itself superseded, and it takes no one's place.
+        release.open()
+        let outcome = await older.result
+        guard case .failure(let error) = outcome else {
+            Issue.record("The superseded reach should not have published a session")
+            return
+        }
+        #expect(error as? PersonalRelaySession.SessionError == .connectSuperseded)
+        let response = try await session.transport().send(TransportRequest(method: "GET", path: "/api/v1/me"))
+        #expect(response.statusCode == 200, "over the one in use")
+    }
+
+    @Test("A disconnect while a reach is under way ends the reach: nothing is published after it (`INV-2666`)")
+    func disconnectSupersedesAReach() async throws {
+        let world = try await makeWorld()
+        defer { Task { await self.tearDown(world) } }
+        let (session, _) = try await paired(world)
+        let reached = Gate()
+        let release = Gate()
+        await world.host.holdNextSession(reached: reached, release: release)
+
+        let reaching = Task { try await session.connect() }
+        await reached.wait()
+        await session.disconnect()
+        #expect(await session.state == .disconnected)
+
+        // The handshake finishes after the disconnect: its session is nobody's.
+        release.open()
+        let outcome = await reaching.result
+        guard case .failure(let error) = outcome else {
+            Issue.record("The reach should not have published a session after the disconnect")
+            return
+        }
+        #expect(error as? PersonalRelaySession.SessionError == .connectSuperseded)
+        #expect(await session.state == .disconnected)
+        await #expect(throws: PersonalRelaySession.SessionError.disconnected) {
+            _ = try await session.relayMux()
+        }
+    }
+
     @Test("An ending reported by a sign-in that was replaced ends nothing of the one that stands")
     func anEndingOfAReplacedSignInEndsNothing() async throws {
         let world = try await makeWorld()
