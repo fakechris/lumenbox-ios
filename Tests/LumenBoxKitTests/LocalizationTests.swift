@@ -172,6 +172,60 @@ struct LocalizationTests {
         }
     }
 
+    @Test("The small fixes say what they mean in both languages: what removing deletes, the upload limits by kind, a stale sign-in (INV-2666)")
+    func smallFixes() throws {
+        let catalog = try Self.catalog()
+        let sources = try Self.sources()
+        let app = try #require(sources.first { $0.file == "LumenBoxApp.swift" }?.code)
+        let copy = try #require(sources.first { $0.file == "Localization.swift" }?.code)
+        let screen = try #require(sources.first { $0.file == "ConversationScreen.swift" }?.code)
+
+        // Both confirmations name the installation, and say what goes: the credential, and the
+        // encrypted copy this phone keeps. Both reach their screens: the list's dialog by what
+        // the installation is, and the Mac's page by name.
+        let removals = try Self.matches("\"(This (?:device signs out of|phone forgets) %@\\.[^\"]*)\"", in: copy)
+        #expect(removals.count == 2, "\(removals)")
+        for sentence in removals {
+            #expect(sentence.contains("%@"), "\(sentence)")
+            #expect(sentence.contains("credential") && sentence.contains("encrypted copy"), "\(sentence)")
+            let chinese = try #require(catalog.chinese[sentence], "not in the catalog: \(sentence)")
+            #expect(chinese.contains("%@"), "\(chinese)")
+            #expect(chinese.contains("凭据") && chinese.contains("加密"), "\(chinese)")
+        }
+        #expect(catalog.chinese["Forget %@?"]?.contains("%@") == true, "the dialog's title names the Mac")
+        #expect(copy.contains("static func message(for installation: InstallationConnection) -> String"), "the list's dialog chooses by what the installation is")
+        #expect(app.contains("Text(removing.map(RemovalCopy.message(for:)) ?? \"\")"), "and says it that way")
+        #expect(removals[0].contains("phone forgets") && removals[1].contains("device signs out"), "a Mac's says the Mac stays; an organisation's that nothing is removed from the server")
+        #expect(catalog.chinese[removals[0]]?.contains("保持不变") == true)
+        #expect(catalog.chinese[removals[1]]?.contains("服务器上的内容不受影响") == true)
+
+        // A callback is the sign-in's own only while the sign-in waits for its browser.
+        #expect(!copy.contains("waitsForCallback") && app.contains("signInSheet?.flow.phase.waitsForCallback == true"), "by the flow's phase, not by a sheet's being open")
+
+        // The upload limits are said by kind, with the limit in the person's own units.
+        let limits = try Self.matches("\"((?:Images|Voice notes|Files) can be at most %@\\.[^\"]*)\"", in: screen)
+        #expect(limits.count == 3, "\(limits)")
+        for (sentence, kind) in zip(limits, ["图片", "语音", "文件"]) {
+            let chinese = try #require(catalog.chinese[sentence], "not in the catalog: \(sentence)")
+            #expect(chinese.hasPrefix(kind) && chinese.contains("%@"), "\(chinese)")
+        }
+        for sentence in try Self.matches("\"(This kind of file cannot be sent here\\.[^\"]*|The agent's box is not running[^\"]*)\"", in: screen) {
+            let chinese = try #require(catalog.chinese[sentence], "not in the catalog: \(sentence)")
+            #expect(!chinese.isEmpty, "\(sentence)")
+        }
+
+        // A sign-in's callback with no sign-in under way asks to sign in again.
+        let stale = try Self.matches("\"(That sign-in is no longer under way\\.[^\"]*)\"", in: app)
+        #expect(stale.count == 1, "\(stale)")
+        let sentence = try #require(stale.first)
+        let asksAgain = try #require(catalog.chinese[sentence])
+        #expect(asksAgain.contains("重新登录"), "\(asksAgain)")
+        #expect(catalog.chinese["Sign-in request expired"]?.contains("已过期") == true)
+
+        // Reaching for the Mac again has a name.
+        #expect(catalog.chinese["Reconnect"] == "重新连接")
+    }
+
     @Test("The camera and Face ID prompts have Simplified Chinese")
     func permissionPrompts() throws {
         let url = Self.root.appendingPathComponent("App/zh-Hans.lproj/InfoPlist.strings")

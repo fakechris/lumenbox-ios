@@ -71,6 +71,24 @@ public struct SignInRedirect: Sendable, Hashable {
     }
 }
 
+/// What an address the app was opened with is, as far as sign-in goes (`INV-2666`).
+public enum SignInCallbackArrival: Sendable, Equatable {
+    /// Not the sign-in's address: another link, for the app's own routing.
+    case other
+    /// The sign-in's address, with a sign-in under way: the sign-in's own to take.
+    case expected
+    /// The sign-in's address with none under way: what is left of one that was given up, or whose
+    /// browser was left open past its time. Said to the person, who is asked to sign in again.
+    case stale
+}
+
+public extension SignInCallbackParser {
+    static func arrival(of url: URL, signingIn: Bool, to redirect: SignInRedirect = .default) -> SignInCallbackArrival {
+        guard redirect.matches(url) else { return .other }
+        return signingIn ? .expected : .stale
+    }
+}
+
 /// What came back on the redirect: a code to exchange, or the vendor's refusal.
 public enum SignInCallback: Sendable, Equatable {
     case code(String)

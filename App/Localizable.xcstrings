@@ -44,6 +44,17 @@
         }
       }
     },
+    "%lld not read yet": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%lld 条还没读到"
+          }
+        }
+      }
+    },
     "%lld steps": {
       "extractionState": "manual",
       "localizations": {
@@ -215,6 +226,17 @@
           "stringUnit": {
             "state": "translated",
             "value": "在这里批准、回答和决定；高风险的回答会先要求面容 ID 验证。"
+          }
+        }
+      }
+    },
+    "Asked to read it now": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已请它现在读"
           }
         }
       }
@@ -552,6 +574,17 @@
         }
       }
     },
+    "Could not reach the server. Try again.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "无法连接服务器。请重试。"
+          }
+        }
+      }
+    },
     "Could not reach the server. What you answered is kept to be sent later, unless it was a secret.": {
       "extractionState": "manual",
       "localizations": {
@@ -788,6 +821,17 @@
         }
       }
     },
+    "Files can be at most %@. Choose a smaller one.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "文件最大 %@，请换一个小一点的。"
+          }
+        }
+      }
+    },
     "Finding %@…": {
       "extractionState": "manual",
       "localizations": {
@@ -810,6 +854,17 @@
         }
       }
     },
+    "Forget %@?": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "忘记 %@？"
+          }
+        }
+      }
+    },
     "Forget this Mac": {
       "extractionState": "manual",
       "localizations": {
@@ -817,17 +872,6 @@
           "stringUnit": {
             "state": "translated",
             "value": "忘记此 Mac"
-          }
-        }
-      }
-    },
-    "Forget this Mac?": {
-      "extractionState": "manual",
-      "localizations": {
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "忘记此 Mac？"
           }
         }
       }
@@ -887,6 +931,17 @@
         }
       }
     },
+    "Images can be at most %@. Choose a smaller one.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "图片最大 %@，请换一张小一点的。"
+          }
+        }
+      }
+    },
     "It goes to the organisation's vault and nowhere on this phone. You will be asked to confirm it is you.": {
       "extractionState": "manual",
       "localizations": {
@@ -905,17 +960,6 @@
           "stringUnit": {
             "state": "translated",
             "value": "会按这里写的内容原样发送。"
-          }
-        }
-      }
-    },
-    "Its session, credential and encrypted cache are removed from this phone.": {
-      "extractionState": "manual",
-      "localizations": {
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "它的会话、凭据和加密缓存会从这台手机上删除。"
           }
         }
       }
@@ -1185,6 +1229,17 @@
           "stringUnit": {
             "state": "translated",
             "value": "未配对"
+          }
+        }
+      }
+    },
+    "Not read yet · it will read it after this step": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "还没读到 · 等它做完这一步再看"
           }
         }
       }
@@ -1637,6 +1692,17 @@
         }
       }
     },
+    "Reconnect": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "重新连接"
+          }
+        }
+      }
+    },
     "Recording…": {
       "extractionState": "manual",
       "localizations": {
@@ -1940,6 +2006,17 @@
         }
       }
     },
+    "Sign-in request expired": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "登录请求已过期"
+          }
+        }
+      }
+    },
     "Signed in": {
       "extractionState": "manual",
       "localizations": {
@@ -2103,6 +2180,17 @@
         }
       }
     },
+    "That sign-in is no longer under way. Please sign in again from the list of installations.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "那次登录已不在进行中。请从安装列表重新登录。"
+          }
+        }
+      }
+    },
     "The Mac could not be reached. Check that it is awake, on its network or that its relay is set up.": {
       "extractionState": "manual",
       "localizations": {
@@ -2190,6 +2278,17 @@
         }
       }
     },
+    "The agent's box is not running, so a file cannot be put in it now. Start it and try again.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "智能体的沙盒没有运行，现在无法放入文件。启动后重试。"
+          }
+        }
+      }
+    },
     "The camera is off for LumenBox": {
       "extractionState": "manual",
       "localizations": {
@@ -2263,17 +2362,6 @@
           "stringUnit": {
             "state": "translated",
             "value": "该设备需要重新登录才能查看内容。"
-          }
-        }
-      }
-    },
-    "The device signs out of it, and its data is deleted from this phone.": {
-      "extractionState": "manual",
-      "localizations": {
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "这台设备会退出登录，它的数据会从这台手机上删除。"
           }
         }
       }
@@ -2520,6 +2608,17 @@
         }
       }
     },
+    "This device signs out of %@. Its credential and the encrypted copy of its conversations, inbox, work and board kept on this phone are deleted. Nothing is removed from the server.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "这台设备将登出 %@。它的凭据，以及保存在这台手机上的会话、收件箱、工作与看板的加密副本都会被删除。服务器上的内容不受影响。"
+          }
+        }
+      }
+    },
     "This device's camera cannot read QR codes. Enter the link below.": {
       "extractionState": "manual",
       "localizations": {
@@ -2538,6 +2637,17 @@
           "stringUnit": {
             "state": "translated",
             "value": "这就是本设备。它会在这里退出登录，这个安装的数据会被删除。"
+          }
+        }
+      }
+    },
+    "This kind of file cannot be sent here. An image must be PNG, JPEG, GIF, WebP or HEIC, and its bytes must be the image it says it is.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "这种文件不能在这里发送。图片须为 PNG、JPEG、GIF、WebP 或 HEIC，且内容须与类型一致。"
           }
         }
       }
@@ -2604,6 +2714,17 @@
           "stringUnit": {
             "state": "translated",
             "value": "这台手机已配对了一台个人 Mac。请先忘记它，再配对另一台。"
+          }
+        }
+      }
+    },
+    "This phone forgets %@. Its pairing, credential and the encrypted copy of its conversations, inbox, work and board kept on this phone are deleted. The Mac itself stays as it is.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "这台手机将忘记 %@。它的配对、凭据，以及保存在这台手机上的会话、收件箱、工作与看板的加密副本都会被删除。Mac 本身保持不变。"
           }
         }
       }
@@ -2813,6 +2934,17 @@
           "stringUnit": {
             "state": "translated",
             "value": "语音备忘"
+          }
+        }
+      }
+    },
+    "Voice notes can be at most %@. Record a shorter one.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "语音最大 %@，请录短一点。"
           }
         }
       }

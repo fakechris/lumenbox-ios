@@ -1,0 +1,100 @@
+import Foundation
+import LumenBoxContract
+
+/// What a person was writing in a conversation, and what they had attached to it, kept while they
+/// are elsewhere and brought back when they return (`INV-2666`). By installation and conversation,
+/// so one is never shown in another. Kept in memory only: words not sent are not written down, and
+/// an upload is the server's, which lets it go after a day.
+///
+/// An installation gone from the phone takes its drafts with it, whatever way it went — signed
+/// out of, forgotten, removed from the Mac, its access removed — and nothing is kept for it
+/// afterwards: an upload that lands late writes nothing for an installation that no longer stands.
+@MainActor
+public final class ConversationDrafts {
+    public struct Draft: Equatable, Sendable {
+        public var text = ""
+        public var attachments: [Upload] = []
+
+        public init(text: String = "", attachments: [Upload] = []) {
+            self.text = text
+            self.attachments = attachments
+        }
+
+        /// Words that are only whitespace are none.
+        public var isEmpty: Bool {
+            text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && attachments.isEmpty
+        }
+    }
+
+    private struct Place: Hashable {
+        let installation: String
+        let conversation: String
+    }
+
+    private var kept: [Place: Draft] = [:]
+    /// Installations that were let go of, and for which nothing is kept until they stand again.
+    private var forgotten: Set<String> = []
+    /// The installations that stood, as the list last had them: whoever is gone from it at the next
+    /// reading is let go of, with drafts or without — a late upload must not make one.
+    private var standing: Set<String>?
+
+    public init() {}
+
+    public var count: Int { kept.count }
+
+    /// What is kept for a conversation of an installation: nothing, when nothing is — or when the
+    /// installation was let go of.
+    public func draft(installation: String, conversation: String) -> Draft {
+        guard !forgotten.contains(installation) else { return Draft() }
+        return kept[Place(installation: installation, conversation: conversation)] ?? Draft()
+    }
+
+    /// Keeps it for that conversation. An empty one is let go of, so sending clears it. For an
+    /// installation let go of, nothing is kept.
+    public func keep(_ draft: Draft, installation: String, conversation: String) {
+        guard !forgotten.contains(installation) else { return }
+        kept[Place(installation: installation, conversation: conversation)] = draft.isEmpty ? nil : draft
+    }
+
+    /// Adds an upload to what is kept for that conversation — for one that lands after the person
+    /// left, whose words are kept as they stand and not as the composer that sent it held them.
+    /// Already there, it is not added twice; for an installation let go of, nothing is.
+    public func attach(_ upload: Upload, installation: String, conversation: String) {
+        guard !forgotten.contains(installation) else { return }
+        let place = Place(installation: installation, conversation: conversation)
+        var draft = kept[place] ?? Draft()
+        guard !draft.attachments.contains(where: { $0.id == upload.id }) else { return }
+        draft.attachments.append(upload)
+        kept[place] = draft
+    }
+
+    /// Lets go of every conversation's draft of an installation — for when it is signed out of or
+    /// forgotten — and says how many there were.
+    @discardableResult
+    public func forget(installation: String) -> Int {
+        forgotten.insert(installation)
+        return drop(installation: installation)
+    }
+
+    /// Keeps only the drafts of installations that stand, as the list of them has it: whoever is
+    /// gone from it is let go of, drafts or no drafts, whatever way it went — and one back in it
+    /// is kept for again. Says how many conversations' drafts went.
+    @discardableResult
+    public func keepOnly(_ installations: [String]) -> Int {
+        let now = Set(installations)
+        if let before = standing {
+            forgotten.formUnion(before.subtracting(now))
+        }
+        standing = now
+        forgotten.subtract(now)
+        let gone = Set(kept.keys.map(\.installation)).subtracting(now)
+        forgotten.formUnion(gone)
+        return gone.reduce(0) { $0 + drop(installation: $1) }
+    }
+
+    private func drop(installation: String) -> Int {
+        let places = kept.keys.filter { $0.installation == installation }
+        for place in places { kept[place] = nil }
+        return places.count
+    }
+}

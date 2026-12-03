@@ -372,6 +372,83 @@ struct PersonalMacFlowTests {
         #expect(PersonalMacFlow.backoff(attempt: 20) == 60)
     }
 
+    @Test("\"Reconnect\" reaches for the Mac at once, not when the backoff says, and says so first (`INV-2666`)")
+    func reconnectNowReachesAtOnce() async throws {
+        let world = try await makeWorld()
+        defer { Task { await self.tearDown(world) } }
+        // A minute between attempts: waiting one out is not what the test has time for.
+        let flow = try makeFlow(world, reconnectDelay: 60)
+        try await paired(world, flow: flow)
+
+        // The socket closes under the session, and the next attempt is a minute off.
+        await world.host.abortAllClients()
+        try await waitUntil { self.isReconnecting(flow) }
+
+        await flow.reconnectNow()
+        #expect(isReconnecting(flow), "said at once")
+        #expect(flow.reachingNow, "and still reaching, so the page holds the button")
+        try await online(flow)
+        #expect(flow.phase == .online(path: .relay))
+        #expect(!flow.reachingNow, "the attempt ended: another may be asked for")
+        let response = try await flow.transport().send(TransportRequest(method: "GET", path: "/api/v1/me"))
+        #expect(response.statusCode == 200)
+
+        // With the session open, it is asked for again and is back.
+        await flow.reconnectNow()
+        #expect(flow.reachingNow)
+        try await online(flow)
+        #expect(flow.phase == .online(path: .relay))
+        #expect(!flow.reachingNow)
+
+        // A second ask while the first is still reaching asks for nothing: the first's handshake
+        // is held on purpose, and goes on being the one under way.
+        let reached = Gate()
+        let release = Gate()
+        await world.host.holdNextSession(reached: reached, release: release)
+        await world.host.abortAllClients()
+        try await waitUntil { self.isReconnecting(flow) }
+        await flow.reconnectNow()
+        await reached.wait()
+        await flow.reconnectNow()
+        #expect(flow.reachingNow, "still the first ask's")
+        try await Task.sleep(for: .milliseconds(300))
+        #expect(isReconnecting(flow) && flow.reachingNow, "no second attempt was begun: the first is held, and nothing else reached the Mac")
+        release.open()
+        try await online(flow)
+        #expect(!flow.reachingNow)
+
+        // An attempt that fails ends too: the relay no longer knows the Mac.
+        await world.host.setRelayHostRegistered(false)
+        await world.host.abortAllClients()
+        try await waitUntil { self.isReconnecting(flow) }
+        await flow.reconnectNow()
+        #expect(flow.reachingNow)
+        try await waitUntil { !flow.reachingNow }
+        #expect(isReconnecting(flow), "not reached, and still said so")
+
+        // With no Mac paired there is nothing to reach: the waiting screen stays.
+        await flow.unpair()
+        await flow.reconnectNow()
+        #expect(flow.phase == .scanning(problem: nil))
+
+    }
+
+    @Test("An ask that was waiting when the Mac was forgotten ends in the waiting screen: the pairing's last word on its phase stands (`INV-2666`)")
+    func reconnectNowForgottenMeanwhile() async throws {
+        let world = try await makeWorld()
+        defer { Task { await self.tearDown(world) } }
+        let flow = try makeFlow(world, reconnectDelay: 60)
+        try await paired(world, flow: flow)
+
+        // The ask begins, and waits to read the session; the Mac is forgotten before it goes on.
+        let asking = Task { await flow.reconnectNow() }
+        await flow.unpair()
+        await asking.value
+        #expect(flow.phase == .scanning(problem: nil), "not left reaching a Mac that is forgotten")
+        #expect(!flow.reachingNow)
+        #expect(world.store.connection(byId: "personal-mac") == nil)
+    }
+
     @Test("A relaunch finds the Mac as it was last seen, asleep, until a session says otherwise")
     func relaunchFindsTheMacAsleep() async throws {
         let world = try await makeWorld()

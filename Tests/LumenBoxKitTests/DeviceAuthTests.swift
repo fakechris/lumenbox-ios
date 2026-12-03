@@ -323,6 +323,26 @@ struct DeviceAuthTests {
         }
     }
 
+    @Test("The sign-in's address opened with no sign-in under way is a stale one, to be said and not ignored; another address is no callback (`INV-2666`)")
+    func callbackArrival() {
+        let callback = URL(string: "lumenbox://oauth/callback?code=abc&state=s1")!
+        #expect(SignInCallbackParser.arrival(of: callback, signingIn: true) == .expected, "the sign-in's own to take")
+        #expect(SignInCallbackParser.arrival(of: callback, signingIn: false) == .stale)
+
+        // What is left of one: the vendor's refusal, or nothing but the address.
+        #expect(SignInCallbackParser.arrival(of: URL(string: "lumenbox://oauth/callback?error=access_denied")!, signingIn: false) == .stale)
+        #expect(SignInCallbackParser.arrival(of: URL(string: "lumenbox://oauth/callback")!, signingIn: false) == .stale)
+
+        // The links the app routes on its own are not callbacks, with a sign-in under way or without.
+        for link in [
+            "lumenbox://org#server=box.example.net", "lumenbox://pair#hostPub=abc&pairSecret=def",
+            "lumenbox://oauth/other?code=abc", "https://box.example.net/oauth/callback?code=abc",
+        ] {
+            #expect(SignInCallbackParser.arrival(of: URL(string: link)!, signingIn: false) == .other, "\(link)")
+            #expect(SignInCallbackParser.arrival(of: URL(string: link)!, signingIn: true) == .other, "\(link)")
+        }
+    }
+
     // MARK: - Before the sign-in
 
     @Test("The pairing QR code gives the organisation's server and the one-time code")

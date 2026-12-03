@@ -87,6 +87,16 @@ struct ConversationsScreen: View {
                     .foregroundStyle(.secondary)
             }
             Spacer(minLength: 0)
+            // What a person sent that the agent has not taken in yet (`INV-2667`).
+            if let waiting = conversation.unreadSentIds?.count, waiting > 0 {
+                Text(L10n.format("%lld not read yet", waiting))
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 3)
+                    .background(.fill.tertiary, in: Capsule())
+                    .accessibilityIdentifier("conversations.not-read-yet")
+            }
             if conversation.running {
                 ProgressView()
                     .controlSize(.small)
@@ -127,6 +137,11 @@ struct ConversationScreen: View {
     @State private var uploadingCount = 0
     @State private var sending = false
     @State private var problem: InstallationProblem?
+    /// What the server said of an upload, in its own three terms (`UploadRefused`, `INV-2666`).
+    @State private var uploadProblem: UploadRefused.Reason?
+    /// Whether this composer is the one on screen. An upload can land after the person has left;
+    /// then this composer's words are not what is kept — the draft as it stands gets the upload.
+    @State private var onScreen = false
     @State private var voice = VoiceMemo()
     /// Where the person is reading: at the bottom, or up in earlier words (`INV-2281`).
     @State private var anchor = ConversationScrollAnchor()
@@ -227,7 +242,16 @@ struct ConversationScreen: View {
             list.markRead(flow.conversationId)
             updateWorking()
         }
+        // What was being written when the person left this conversation: back whole, attachments
+        // too, and only from this conversation of this installation (`ConversationDrafts`, `INV-2666`).
+        .onAppear {
+            onScreen = true
+            restoreDraft()
+        }
+        .onChange(of: drafting) { _, _ in keepDraft() }
+        .onChange(of: attachments) { _, _ in keepDraft() }
         .onDisappear {
+            onScreen = false
             voice.cancel()
             working.stop()
             flow.stop()
@@ -509,6 +533,11 @@ struct ConversationScreen: View {
             if uploadingCount > 0 {
                 ProgressView("Uploading…")
             }
+            if let uploadProblem {
+                uploadProblemText(uploadProblem)
+                    .font(.caption)
+                    .foregroundStyle(.red)
+            }
             if let problem {
                 problem.message
                     .font(.caption)
@@ -586,6 +615,7 @@ struct ConversationScreen: View {
         drafting = ""
         attachments = []
         problem = nil
+        uploadProblem = nil
         Task {
             defer { sending = false }
             let failure = await flow.send(words, attachmentIds: ids)
@@ -598,6 +628,51 @@ struct ConversationScreen: View {
                     attachments = sentAttachments
                 }
             }
+        }
+    }
+
+    /// What was kept for this conversation of this installation, when the composer holds nothing of
+    /// this visit's own (`INV-2666`).
+    private func restoreDraft() {
+        let kept = model.drafts.draft(installation: flow.connectionId, conversation: flow.conversationId)
+        guard drafting.isEmpty, attachments.isEmpty, !kept.isEmpty else { return }
+        // An upload is the server's for a day: one that has expired is not brought back.
+        let now = Date()
+        let uploads = kept.attachments.filter { upload in
+            guard let expiry = APITime.parse(upload.expiresAt) else { return true }
+            return expiry > now
+        }
+        drafting = kept.text
+        attachments = uploads
+        for upload in uploads { knownUploads[upload.id] = upload }
+    }
+
+    /// Keeps what the composer holds — words, attachments — or lets it go once it is empty, as it
+    /// is once a message is sent (`INV-2666`).
+    private func keepDraft() {
+        model.drafts.keep(
+            ConversationDrafts.Draft(text: drafting, attachments: attachments),
+            installation: flow.connectionId, conversation: flow.conversationId
+        )
+    }
+
+    /// What the server said of an upload, in words for the kind of file (`UploadPolicy`, `INV-2666`).
+    private func uploadProblemText(_ reason: UploadRefused.Reason) -> Text {
+        switch reason {
+        case .tooLarge(let kind, let limit):
+            let size = ByteCountFormatter.string(fromByteCount: Int64(limit), countStyle: .file)
+            switch kind {
+            case .image:
+                return Text(L10n.format("Images can be at most %@. Choose a smaller one.", size))
+            case .voiceNote:
+                return Text(L10n.format("Voice notes can be at most %@. Record a shorter one.", size))
+            case .file:
+                return Text(L10n.format("Files can be at most %@. Choose a smaller one.", size))
+            }
+        case .typeRefused:
+            return Text("This kind of file cannot be sent here. An image must be PNG, JPEG, GIF, WebP or HEIC, and its bytes must be the image it says it is.")
+        case .boxNotRunning:
+            return Text("The agent's box is not running, so a file cannot be put in it now. Start it and try again.")
         }
     }
 
@@ -655,9 +730,23 @@ struct ConversationScreen: View {
             let uploaded = try await flow.upload(data, name: name, mimeType: mimeType)
             knownUploads[uploaded.id] = uploaded
             attachments.append(uploaded)
+            // Kept here as well as by the observers: an upload can land after the person has left.
+            // Off screen, the composer's own words are old news — the person may have written anew
+            // since — so only the upload goes to the draft as it stands.
+            if onScreen {
+                keepDraft()
+            } else {
+                model.drafts.attach(uploaded, installation: flow.connectionId, conversation: flow.conversationId)
+            }
+            problem = nil
+            uploadProblem = nil
+        } catch let refused as UploadRefused {
+            // Too large, a type not taken, or the box not running: said by what was sent.
+            uploadProblem = refused.reason
             problem = nil
         } catch {
             problem = InstallationProblem.of(error)
+            uploadProblem = nil
         }
     }
 }
@@ -747,9 +836,18 @@ struct MessageView: View {
     var body: some View {
         switch message.kind {
         case .known(.person):
-            WordsView(text: message.text ?? "")
-                .frame(maxWidth: .infinity, alignment: .trailing)
-                .foregroundStyle(.secondary)
+            VStack(alignment: .trailing, spacing: 4) {
+                WordsView(text: message.text ?? "")
+                if flow.wasAskedToReadNow(message) {
+                    // Asked for at once: the agent takes it in once the step under way ends.
+                    Text("Asked to read it now")
+                        .font(.caption)
+                } else if flow.isUnread(message) {
+                    notReadYet
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: .trailing)
+            .foregroundStyle(.secondary)
         case .known(.agent), .known(.teammate):
             AgentWordsView(
                 text: message.text ?? "", files: message.files ?? [], from: message.from,
@@ -784,6 +882,55 @@ struct MessageView: View {
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }
+        }
+    }
+
+    /// What a person sent that the agent has not taken in yet — queued behind what it is doing —
+    /// and asking for it to be read at once (`ConversationFlow.sendNow`, `INV-2667`). A server
+    /// without "send now" is not asked: the mark stays, the action does not. A "send now" that was
+    /// refused or could not reach the server is said under the mark, which stays.
+    @ViewBuilder
+    private var notReadYet: some View {
+        if flow.sendNowUnsupported || flow.queuedSentId(for: message) == nil {
+            mark
+        } else if let sentId = flow.queuedSentId(for: message) {
+            HStack(spacing: 8) {
+                mark
+                Button("Send now") { Task { await flow.sendNow(sentId: sentId) } }
+                    .disabled(flow.sendingNow != nil)
+                    .accessibilityIdentifier("conversation.send-now")
+            }
+            .font(.caption)
+        }
+        if let failure = flow.sendNowFailure, (message.sentIds ?? [message.id]).contains(failure.sentId) {
+            failureText(failure)
+                .font(.caption)
+        }
+    }
+
+    private var mark: some View {
+        Text("Not read yet · it will read it after this step")
+            .font(.caption)
+            .lineLimit(2)
+    }
+
+    /// Why a "send now" did not go through, for the message it was asked for: the server's own
+    /// sentence when it gave one. Not the inbox's wording (`InstallationProblem.message`), which
+    /// speaks of an answer kept to be sent later.
+    private func failureText(_ failure: ConversationFlow.SendNowFailure) -> Text {
+        switch failure.problem {
+        case .offline:
+            Text("Could not reach the server. Try again.")
+        case .refused(let code, let message, _):
+            if message.isEmpty {
+                Text(L10n.format("The server refused it (%@).", code))
+            } else {
+                Text(verbatim: message)
+            }
+        case .accessRemoved:
+            Text("This device no longer has access to the organisation.")
+        default:
+            Text("That did not go through. Try again.")
         }
     }
 }
@@ -1020,7 +1167,8 @@ struct PendingView: View {
                         .font(.caption)
                         .foregroundStyle(.secondary)
                     Spacer()
-                    Button("Send now") { Task { await flow.flush() } }
+                    // Not delivered yet, so this asks the line, not the agent (`INV-2667`).
+                    Button("Try again") { Task { await flow.flush() } }
                         .font(.caption)
                 }
             case .failed(let problem):

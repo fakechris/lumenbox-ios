@@ -1,5 +1,6 @@
 import LumenBoxAuth
 import LumenBoxDesktop
+import LumenBoxStorage
 import SwiftUI
 
 /// The app's words in the person's language (`App/Localizable.xcstrings`: English is the source,
@@ -15,6 +16,26 @@ enum L10n {
     /// A sentence from the catalog with its variables filled in.
     static func format(_ key: String.LocalizationValue, _ arguments: CVarArg...) -> String {
         String(format: String(localized: key), arguments: arguments)
+    }
+}
+
+/// What is deleted when an installation is removed from this phone (`INV-2666`): the installation
+/// by name, and what of it this phone holds — the credential, and the encrypted copy. By what the
+/// installation is: a Mac is forgotten here and stays as it is; an organisation is signed out of,
+/// and nothing of it is removed from the server.
+enum RemovalCopy {
+    static func personalMac(named name: String) -> String {
+        L10n.format("This phone forgets %@. Its pairing, credential and the encrypted copy of its conversations, inbox, work and board kept on this phone are deleted. The Mac itself stays as it is.", name)
+    }
+
+    static func organisation(named name: String) -> String {
+        L10n.format("This device signs out of %@. Its credential and the encrypted copy of its conversations, inbox, work and board kept on this phone are deleted. Nothing is removed from the server.", name)
+    }
+
+    static func message(for installation: InstallationConnection) -> String {
+        installation.kind == .personalMac
+            ? personalMac(named: installation.displayName)
+            : organisation(named: installation.displayName)
     }
 }
 
