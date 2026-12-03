@@ -441,6 +441,172 @@ struct ConversationsFlowTests {
         #expect(firstPageReads(world) == 1)
     }
 
+    // MARK: - What waits, kept current (INV-2664)
+
+    /// The installation's inbox, over the same scripted server as its conversations.
+    private func makeInbox(_ server: ChatServer, store: InstallationStore, connectionId: String = "org-acme") -> InboxFlow {
+        InboxFlow(
+            connectionId: connectionId, store: store,
+            transportProvider: { server as any APITransport }, deviceId: { "dev-1" }, signer: nil
+        )
+    }
+
+    private func inboxReads(_ server: ChatServer) -> Int {
+        server.requests.filter { $0.method == "GET" && $0.path.hasPrefix("/api/v1/inbox") }.count
+    }
+
+    @Test("An item that arrived elsewhere or was answered elsewhere shows in the inbox as the events stream tells of it, once for a run of changes; other changes do not read it")
+    func inboxFollowsTheEventsStream() async throws {
+        let world = try makeWorld()
+        defer { try? FileManager.default.removeItem(at: world.root) }
+        world.server.conversations = [conversation(id: "c-1")]
+        world.server.inbox = [inboxItem("ap-1")]
+        let flow = makeFlow(world)
+        let inbox = makeInbox(world.server, store: world.store)
+        flow.keepInboxCurrent(inbox, refreshDelay: 0.02)
+        await inbox.load()
+        await flow.load()
+        await flow.watch()
+        defer { flow.unwatch() }
+        try await waitUntil { world.server.opened.count == 1 }
+        let stream = try #require(world.server.opened.last)
+        #expect(inbox.items.map(\.id) == ["approval:ap-1"])
+        #expect(inboxReads(world.server) == 1)
+
+        // Work and a message kept are not the inbox's: it stays as read.
+        await stream.push(changeEvent(change(11, .work, id: "w-1")))
+        await stream.push(changeEvent(change(12, .message, id: "m-1", conversation: "c-1")))
+        try await waitUntil { flow.durableSeq == 12 }
+        try await Task.sleep(for: .milliseconds(80))
+        #expect(inboxReads(world.server) == 1)
+
+        // One arrived elsewhere and one was answered elsewhere, in one run: read once, as the server has it.
+        world.server.inbox = [inboxItem("ap-2", title: "Deploy to production")]
+        await stream.push(changeEvent(change(13, .inbox, id: "approval:ap-2")))
+        await stream.push(changeEvent(change(14, .inbox, id: "approval:ap-1")))
+        try await waitUntil { inbox.items.map(\.id) == ["approval:ap-2"] }
+        try await Task.sleep(for: .milliseconds(80))
+        #expect(inboxReads(world.server) == 2, "once for the run")
+        #expect(try world.store.connection(byId: "org-acme")?.needsYouCount == 1, "the number the list of installations shows")
+        // The events stream is the one that was opened: nothing was restarted to read the inbox.
+        #expect(flow.watching)
+        #expect(world.server.requests.filter { $0.path == "/api/v1/events" }.count == 1)
+    }
+
+    @Test("Caught up from the ledger after a drop, the inbox is read again too; a ledger reset reads it, as everything is to be read anew")
+    func inboxFollowsCatchUpAndReset() async throws {
+        let world = try makeWorld()
+        defer { try? FileManager.default.removeItem(at: world.root) }
+        world.server.conversations = [conversation(id: "c-1")]
+        world.server.inbox = [inboxItem("ap-1")]
+        let flow = makeFlow(world)
+        let inbox = makeInbox(world.server, store: world.store)
+        flow.keepInboxCurrent(inbox, refreshDelay: 0.02)
+        await inbox.load()
+        await flow.load()
+        await flow.watch()
+        defer { flow.unwatch() }
+        try await waitUntil { world.server.opened.count == 1 }
+        let stream = try #require(world.server.opened.last)
+
+        // The stream dropped and the ledger was caught up from instead: an item arrived meanwhile,
+        // and no inbox change on the stream.
+        world.server.inbox = [inboxItem("ap-2"), inboxItem("ap-1")]
+        world.server.changes = [Changes(items: [change(21, .inbox, id: "approval:ap-2"), change(22, .conversation, id: "c-1")], durableSeq: 22, hasMore: false, reset: false)]
+        await flow.catchUp()
+        try await waitUntil { inbox.items.count == 2 }
+        try await Task.sleep(for: .milliseconds(80))
+        #expect(inboxReads(world.server) == 2)
+        #expect(inbox.items.map(\.id) == ["approval:ap-2", "approval:ap-1"])
+
+        // The ledger no longer reaches back: everything is to be read anew, the inbox with it.
+        world.server.inbox = [inboxItem("ap-3")]
+        await stream.push(ServerEvent(name: "reset", data: "{\"durableSeq\":900}"))
+        try await waitUntil { inbox.items.map(\.id) == ["approval:ap-3"] }
+        #expect(inboxReads(world.server) == 3)
+    }
+
+    @Test("An inbox page asked for before another reading of the inbox says nothing when it comes back")
+    func inboxRefreshYieldsToANewerReading() async throws {
+        let world = try makeWorld()
+        defer { try? FileManager.default.removeItem(at: world.root) }
+        world.server.conversations = [conversation(id: "c-1")]
+        world.server.inbox = [inboxItem("ap-1")]
+        let flow = makeFlow(world)
+        let inbox = makeInbox(world.server, store: world.store)
+        flow.keepInboxCurrent(inbox, refreshDelay: 0.02)
+        await inbox.load()
+        await flow.load()
+        await flow.watch()
+        defer { flow.unwatch() }
+        try await waitUntil { world.server.opened.count == 1 }
+        let stream = try #require(world.server.opened.last)
+
+        // A change arrives, the inbox is asked for — and the page is held on the way back.
+        let held = ChatGate()
+        world.server.holdNextInboxRead = held
+        world.server.inbox = [inboxItem("ap-2"), inboxItem("ap-1")]
+        await stream.push(changeEvent(change(13, .inbox, id: "approval:ap-2")))
+        await held.waitUntilArrived()
+
+        // Meanwhile the list is read again from its own screen, and the item is gone by then.
+        world.server.inbox = [inboxItem("ap-1")]
+        await inbox.load()
+        #expect(inbox.items.map(\.id) == ["approval:ap-1"])
+
+        // The held page comes back after it: it says nothing.
+        await held.release()
+        try await Task.sleep(for: .milliseconds(80))
+        #expect(inbox.items.map(\.id) == ["approval:ap-1"], "the older page does not overwrite the newer reading")
+        #expect(try world.store.connection(byId: "org-acme")?.needsYouCount == 1)
+    }
+
+    @Test("A change of one installation reads that installation's inbox and its count, not another's")
+    func inboxOfAnotherInstallationIsNotRead() async throws {
+        let acme = try makeWorld()
+        defer { try? FileManager.default.removeItem(at: acme.root) }
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let store = try InstallationStore(keychain: InMemoryKeychainStore(), rootDirectory: root)
+        try store.addConnection(InstallationConnection(
+            id: "org-globex", connId: "conn-globex", kind: .organisation,
+            displayName: "Globex", serverOriginOrRelayURL: "https://box.globex.example"
+        ))
+        let globex = World(server: ChatServer(), store: store, root: root)
+        acme.server.conversations = [conversation(id: "c-1")]
+        globex.server.conversations = [conversation(id: "c-9")]
+        acme.server.inbox = [inboxItem("ap-1")]
+        globex.server.inbox = [inboxItem("gx-1")]
+
+        let globexFlow = ConversationsFlow(
+            connectionId: "org-globex", store: store, transportProvider: { globex.server as any StreamingTransport },
+            reconnectDelay: { _ in 0 }
+        )
+        let acmeInbox = makeInbox(acme.server, store: acme.store)
+        let globexInbox = makeInbox(globex.server, store: store, connectionId: "org-globex")
+        let flow = makeFlow(acme)
+        flow.keepInboxCurrent(acmeInbox, refreshDelay: 0.02)
+        globexFlow.keepInboxCurrent(globexInbox, refreshDelay: 0.02)
+        await acmeInbox.load()
+        await globexInbox.load()
+        await flow.load()
+        await globexFlow.load()
+        await flow.watch()
+        await globexFlow.watch()
+        defer { flow.unwatch(); globexFlow.unwatch() }
+        try await waitUntil { acme.server.opened.count == 1 && globex.server.opened.count == 1 }
+
+        acme.server.inbox = [inboxItem("ap-2"), inboxItem("ap-1")]
+        await acme.server.opened[0].push(changeEvent(change(13, .inbox, id: "approval:ap-2")))
+        try await waitUntil { acmeInbox.items.count == 2 }
+        try await Task.sleep(for: .milliseconds(80))
+        #expect(inboxReads(acme.server) == 2)
+        #expect(inboxReads(globex.server) == 1, "the other installation's inbox is not read")
+        #expect(globexInbox.items.map(\.id) == ["approval:gx-1"])
+        #expect(try acme.store.connection(byId: "org-acme")?.needsYouCount == 2)
+        #expect(try store.connection(byId: "org-globex")?.needsYouCount == 1, "and its number is its own")
+    }
+
     @Test("A conversation's flow is one per conversation, with the list's word on whether it may be written")
     func children() async throws {
         let world = try makeWorld()

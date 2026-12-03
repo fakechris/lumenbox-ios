@@ -289,6 +289,12 @@ public final class PersonalMacFlow {
 
     // MARK: - Sessions
 
+    /// The count as the Mac's inbox was just read by its own flow (`InboxFlow`, `INV-2664`): the
+    /// same page's number, so the screens follow without a second reading.
+    public func adoptNeedsYouCount(_ count: Int) {
+        needsYouCount = count
+    }
+
     /// Reads what the Mac has waiting now, and writes it down with the count the list shows.
     public func refresh() async {
         // The pairing this asks about: an answer that comes back after it was unpaired or replaced

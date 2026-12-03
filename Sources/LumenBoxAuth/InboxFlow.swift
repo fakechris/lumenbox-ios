@@ -63,6 +63,12 @@ public final class InboxFlow {
     public private(set) var queued: Int = 0
     /// Which reading of the list stands (`load()`): a page asked for by an earlier one is dropped.
     private var generation = 0
+    /// What waits here as it was last written down, for `onCountChange`: told only when the number moves.
+    private var counted: Int?
+    /// Told, with the number, when what waits here changes count (`remember()`): the list of
+    /// installations shows it, whether the list was read from its own screen or kept current from
+    /// the installation's changes (`ConversationsFlow.keepInboxCurrent`, `INV-2664`).
+    public var onCountChange: (@MainActor (_ count: Int) -> Void)?
     /// The answers whose request is on its way (`act`), by `clientMessageId`: the queue already
     /// holds them, and `flushQueued` leaves them to the request that has them.
     private var inFlight: Set<String> = []
@@ -528,6 +534,10 @@ public final class InboxFlow {
         guard let offline = try? store.offlineStore(forConnectionId: connectionId) else { return }
         try? InboxCache.write(items, to: offline)
         try? store.setNeedsYouCount(items.count, forConnectionId: connectionId)
+        if counted != items.count {
+            counted = items.count
+            onCountChange?(items.count)
+        }
         queued = ownWaiting(offline).count
     }
 

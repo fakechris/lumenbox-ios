@@ -69,7 +69,8 @@ struct ConversationsScreen: View {
             guard !Task.isCancelled else { return }
             await flow.watch()
         }
-        .onDisappear { flow.unwatch() }
+        // The stream is the installation's while it is entered, not this screen's: it stays open
+        // when the person goes to read what waits (`INV-2664`).
         .refreshable { await flow.load() }
         // Back from the background: caught up from the ledger first.
         .onChange(of: scenePhase) { _, phase in

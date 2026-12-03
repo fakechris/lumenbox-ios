@@ -191,8 +191,21 @@ final class AppModel {
                 signer: signer
             )
         }
+        // The number what waits here comes to is the list of installations' too, from wherever the
+        // list was read (`INV-2664`).
+        let connectionId = connection.id
+        flow.onCountChange = { [weak self] count in self?.needsYouCountChanged(connectionId, count) }
         inboxes[key] = flow
         return flow
+    }
+
+    /// What waits in an installation changed count: the list of installations shows the new number,
+    /// and the personal Mac's own word on it follows, so its screens do too.
+    private func needsYouCountChanged(_ connectionId: String, _ count: Int) {
+        if connectionId == PersonalRelaySession.installationId {
+            personal.adoptNeedsYouCount(count)
+        }
+        reload()
     }
 
     private static func inboxKey(_ connection: InstallationConnection) -> String {
@@ -207,8 +220,31 @@ final class AppModel {
         if let flow = conversationLists[key] { return flow }
         forgetStaleFlows(for: connection, keeping: key)
         let flow = ConversationsFlow(connectionId: connection.id, store: store, transportProvider: streamingTransport(for: connection))
+        // The installation's changes are this flow's to read; its inbox is kept current from them.
+        flow.keepInboxCurrent(self.inbox(for: connection))
         conversationLists[key] = flow
         return flow
+    }
+
+    /// Reads the installation's changes (`GET /api/v1/events`) from the moment it is entered until it
+    /// is left, whichever of its screens is shown (`INV-2664`): what waits and the list of
+    /// conversations are kept current from them. The conversations screen watches the same stream;
+    /// a second call changes nothing.
+    func watchChanges(for connection: InstallationConnection) async {
+        await conversations(for: connection).watch()
+    }
+
+    func unwatchChanges(for connection: InstallationConnection) {
+        conversations(for: connection).unwatch()
+    }
+
+    /// The personal Mac's, the same way.
+    func watchPersonalChanges() async {
+        await personalConversations().watch()
+    }
+
+    func unwatchPersonalChanges() {
+        personalConversations().unwatch()
     }
 
     /// The board and the work of one installation (`BoardFlow`), with each deliverable's bytes for

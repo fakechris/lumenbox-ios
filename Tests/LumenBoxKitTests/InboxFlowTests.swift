@@ -223,6 +223,28 @@ struct InboxFlowTests {
         #expect(world.store.topLevelNeedsYouProjection().first?.needsYouCount == 2)
     }
 
+    @Test("The number of what waits is told as it changes, and only then: the list of installations shows it")
+    func countIsTold() async throws {
+        let world = try makeWorld()
+        defer { try? FileManager.default.removeItem(at: world.root) }
+        let flow = makeFlow(world)
+        var told: [Int] = []
+        flow.onCountChange = { told.append($0) }
+
+        world.server.inbox = [approval()]
+        await flow.load()
+        #expect(told == [1], "written down, and told")
+        #expect(try world.store.connection(byId: "org-acme")?.needsYouCount == 1)
+
+        await flow.load()
+        #expect(told == [1], "the same number is not news")
+
+        world.server.inbox = [approval(), question()]
+        await flow.load()
+        #expect(told == [1, 2])
+        #expect(try world.store.connection(byId: "org-acme")?.needsYouCount == 2)
+    }
+
     @Test("With nothing to reach, what was last read still shows; with nothing read, the reason")
     func offlineReading() async throws {
         let world = try makeWorld()
