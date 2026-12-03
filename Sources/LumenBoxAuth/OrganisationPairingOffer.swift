@@ -21,39 +21,28 @@ public struct OrganisationPairingOffer: Sendable, Equatable {
         self.code = code
     }
 
+    /// The link is read the way a discovery link is (`OrganisationLinkReading`, `INV-2662`): the
+    /// server is an `https` origin and nothing else, and the fragment is exactly `server` and `code`.
     public static func parse(_ uriString: String) throws -> OrganisationPairingOffer {
-        guard let components = URLComponents(string: uriString),
-            components.scheme == "lumenbox",
-            components.host == "pair",
-            let fragment = components.percentEncodedFragment,
-            !fragment.isEmpty
-        else { throw OrganisationPairingOfferError.malformed }
-        if let query = components.queryItems, !query.isEmpty {
+        guard let fragment = OrganisationLinkReading.fragment(of: uriString, host: "pair") else {
             throw OrganisationPairingOfferError.malformed
         }
-        // The fragment is parsed as a query would be, still encoded, so an encoded `&` or `%` in a
-        // value stays part of that value; the secret never was a query.
-        var parser = URLComponents()
-        parser.percentEncodedQuery = fragment
-        var values: [String: String] = [:]
-        for item in parser.queryItems ?? [] where values[item.name] == nil {
-            values[item.name] = item.value ?? ""
-        }
-        guard values["hostPub"] == nil, values["pairSecret"] == nil else {
+        if fragment.split(separator: "&", omittingEmptySubsequences: false)
+            .contains(where: { $0.hasPrefix("hostPub=") || $0.hasPrefix("pairSecret=") })
+        {
             throw OrganisationPairingOfferError.personalMacPairingCode
         }
-        guard let server = values["server"], let code = values["code"], !code.isEmpty,
-            let origin = URLComponents(string: server)
+        guard let values = OrganisationLinkReading.fields(of: fragment, allowing: ["server", "code"]),
+            let server = values["server"], let code = values["code"]
         else { throw OrganisationPairingOfferError.malformed }
-        guard origin.scheme?.lowercased() == "https", let host = origin.host, !host.isEmpty,
-            origin.user == nil, origin.password == nil, origin.query == nil, origin.fragment == nil,
-            origin.path.isEmpty || origin.path == "/"
-        else { throw OrganisationPairingOfferError.notHTTPS }
-        var normalized = origin
-        normalized.path = ""
-        normalized.scheme = "https"
-        guard let url = normalized.url else { throw OrganisationPairingOfferError.malformed }
-        return OrganisationPairingOffer(serverOrigin: url, code: code)
+        switch OrganisationLinkReading.origin(server) {
+        case .success(let serverOrigin):
+            return OrganisationPairingOffer(serverOrigin: serverOrigin, code: code)
+        case .failure(.notHTTPS):
+            throw OrganisationPairingOfferError.notHTTPS
+        case .failure(.notAnOrigin):
+            throw OrganisationPairingOfferError.malformed
+        }
     }
 }
 

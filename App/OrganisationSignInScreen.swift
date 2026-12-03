@@ -6,7 +6,8 @@ import SwiftUI
 /// the system's sign-in browser, and what came back. Everything it shows is `flow.phase`.
 struct OrganisationSignInScreen: View {
     @Bindable var flow: OrganisationSignInFlow
-    /// Set when the app was opened with the QR code a signed-in page showed.
+    /// Set when the person confirmed the QR code a signed-in page showed (`INV-2662`): this screen
+    /// opens with a code only after `OrganisationLinkConfirmationGate` let the link through.
     var pairing: OrganisationPairingOffer?
     let onSignedIn: () -> Void
 
@@ -55,6 +56,7 @@ struct OrganisationSignInScreen: View {
                 }
             }
         }
+        // The confirmed code is redeemed when the screen appears, once.
         .task(id: pairing) {
             if let pairing { await flow.signIn(with: pairing) }
         }

@@ -106,66 +106,126 @@ struct OrganisationDiscoveryOfferTests {
         }
     }
 
+    /// The organisation link a `lumenbox://` URI reads as.
+    private static func link(_ uri: String) throws -> OrganisationLink {
+        let route = try #require(InstallationLinkRoute.parse(uri, hasPersonalMac: true))
+        guard case .organisation(let link) = route else { throw OrganisationDiscoveryOfferError.malformed }
+        return link
+    }
+
     @Test("Confirmation consumes the destination once and ignores a mismatched destination")
     func confirmationIsOneShot() throws {
-        let offer = try OrganisationDiscoveryOffer.parse(
-            "lumenbox://org#server=https%3A%2F%2Forg.example"
-        )
-        let otherOffer = try OrganisationDiscoveryOffer.parse(
-            "lumenbox://org#server=https%3A%2F%2Fother.example"
-        )
-        var gate = OrganisationDiscoveryConfirmationGate()
+        let link = try Self.link("lumenbox://org#server=https%3A%2F%2Forg.example")
+        let otherLink = try Self.link("lumenbox://org#server=https%3A%2F%2Fother.example")
+        var gate = OrganisationLinkConfirmationGate()
 
-        gate.offer(offer)
-        #expect(gate.pendingOffer == offer)
-        #expect(gate.continueToSignIn(otherOffer) == nil)
-        #expect(gate.pendingOffer == offer)
-        #expect(gate.continueToSignIn(offer) == offer)
-        #expect(gate.pendingOffer == nil)
-        #expect(gate.continueToSignIn(offer) == nil)
+        gate.offer(link)
+        #expect(gate.pendingLink == link)
+        #expect(gate.continueToSignIn(otherLink) == nil)
+        #expect(gate.pendingLink == link)
+        #expect(gate.continueToSignIn(link) == link)
+        #expect(gate.pendingLink == nil)
+        #expect(gate.continueToSignIn(link) == nil)
     }
 
     @Test("Cancel clears only the matching pending destination and permits an explicit rescan")
     func cancellationAllowsRescan() throws {
-        let offer = try OrganisationDiscoveryOffer.parse(
-            "lumenbox://org#server=https%3A%2F%2Forg.example"
-        )
-        let otherOffer = try OrganisationDiscoveryOffer.parse(
-            "lumenbox://org#server=https%3A%2F%2Fother.example"
-        )
-        var gate = OrganisationDiscoveryConfirmationGate()
+        let link = try Self.link("lumenbox://org#server=https%3A%2F%2Forg.example")
+        let otherLink = try Self.link("lumenbox://org#server=https%3A%2F%2Fother.example")
+        var gate = OrganisationLinkConfirmationGate()
 
-        gate.offer(offer)
-        gate.cancel(otherOffer)
-        #expect(gate.pendingOffer == offer)
-        gate.cancel(offer)
-        #expect(gate.pendingOffer == nil)
-        #expect(gate.continueToSignIn(offer) == nil)
+        gate.offer(link)
+        gate.cancel(otherLink)
+        #expect(gate.pendingLink == link)
+        gate.cancel(link)
+        #expect(gate.pendingLink == nil)
+        #expect(gate.continueToSignIn(link) == nil)
 
-        let rescannedOffer = try OrganisationDiscoveryOffer.parse(
-            "lumenbox://org#server=https%3A%2F%2Forg.example"
-        )
-        gate.offer(rescannedOffer)
-        #expect(gate.continueToSignIn(rescannedOffer) == rescannedOffer)
+        let rescannedLink = try Self.link("lumenbox://org#server=https%3A%2F%2Forg.example")
+        gate.offer(rescannedLink)
+        #expect(gate.continueToSignIn(rescannedLink) == rescannedLink)
     }
 
-    @Test("App deep-link routing separates organisation discovery, organisation pairing, and personal Mac pairing (INV-2615)")
+    @Test("A pairing link passes the same gate: once, only as offered, and never on the server alone (INV-2662)")
+    func pairingConfirmationIsOneShot() throws {
+        let link = try Self.link("lumenbox://pair#server=https%3A%2F%2Forg.example&code=pair-code-1")
+        let otherLink = try Self.link("lumenbox://pair#server=https%3A%2F%2Forg.example&code=pair-code-2")
+        let discovery = try Self.link("lumenbox://org#server=https%3A%2F%2Forg.example")
+        #expect(discovery.serverOrigin == link.serverOrigin)
+        var gate = OrganisationLinkConfirmationGate()
+
+        gate.offer(link)
+        #expect(gate.continueToSignIn(otherLink) == nil)
+        #expect(gate.pendingLink == link)
+        gate.cancel(otherLink)
+        #expect(gate.pendingLink == link)
+        gate.cancel(link)
+        #expect(gate.continueToSignIn(link) == nil)
+
+        // A link offered while another waits replaces it: the earlier one no longer continues.
+        gate.offer(link)
+        gate.offer(otherLink)
+        #expect(gate.continueToSignIn(link) == nil)
+        guard case .pairing(let offer) = gate.continueToSignIn(otherLink) else {
+            Issue.record("Continuing the offered pairing link hands it over")
+            return
+        }
+        #expect(offer.code == "pair-code-2")
+
+        // Confirming the server a discovery link names lets no code through.
+        gate.offer(discovery)
+        #expect(gate.continueToSignIn(link) == nil)
+        #expect(gate.pendingLink == discovery)
+    }
+
+    @Test("Both organisation links refuse the same server, and read the same server alike (INV-2662)")
+    func bothKindsReadTheServerAlike() throws {
+        let refused = [
+            "HTTP": "http%3A%2F%2Forg.example",
+            "no scheme": "org.example",
+            "userinfo": "https%3A%2F%2Fuser%3Asecret%40org.example",
+            "path": "https%3A%2F%2Forg.example%2Fteam",
+            "query": "https%3A%2F%2Forg.example%3Fcode%3Dpairing-code",
+            "fragment": "https%3A%2F%2Forg.example%23invite",
+            "port out of range": "https%3A%2F%2Forg.example%3A0",
+            "invalid percent escape": "https%3A%2F%2Forg.example%XZ",
+            "empty": "",
+        ]
+
+        for (reason, server) in refused {
+            #expect(throws: OrganisationDiscoveryOfferError.self, "discovery: \(reason)") {
+                _ = try OrganisationDiscoveryOffer.parse("lumenbox://org#server=\(server)")
+            }
+            #expect(throws: OrganisationPairingOfferError.self, "pairing: \(reason)") {
+                _ = try OrganisationPairingOffer.parse("lumenbox://pair#server=\(server)&code=pair-code-1")
+            }
+        }
+
+        let server = "https%3A%2F%2FOrg.Example%3A8443%2F"
+        let asDiscovery = try OrganisationDiscoveryOffer.parse("lumenbox://org#server=\(server)")
+        let asPairing = try OrganisationPairingOffer.parse("lumenbox://pair#server=\(server)&code=pair-code-1")
+        #expect(asDiscovery.serverOrigin == asPairing.serverOrigin)
+        #expect(asPairing.serverOrigin.absoluteString == "https://org.example:8443")
+        #expect(OrganisationInstallation.identity(of: asDiscovery.serverOrigin) == OrganisationInstallation.identity(of: asPairing.serverOrigin))
+    }
+
+    @Test("App deep-link routing separates organisation links, which wait for confirmation, from personal Mac pairing (INV-2615, INV-2662)")
     func installationLinkRouting() throws {
-        // 1. Credential-free organisation discovery QR routes to .organisationDiscovery regardless of personal Mac state.
+        // 1. Credential-free organisation discovery QR routes to .organisation(.discovery) regardless of personal Mac state.
         let discoveryURI = "lumenbox://org#server=https%3A%2F%2FOrg.Example:8443%2F"
         let expectedDiscovery = try OrganisationDiscoveryOffer.parse(discoveryURI)
-        #expect(InstallationLinkRoute.parse(discoveryURI, hasPersonalMac: false) == .organisationDiscovery(expectedDiscovery))
-        #expect(InstallationLinkRoute.parse(discoveryURI, hasPersonalMac: true) == .organisationDiscovery(expectedDiscovery))
+        #expect(InstallationLinkRoute.parse(discoveryURI, hasPersonalMac: false) == .organisation(.discovery(expectedDiscovery)))
+        #expect(InstallationLinkRoute.parse(discoveryURI, hasPersonalMac: true) == .organisation(.discovery(expectedDiscovery)))
 
         // 2. Invalid or credential-bearing lumenbox://org links are rejected and never fall through.
         #expect(InstallationLinkRoute.parse("lumenbox://org#server=https%3A%2F%2Forg.example&code=secret", hasPersonalMac: false) == nil)
         #expect(InstallationLinkRoute.parse("lumenbox://org#server=http%3A%2F%2Forg.example", hasPersonalMac: false) == nil)
 
-        // 3. Credential-bearing organisation pairing QR stays routed to .organisationPairing.
+        // 3. The organisation pairing QR routes to .organisation(.pairing) too — to be confirmed, not redeemed.
         let orgPairURI = "lumenbox://pair#server=https%3A%2F%2Fbox.example.com&code=pair_code_123"
         let expectedOrgPair = try OrganisationPairingOffer.parse(orgPairURI)
-        #expect(InstallationLinkRoute.parse(orgPairURI, hasPersonalMac: false) == .organisationPairing(expectedOrgPair))
-        #expect(InstallationLinkRoute.parse(orgPairURI, hasPersonalMac: true) == .organisationPairing(expectedOrgPair))
+        #expect(InstallationLinkRoute.parse(orgPairURI, hasPersonalMac: false) == .organisation(.pairing(expectedOrgPair)))
+        #expect(InstallationLinkRoute.parse(orgPairURI, hasPersonalMac: true) == .organisation(.pairing(expectedOrgPair)))
 
         // 4. Personal Mac pairing QR routes only when no personal Mac is paired yet.
         let hostPub = Data(repeating: 0x11, count: 32).base64EncodedString()

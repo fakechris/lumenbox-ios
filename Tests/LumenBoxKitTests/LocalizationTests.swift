@@ -94,6 +94,8 @@ struct LocalizationTests {
 
     private struct Catalog {
         let keys: Set<String>
+        /// What each key says in Simplified Chinese.
+        let chinese: [String: String]
         /// Keys whose Simplified Chinese is missing or empty.
         let withoutChinese: [String]
 
@@ -101,13 +103,16 @@ struct LocalizationTests {
             let root = try #require(json as? [String: Any])
             let strings = try #require(root["strings"] as? [String: Any])
             var without: [String] = []
+            var chinese: [String: String] = [:]
             for (key, entry) in strings {
                 let localizations = (entry as? [String: Any])?["localizations"] as? [String: Any]
                 let unit = (localizations?["zh-Hans"] as? [String: Any])?["stringUnit"] as? [String: Any]
                 let value = (unit?["value"] as? String) ?? ""
+                chinese[key] = value
                 if value.isEmpty { without.append(key) }
             }
             keys = Set(strings.keys)
+            self.chinese = chinese
             withoutChinese = without.sorted()
         }
     }
@@ -145,6 +150,26 @@ struct LocalizationTests {
         let (shown, _) = try Self.sentences()
         let stale = catalog.keys.filter { !shown.contains($0) }.sorted()
         #expect(stale.isEmpty, "in the catalog but nowhere in the app: \(stale)")
+    }
+
+    @Test("The organisation link confirmation says what it opens and that it grants nothing, in both languages (INV-2662)")
+    func organisationLinkConfirmation() throws {
+        let catalog = try Self.catalog()
+        let sources = try Self.sources()
+        let code = try #require(sources.first { $0.file == "LumenBoxApp.swift" }?.code)
+        // One sentence per kind of organisation link: the discovery QR, and the pairing QR.
+        let sentences = try Self.matches("Text\\(\\s*\"(This QR code carries[^\"]*)\"", in: code)
+        #expect(sentences.count == 2)
+
+        for sentence in sentences {
+            #expect(sentence.contains("server address"), "\(sentence)")
+            #expect(sentence.contains("organisation sign-in"), "\(sentence)")
+            #expect(sentence.contains("grants no"), "\(sentence)")
+            let chinese = try #require(catalog.chinese[sentence], "not in the catalog: \(sentence)")
+            #expect(chinese.contains("服务器地址"), "\(chinese)")
+            #expect(chinese.contains("组织登录"), "\(chinese)")
+            #expect(chinese.contains("不授予"), "\(chinese)")
+        }
     }
 
     @Test("The camera and Face ID prompts have Simplified Chinese")

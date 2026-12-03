@@ -55,13 +55,14 @@ struct InstallationsRootView: View {
     @State private var signInSheet: SignInSheet?
     @State private var pairingMac = false
     @State private var removing: InstallationConnection?
-    @State private var discoveryGate = OrganisationDiscoveryConfirmationGate()
-    @State private var confirmingDiscovery: DiscoverySheet?
-    @State private var handedOffOrigin: URL?
+    @State private var linkGate = OrganisationLinkConfirmationGate()
+    @State private var confirmingLink: LinkSheet?
+    /// The link the person continued: sign-in opens with it once the confirmation sheet has gone.
+    @State private var handedOff: OrganisationLink?
 
-    private struct DiscoverySheet: Identifiable {
+    private struct LinkSheet: Identifiable {
         let id = UUID()
-        let offer: OrganisationDiscoveryOffer
+        let link: OrganisationLink
     }
 
     private var hasPersonalMac: Bool {
@@ -133,29 +134,29 @@ struct InstallationsRootView: View {
                     }
                 }
             }
-            .sheet(item: $confirmingDiscovery, onDismiss: {
-                if let origin = handedOffOrigin {
-                    handedOffOrigin = nil
-                    signInSheet = SignInSheet(flow: model.makeFlow(initialAddress: origin.absoluteString))
+            .sheet(item: $confirmingLink, onDismiss: {
+                if let link = handedOff {
+                    handedOff = nil
+                    signInSheet = opening(link)
                 }
             }) { sheet in
                 NavigationStack {
-                    OrganisationDiscoveryConfirmSheet(
-                        offer: sheet.offer,
+                    OrganisationLinkConfirmSheet(
+                        link: sheet.link,
                         onCancel: {
-                            discoveryGate.cancel(sheet.offer)
-                            confirmingDiscovery = nil
+                            linkGate.cancel(sheet.link)
+                            confirmingLink = nil
                         },
                         onContinue: {
-                            if let confirmed = discoveryGate.continueToSignIn(sheet.offer) {
-                                handedOffOrigin = confirmed.serverOrigin
+                            if let confirmed = linkGate.continueToSignIn(sheet.link) {
+                                handedOff = confirmed
                             }
-                            confirmingDiscovery = nil
+                            confirmingLink = nil
                         }
                     )
                     .onDisappear {
-                        if handedOffOrigin == nil {
-                            discoveryGate.cancel(sheet.offer)
+                        if handedOff == nil {
+                            linkGate.cancel(sheet.link)
                         }
                     }
                 }
@@ -183,16 +184,14 @@ struct InstallationsRootView: View {
                 model.reload()
             }
             .onOpenURL { url in
-                // `lumenbox://pair#…` opens organisation pairing sign-in or personal Mac pairing
-                // confirmation; `lumenbox://org#server=…` asks the person to confirm the HTTPS
-                // destination before pre-filling the existing organisation sign-in screen.
+                // `lumenbox://pair#server=…&code=…` and `lumenbox://org#server=…` are confirmed
+                // once before sign-in opens with that server; `lumenbox://pair#hostPub=…` opens
+                // personal Mac pairing, which asks on its own.
                 switch model.open(url) {
-                case .organisation(let sheet):
-                    signInSheet = sheet
-                case .organisationDiscovery(let offer):
-                    handedOffOrigin = nil
-                    discoveryGate.offer(offer)
-                    confirmingDiscovery = DiscoverySheet(offer: offer)
+                case .organisation(let link):
+                    handedOff = nil
+                    linkGate.offer(link)
+                    confirmingLink = LinkSheet(link: link)
                 case .personalMac(let link):
                     pairingMac = true
                     Task { await model.personal.scan(link) }
@@ -201,6 +200,14 @@ struct InstallationsRootView: View {
                 }
             }
         }
+    }
+
+    /// Sign-in as a confirmed link opens it: the server pre-filled, and the code to redeem if the
+    /// link carries one. Nothing is contacted until the sign-in screen runs with it.
+    private func opening(_ link: OrganisationLink) -> SignInSheet {
+        var sheet = SignInSheet(flow: model.makeFlow(initialAddress: link.serverOrigin.absoluteString))
+        if case .pairing(let offer) = link { sheet.pairing = offer }
+        return sheet
     }
 
     /// An installation as the list shows it (`docs/95 §4`, `docs/110 §0.2`): its name, how it is
@@ -251,21 +258,21 @@ struct InstallationsRootView: View {
     }
 }
 
-/// One-shot confirmation for a credential-free organisation server discovery QR
-/// (`lumenbox://org#server=<origin>`, `INV-2615`). Nothing is contacted until the person confirms
-/// and then submits the pre-filled address in `OrganisationSignInScreen`.
-private struct OrganisationDiscoveryConfirmSheet: View {
-    let offer: OrganisationDiscoveryOffer
+/// One-shot confirmation for an organisation link the app was opened with (`INV-2615`,
+/// `INV-2662`): the server it names, and that continuing opens organisation sign-in there — with
+/// the address pre-filled, or with the code the link carries. Nothing is contacted before that.
+private struct OrganisationLinkConfirmSheet: View {
+    let link: OrganisationLink
     let onCancel: () -> Void
     let onContinue: () -> Void
 
     var body: some View {
         Form {
             Section {
-                Text(offer.serverOrigin.absoluteString)
+                Text(link.serverOrigin.absoluteString)
                     .font(.body.monospaced())
                     .textSelection(.enabled)
-                Text("This QR code carries only a server address and grants no access on its own. Continue to open organisation sign-in with this address pre-filled.")
+                explanation
                     .font(.footnote)
                     .foregroundStyle(.secondary)
             } header: {
@@ -282,6 +289,16 @@ private struct OrganisationDiscoveryConfirmSheet: View {
             ToolbarItem(placement: .cancellationAction) {
                 Button("Cancel", action: onCancel)
             }
+        }
+    }
+
+    @ViewBuilder
+    private var explanation: some View {
+        switch link {
+        case .discovery:
+            Text("This QR code carries only a server address and grants no access on its own. Continue to open organisation sign-in with this address pre-filled.")
+        case .pairing:
+            Text("This QR code carries a server address and a pairing code. Continue to open organisation sign-in at this server and sign in with the code. It grants no membership on its own.")
         }
     }
 }

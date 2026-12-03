@@ -314,6 +314,33 @@ struct DeviceAuthTests {
         }
     }
 
+    @Test("A pairing link is exactly a server and a code in a link that carries nothing else, like a discovery link (INV-2662)")
+    func pairingLinkRefusesEverythingElse() {
+        let server = "https%3A%2F%2Forg.example.test"
+        let invalid = [
+            "extra field": "lumenbox://pair#server=\(server)&code=abc&exp=4102444800",
+            "identity field": "lumenbox://pair#server=\(server)&code=abc&identity=member-1",
+            "duplicate code": "lumenbox://pair#server=\(server)&code=abc&code=def",
+            "duplicate server": "lumenbox://pair#server=\(server)&server=https%3A%2F%2Fother.example&code=abc",
+            "empty code": "lumenbox://pair#server=\(server)&code=",
+            "empty field": "lumenbox://pair#server=\(server)&code=abc&",
+            "empty name": "lumenbox://pair#server=\(server)&code=abc&=value",
+            "no separator": "lumenbox://pair#servercode",
+            "empty fragment": "lumenbox://pair#",
+            "outer path": "lumenbox://pair/pair#server=\(server)&code=abc",
+            "outer userinfo": "lumenbox://member@pair#server=\(server)&code=abc",
+            "outer port": "lumenbox://pair:443#server=\(server)&code=abc",
+        ]
+
+        for (reason, uri) in invalid {
+            #expect(throws: OrganisationPairingOfferError.self, "\(reason)") {
+                _ = try OrganisationPairingOffer.parse(uri)
+            }
+            // Refused as a pairing link, it is no other route either: nothing opens for it.
+            #expect(InstallationLinkRoute.parse(uri, hasPersonalMac: false) == nil, "\(reason)")
+        }
+    }
+
     @Test("What a person typed becomes the organisation's origin")
     func serverOriginFromTypedAddress() {
         func origin(_ address: String) -> String? {
