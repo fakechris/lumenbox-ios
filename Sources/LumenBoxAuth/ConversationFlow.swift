@@ -16,6 +16,10 @@ import Observation
 ///   it reconnects — and at each turn's end, and whenever the server says it kept a message — the
 ///   record's newest page is read again and merged by id. What came off the stream stands in for
 ///   the message that keeps it until the server says that message is kept.
+/// - Each time the stream opens the server says first which turn is running (`turn_snapshot`), and
+///   each event says which turn it is of (`turnId`; `INV-2663`). So a turn still under way across a
+///   dropped line is shown with what was said in between missing, and a turn that ended while the
+///   line was down gives way to the record instead of staying as a half answer under a Stop button.
 /// - A message sent from here is queued with its `clientMessageId` as its `Idempotency-Key` before
 ///   it is sent, and acknowledged once the server took it; one that could not be sent stays and goes
 ///   later under the same key, so it is one message to the server whatever happens on the way. A
@@ -58,6 +62,13 @@ public final class ConversationFlow {
         public var text = ""
         public var steps: [Step] = []
         public var running = false
+        /// The turn these words are from, as the server names it: the stream's `turn_snapshot` when
+        /// it opens onto a turn, the `turn` that starts one, or the first event of it that says.
+        /// A server that does not name its turns leaves it nil, and every event is taken as its word.
+        public var turnId: String?
+        /// The stream opened onto this turn, or came back to it after a drop: what was said before
+        /// is not here. The record has it once the turn's message is kept, which is why this is said.
+        public var missedWords = false
 
         public init() {}
     }
@@ -72,6 +83,9 @@ public final class ConversationFlow {
     public private(set) var echoes: [Message] = []
     public private(set) var pending: [Pending] = []
     public private(set) var live = Live()
+    /// The stand-ins whose words are known to be incomplete (`Live.missedWords`), for as long as
+    /// they stand: the note the live words carried stays with them until the record replaces them.
+    public private(set) var incompleteStandIns: Set<String> = []
     public private(set) var streaming = false
     /// Whether the conversation's live SSE stream is currently open and reachable.
     /// Immediately flips to `false` when the stream drops, fails, or stops so honest working
@@ -241,6 +255,9 @@ public final class ConversationFlow {
             hasOlder = page.nextCursor != nil
         }
         echoes.removeAll { fetchedIds.contains($0.id) }
+        if !incompleteStandIns.isEmpty {
+            incompleteStandIns.formIntersection(Set(messages.map(\.id)))
+        }
         remember()
     }
 
@@ -256,6 +273,7 @@ public final class ConversationFlow {
         messages = []
         echoes = []
         pending = []
+        incompleteStandIns = []
         // The stream is not the person's to read either: its run ends here, whatever was reading
         // it — a catch-up page still on its way finds its run over and says nothing (`INV-2281`).
         endStreamRun()
@@ -476,13 +494,17 @@ public final class ConversationFlow {
               let change = try? JSONDecoder().decode(ConversationEvent.self, from: data)
         else { return .none }
         switch change.kind {
+        case .known(.turnSnapshot):
+            guard let snapshot = change.turnSnapshot else { break }
+            opened(into: snapshot)
         case .known(.text):
-            if let delta = change.text?.delta {
-                live.text += delta
-                live.running = true
-            }
+            guard let text = change.text, isOfTheTurn(text.turnId) else { break }
+            live.turnId = text.turnId ?? live.turnId
+            live.text += text.delta
+            live.running = true
         case .known(.step):
-            guard let step = change.step else { break }
+            guard let step = change.step, isOfTheTurn(step.turnId) else { break }
+            live.turnId = step.turnId ?? live.turnId
             live.running = true
             switch step.state {
             case .known(.started):
@@ -499,9 +521,15 @@ public final class ConversationFlow {
             guard let turn = change.turn else { break }
             switch turn.state {
             case .known(.started):
-                live = Live()
+                // A turn beginning is a clean page — unless it is the one already under way, as the
+                // snapshot named it: then its words stand and what was said before is still missing.
+                if turn.turnId == nil || turn.turnId != live.turnId {
+                    live = Live()
+                    live.turnId = turn.turnId
+                }
                 live.running = true
             case .known(.ended), .known(.failed), .known(.stopped):
+                guard isOfTheTurn(turn.turnId) else { break }
                 live.running = false
                 return .turnEnded
             case .other:
@@ -522,23 +550,56 @@ public final class ConversationFlow {
         return .none
     }
 
+    /// The stream opened, and the server says which turn is running: its `turn_snapshot` is the
+    /// first event each time (`INV-2600`). What was under way when the stream dropped stands only
+    /// if it is that same turn, and then with what was said in between missing, which is said. A
+    /// turn that ended while the line was down gives way — the record, read just now, has what was
+    /// kept — and a turn that started gives its id, so the Stop button and the working word are
+    /// true from the first moment, not from the first event after them.
+    private func opened(into snapshot: StreamTurnSnapshot) {
+        if let active = snapshot.activeTurnId, active == live.turnId {
+            live.running = true
+            live.missedWords = true
+            return
+        }
+        live = Live()
+        if let active = snapshot.activeTurnId {
+            live.turnId = active
+            live.running = true
+            live.missedWords = true
+        }
+    }
+
+    /// Whether an event that says which turn it is of (`turnId`) is of the turn under way. An event
+    /// that names none is taken as the server's word, and so is every event while no turn is named
+    /// here: a server that does not name its turns is still read. One that names another turn came
+    /// late, after its turn gave way to this one, and is not shown.
+    private func isOfTheTurn(_ turnId: String?) -> Bool {
+        turnId == nil || live.turnId == nil || turnId == live.turnId
+    }
+
     /// A turn ended: what came off the stream stands in for the message that keeps it, until the
     /// server says that message is kept; the record is read again meanwhile, even when nothing
-    /// streamed (e.g. a card or error status kept by the server).
+    /// streamed (e.g. a card or error status kept by the server). A stand-in whose words are known
+    /// to be incomplete keeps saying so for as long as it stands.
     private func settle(run number: Int) async {
         guard streaming, number == run else { return }
         let shown = live
         live = Live()
         if !shown.text.isEmpty || !shown.steps.isEmpty {
             standInBaselineIds = Set(messages.filter { !$0.id.hasPrefix(Self.standInPrefix) }.map(\.id))
-            messages.append(Message(
+            let standIn = Message(
                 id: Self.standInPrefix + UUID().uuidString,
                 conversationId: conversationId,
                 kind: .known(.agent),
                 at: Self.timestamp(now()),
                 text: shown.text,
                 steps: shown.steps.isEmpty ? nil : shown.steps.map(\.phrase)
-            ))
+            )
+            messages.append(standIn)
+            if shown.missedWords, !shown.text.isEmpty {
+                incompleteStandIns.insert(standIn.id)
+            }
         }
         do {
             try await refreshNewest(expectedGeneration: nil, expectedRun: number)

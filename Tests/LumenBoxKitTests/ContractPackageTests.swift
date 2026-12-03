@@ -165,6 +165,7 @@ struct ContractPackageTests {
         "Conversation": .model(Conversation.self), "ConversationEvent": .model(ConversationEvent.self),
         "ConversationPage": .model(ConversationPage.self), "Credential": .model(Credential.self),
         "DecisionAck": .model(DecisionAck.self), "Deliverable": .model(Deliverable.self), "DeliverableRef": .model(DeliverableRef.self),
+        "DesktopClipboardRequest": .model(DesktopClipboardRequest.self), "DesktopClipboardResult": .model(DesktopClipboardResult.self),
         "DesktopTicket": .model(DesktopTicket.self), "DesktopTicketRequest": .model(DesktopTicketRequest.self),
         "Device": .model(Device.self), "DeviceEnded": .model(DeviceEnded.self), "DevicePage": .model(DevicePage.self),
         "DevicePairing": .model(DevicePairingRequest.self), "DevicePush": .model(DevicePush.self),
@@ -178,9 +179,10 @@ struct ContractPackageTests {
         "MessageQuestion": .model(MessageQuestion.self), "MessageSent": .model(MessageSent.self), "Meta": .model(ServerMeta.self),
         "Notification": .model(NotificationSummary.self), "NotificationWork": .model(NotificationWork.self),
         "OAuthExchange": .model(OAuthExchangeRequest.self), "OAuthStart": .model(OAuthStartRequest.self),
-        "OAuthStarted": .model(OAuthStarted.self), "SendMessage": .model(SendMessage.self), "ServiceView": .model(ServiceView.self),
-        "StepUpProof": .model(StepUpProof.self), "StreamMessage": .model(StreamMessage.self), "StreamStep": .model(StreamStep.self),
-        "StreamText": .model(StreamText.self), "StreamTurn": .model(StreamTurn.self), "TokenRefresh": .model(TokenRefreshRequest.self),
+        "OAuthStarted": .model(OAuthStarted.self), "SendMessage": .model(SendMessage.self), "SendNow": .model(SendNow.self),
+        "ServiceView": .model(ServiceView.self), "StepUpProof": .model(StepUpProof.self), "StreamMessage": .model(StreamMessage.self),
+        "StreamStep": .model(StreamStep.self), "StreamText": .model(StreamText.self), "StreamTurn": .model(StreamTurn.self),
+        "StreamTurnSnapshot": .model(StreamTurnSnapshot.self), "TokenRefresh": .model(TokenRefreshRequest.self),
         "TurnStop": .model(TurnStop.self), "Upload": .model(Upload.self), "Work": .model(Work.self),
         "WorkChange": .model(WorkChange.self), "WorkChangePage": .model(WorkChangePage.self), "WorkDecision": .model(WorkDecision.self),
         "WorkPage": .model(WorkPage.self)
@@ -200,7 +202,8 @@ struct ContractPackageTests {
         "WorkDecision": { try encodedJSON(WorkDecision(decision: .known(.putOff), until: "2026-12-01T09:00:00Z", note: "After the launch")) },
         "SendMessage": { try encodedJSON(SendMessage(clientMessageId: "0b8f3c1e-5f6f-4b1f-9a1e-6f4f1c2d3e4a", text: "Ship it", attachmentIds: ["up_1"])) },
         "CardAction": { try encodedJSON(CardAction(clientMessageId: "0b8f3c1e-5f6f-4b1f-9a1e-6f4f1c2d3e4b", surfaceId: "s_1", action: "approve", contextJson: #"{"id":"t1"}"#)) },
-        "DesktopTicketRequest": { try encodedJSON(DesktopTicketRequest(mode: .known(.view))) }
+        "DesktopTicketRequest": { try encodedJSON(DesktopTicketRequest(mode: .known(.view))) },
+        "DesktopClipboardRequest": { try encodedJSON(DesktopClipboardRequest(text: "Ship it", paste: true)) }
         ]
     }
 
@@ -251,7 +254,7 @@ struct ContractPackageTests {
             }
         }
         let shown = Set(manifest.files.compactMap { $0.role == "error" ? $0.code : nil })
-        #expect(shown.count == 37, "the package's error examples: \(shown.count)")
+        #expect(shown.count == 39, "the package's error examples: \(shown.count)")
     }
 
     @Test("Every schema, every request body and every answer of the document has a model")
@@ -261,7 +264,7 @@ struct ContractPackageTests {
 
         var requestSchemas: Set<String> = []
         var answerSchemas: Set<String> = []
-        #expect(contract.operations.count == 35)
+        #expect(contract.operations.count == 37)
         for operation in contract.operations {
             let schemas = contract.jsonSchemas(of: operation.operation)
             requestSchemas.formUnion(schemas.requests)
@@ -296,11 +299,11 @@ struct ContractPackageTests {
             let kept = try reader.writtenBack(data)
             #expect(mismatches(kept, schema, in: contract, at: schemaName).isEmpty, "\(file.path)")
         }
-        // 32 answers, 37 errors, 4 stream events and 37 as a newer server sends them.
+        // 34 answers, 39 errors, 5 stream events and 40 as a newer server sends them.
         var byRole: [String: Int] = [:]
         for file in manifest.files { byRole[file.role, default: 0] += 1 }
-        #expect(byRole == ["openapi": 1, "response": 32, "error": 37, "event": 4, "forward-compat": 37, "vectors": 4])
-        #expect(count == 110, "the package grew or shrank: \(count) examples")
+        #expect(byRole == ["openapi": 1, "response": 34, "error": 39, "event": 5, "forward-compat": 40, "vectors": 4])
+        #expect(count == 118, "the package grew or shrank: \(count) examples")
     }
 
     @Test("An answer from a newer server still reads, with its unknown values kept as they came")
@@ -324,7 +327,9 @@ struct ContractPackageTests {
         #expect(tokens.accessToken.hasPrefix("lbxd_"))
 
         let meta = try newer(ServerMeta.self, "getMeta")
-        #expect(meta.api == "1.7")
+        #expect(meta.api == "1.11")
+        // The build names the server that answered; a field of it this client does not know is dropped.
+        #expect(meta.build == ServerBuild(version: "0.4.19", commit: "dd86568f"))
         #expect(meta.installation.mode == .other("added-later"))
         #expect(meta.capabilities.contains("listInbox"))
         // A value this client was not built with is never a failure, and never one of the known ones.
@@ -377,6 +382,17 @@ struct ContractPackageTests {
         #expect(turn.kind == .other("added-later"))
         #expect(turn.turn?.state == .other("added-later"))
         #expect(try newer(ConversationEvent.self, "streamConversation.text").kind == .other("added-later"))
+        // A snapshot from a newer server: no turn to name reads as idle, never as a failure.
+        let snapshot = try newer(ConversationEvent.self, "streamConversation.turn_snapshot")
+        #expect(snapshot.kind == .other("added-later"))
+        #expect(snapshot.turnSnapshot == StreamTurnSnapshot())
+        #expect(snapshot.turnSnapshot?.isRunning == false)
+        let sentNow = try newer(SendNow.self, "sendNow")
+        #expect(sentNow.messageId.hasPrefix("T0"))
+        #expect(sentNow.conversationId.hasPrefix("c_"))
+        let pasted = try newer(DesktopClipboardResult.self, "desktopClipboard")
+        #expect(pasted.text == "Text from the phone")
+        #expect(pasted.pasted == true)
     }
 
     @Test("The server's own answers mean what the client reads in them")
@@ -433,7 +449,16 @@ struct ContractPackageTests {
         #expect(try answer(TurnStop.self, "stopTurn").stopped)
         #expect(try answer(Upload.self, "uploadFile").kind == .known(.image))
         #expect(try answer(Deliverable.self, "getDeliverable").sha256.count == 64)
-        #expect(try answer(ServerMeta.self, "getMeta").api == "1.7")
+        #expect(try answer(ServerMeta.self, "getMeta").api == "1.11")
+        #expect(try answer(ServerMeta.self, "getMeta").build?.commit == "dd86568f")
+        // What the server may be asked of, as it names it: the two operations contract 1.11 added.
+        #expect(try answer(ServerMeta.self, "getMeta").capabilities.contains("sendNow"))
+        #expect(try answer(ServerMeta.self, "getMeta").capabilities.contains("desktopClipboard"))
+        let sendNow = try answer(SendNow.self, "sendNow")
+        let listed = try answer(ConversationPage.self, "listConversations").items[0]
+        #expect(sendNow.conversationId == listed.id, "the conversation the message is queued in")
+        let clipboard = try answer(DesktopClipboardResult.self, "desktopClipboard")
+        #expect(clipboard.text == "Text from the phone" && clipboard.pasted == true)
         #expect(try answer(Me.self, "getMe").credential.kind == .known(.personal))
         let messages = try answer(MessagePage.self, "listMessages").items
         #expect(messages.map(\.kind.rawValue) == ["person", "agent"])
@@ -458,6 +483,15 @@ struct ContractPackageTests {
         let message = try event("message")
         #expect(message.kind == .known(.message))
         #expect(message.message?.id == "m_mDa0Hxjb6erzy2qHN5gQN8")
+        // The stream's first event: no turn is running, and nothing else is on it.
+        let snapshot = try event("turn_snapshot")
+        #expect(snapshot.kind == .known(.turnSnapshot))
+        #expect(snapshot.turnSnapshot?.activeTurnId == nil)
+        #expect(snapshot.text == nil && snapshot.turn == nil && snapshot.step == nil)
+        // An event names its turn beside what it carries, and one that names none still reads.
+        #expect(text.text?.turnId == nil && turn.turn?.turnId == nil)
+        let withTurn = try JSONDecoder().decode(ConversationEvent.self, from: Data(#"{"kind":"text","text":{"delta":"Done.","turnId":"t_1"}}"#.utf8))
+        #expect(withTurn.text?.turnId == "t_1")
     }
 
     @Test("Requests carry exactly the fields the server names, and meet their rules")
@@ -567,6 +601,14 @@ struct ContractPackageTests {
         #expect(Set(stop.keys) == ["decision"])
         // Nothing asked for is an empty body: `view` is the only mode, and the default.
         #expect(try encodedJSON(DesktopTicketRequest()).isEmpty)
+        // To read the desktop's clipboard is to send nothing; to clear it is to send an empty string,
+        // which is not the same request (`DesktopClipboardRequest`).
+        #expect(try encodedJSON(DesktopClipboardRequest()).isEmpty)
+        let cleared = try encodedJSON(DesktopClipboardRequest(text: ""))
+        #expect(Set(cleared.keys) == ["text"])
+        let written = try Self.requests["DesktopClipboardRequest"]!()
+        expectSendable(Array(written.keys), as: "DesktopClipboardRequest")
+        #expect(written["text"] as? String == "Ship it" && written["paste"] as? Bool == true)
     }
 
     @Test("Times are read to the second, and with a fraction")

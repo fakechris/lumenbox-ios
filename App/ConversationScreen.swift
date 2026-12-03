@@ -269,7 +269,7 @@ struct ConversationScreen: View {
                     .id("proc:live")
             }
             if !liveProcess.visibleText.isEmpty {
-                AgentWordsView(text: liveProcess.visibleText, files: nil, from: nil)
+                AgentWordsView(text: liveProcess.visibleText, files: nil, from: nil, incomplete: flow.live.missedWords)
                     .id("live:text")
             }
             ForEach(flow.pending) { pending in
@@ -750,7 +750,10 @@ struct MessageView: View {
                 .frame(maxWidth: .infinity, alignment: .trailing)
                 .foregroundStyle(.secondary)
         case .known(.agent), .known(.teammate):
-            AgentWordsView(text: message.text ?? "", files: message.files ?? [], from: message.from)
+            AgentWordsView(
+                text: message.text ?? "", files: message.files ?? [], from: message.from,
+                incomplete: flow.incompleteStandIns.contains(message.id)
+            )
         case .known(.notice):
             Label(message.label ?? String(localized: "A turn started"), systemImage: "bolt")
                 .font(.caption)
@@ -787,15 +790,25 @@ struct MessageView: View {
 /// The agent's words as blocks — prose, highlighted code with a copy button, pipe tables — with the
 /// files it sent as cards of a fixed aspect ratio, so nothing shifts under the person's eyes
 /// while a turn streams (`INV-2281`).
+///
+/// `incomplete`: the words are known not to be the whole reply — the stream opened onto the turn,
+/// or came back to it after a drop (`ConversationFlow.Live.missedWords`, `INV-2663`) — and one line
+/// above them says so, until the record's whole ones take their place.
 struct AgentWordsView: View {
     let text: String
     let files: [String]?
     let from: String?
+    var incomplete = false
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
             if let from, !from.isEmpty {
                 Text(from)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+            if incomplete {
+                Label("Part of this reply is missing. The full reply shows when the turn ends.", systemImage: "text.badge.minus")
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }

@@ -1365,6 +1365,17 @@
         }
       }
     },
+    "Part of this reply is missing. The full reply shows when the turn ends.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "这段回复有缺失，回合结束后显示完整回复。"
+          }
+        }
+      }
+    },
     "Personal Mac": {
       "extractionState": "manual",
       "localizations": {

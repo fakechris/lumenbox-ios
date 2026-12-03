@@ -1,7 +1,7 @@
 import Foundation
 
 // What the inbox, the board, conversations and desktops send and take, field for field as the
-// contract package names it (`Contracts/lumenbox-contract`, `lumenbox-contract` 1.7.2). Written
+// contract package names it (`Contracts/lumenbox-contract`, `lumenbox-contract` 1.11.8). Written
 // from `openapi/v1.openapi.json`; `ContractPackageTests` reads every example in the package with
 // these, and fails when the package names a resource that has no model here. As in
 // `DeviceModels.swift`: extensible enumerations arrive as `OpenEnum`, and times stay strings.
@@ -369,8 +369,11 @@ public struct Conversation: Codable, Sendable, Equatable, Identifiable {
     public let running: Bool
     /// Whether the caller may send in it: a driver's credential with `chat:write`.
     public let canWrite: Bool
+    /// What the caller sent here that the agent has not read yet, oldest first: queued behind what
+    /// it is doing, or held (`unreadSentIds`). Absent when there is none.
+    public let unreadSentIds: [String]?
 
-    public init(id: String, agentId: String, agentName: String, kind: OpenEnum<Kind>, title: String, updatedAt: String? = nil, running: Bool, canWrite: Bool) {
+    public init(id: String, agentId: String, agentName: String, kind: OpenEnum<Kind>, title: String, updatedAt: String? = nil, running: Bool, canWrite: Bool, unreadSentIds: [String]? = nil) {
         self.id = id
         self.agentId = agentId
         self.agentName = agentName
@@ -379,6 +382,7 @@ public struct Conversation: Codable, Sendable, Equatable, Identifiable {
         self.updatedAt = updatedAt
         self.running = running
         self.canWrite = canWrite
+        self.unreadSentIds = unreadSentIds
     }
 }
 
@@ -575,9 +579,12 @@ public struct TurnStop: Codable, Sendable, Equatable {
 public struct StreamText: Codable, Sendable, Equatable {
     /// The next words.
     public let delta: String
+    /// The stable id of the turn writing these words; absent when the server has no turn to name.
+    public let turnId: String?
 
-    public init(delta: String) {
+    public init(delta: String, turnId: String? = nil) {
         self.delta = delta
+        self.turnId = turnId
     }
 }
 
@@ -592,11 +599,14 @@ public struct StreamStep: Codable, Sendable, Equatable {
     public let state: OpenEnum<State>
     /// For `ended`: whether it worked.
     public let ok: Bool?
+    /// The stable id of the turn taking this step; absent when the server has no turn to name.
+    public let turnId: String?
 
-    public init(phrase: String, state: OpenEnum<State>, ok: Bool? = nil) {
+    public init(phrase: String, state: OpenEnum<State>, ok: Bool? = nil, turnId: String? = nil) {
         self.phrase = phrase
         self.state = state
         self.ok = ok
+        self.turnId = turnId
     }
 }
 
@@ -607,10 +617,29 @@ public struct StreamTurn: Codable, Sendable, Equatable {
     }
 
     public let state: OpenEnum<State>
+    /// The stable id of this turn; absent when the server has none to name.
+    public let turnId: String?
 
-    public init(state: OpenEnum<State>) {
+    public init(state: OpenEnum<State>, turnId: String? = nil) {
         self.state = state
+        self.turnId = turnId
     }
+}
+
+/// `StreamTurnSnapshot`: the `turnSnapshot` of the `turn_snapshot` event, which is the stream's
+/// first event each time it opens (`INV-2600`). An absent `activeTurnId` means no turn is running;
+/// a present one is the turn every following `turnId` of the stream belongs to, so a client that
+/// reconnects can tell a turn still under way from one that ended while it was away.
+public struct StreamTurnSnapshot: Codable, Sendable, Equatable {
+    /// The stable id of the turn that is running; absent when idle.
+    public let activeTurnId: String?
+
+    public init(activeTurnId: String? = nil) {
+        self.activeTurnId = activeTurnId
+    }
+
+    /// Whether a turn is running.
+    public var isRunning: Bool { activeTurnId != nil }
 }
 
 /// `StreamMessage`: the `sent` or `message` of an event: an id.
@@ -632,6 +661,8 @@ public struct ConversationEvent: Codable, Sendable, Equatable {
         case step
         /// A turn starting or ending.
         case turn
+        /// The turn running when the stream opened: always the stream's first event.
+        case turnSnapshot = "turn_snapshot"
         /// A message was taken for the record.
         case sent
         /// A message was written to the record.
@@ -642,16 +673,32 @@ public struct ConversationEvent: Codable, Sendable, Equatable {
     public let text: StreamText?
     public let step: StreamStep?
     public let turn: StreamTurn?
+    public let turnSnapshot: StreamTurnSnapshot?
     public let sent: StreamMessage?
     public let message: StreamMessage?
 
-    public init(kind: OpenEnum<Kind>, text: StreamText? = nil, step: StreamStep? = nil, turn: StreamTurn? = nil, sent: StreamMessage? = nil, message: StreamMessage? = nil) {
+    public init(kind: OpenEnum<Kind>, text: StreamText? = nil, step: StreamStep? = nil, turn: StreamTurn? = nil, turnSnapshot: StreamTurnSnapshot? = nil, sent: StreamMessage? = nil, message: StreamMessage? = nil) {
         self.kind = kind
         self.text = text
         self.step = step
         self.turn = turn
+        self.turnSnapshot = turnSnapshot
         self.sent = sent
         self.message = message
+    }
+}
+
+/// `SendNow`: what `POST /conversations/{id}/messages/{messageId}/send-now` answers. The sender
+/// asked that the agent read a queued message now: it interrupts only the current step if it can,
+/// or waits for that step, and only the sender may ask, while the message is still queued.
+public struct SendNow: Codable, Sendable, Equatable {
+    /// The `messageId` that was sent.
+    public let messageId: String
+    public let conversationId: String
+
+    public init(messageId: String, conversationId: String) {
+        self.messageId = messageId
+        self.conversationId = conversationId
     }
 }
 
@@ -765,6 +812,34 @@ public struct DesktopTicket: Codable, Sendable, Equatable {
         self.mode = mode
         self.expiresInSeconds = expiresInSeconds
         self.expiresAt = expiresAt
+    }
+}
+
+/// `DesktopClipboardRequest`: the body of `POST /desktops/{agentId}/clipboard`. To read the
+/// desktop's clipboard, send an empty body; `text` set is a write, and an empty string clears it.
+/// `x-secret-answer`: the request or the answer may hold a secret, and is never kept in a log.
+public struct DesktopClipboardRequest: Codable, Sendable, Equatable {
+    /// Text to put on the desktop clipboard.
+    public let text: String?
+    /// When writing text, also paste it into the desktop's active window.
+    public let paste: Bool?
+
+    public init(text: String? = nil, paste: Bool? = nil) {
+        self.text = text
+        self.paste = paste
+    }
+}
+
+/// `DesktopClipboardResult`: the desktop clipboard after the operation.
+public struct DesktopClipboardResult: Codable, Sendable, Equatable {
+    /// The clipboard's text, which may be empty.
+    public let text: String
+    /// Present and true only when a direct paste happened.
+    public let pasted: Bool?
+
+    public init(text: String, pasted: Bool? = nil) {
+        self.text = text
+        self.pasted = pasted
     }
 }
 

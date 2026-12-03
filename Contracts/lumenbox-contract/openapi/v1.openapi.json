@@ -2,7 +2,7 @@
   "openapi": "3.1.0",
   "info": {
     "title": "LumenBox client API",
-    "version": "1.7",
+    "version": "1.11",
     "description": "LumenBox client API, v1 (docs/106 §4). Additions only inside v1: a new operation, a new optional field, a new known value — each raises the revision `GET /api/v1/meta` reports.\n\nConventions, the same for every operation:\n- JSON, camelCase. Ids are opaque strings: compare them, never parse them. Times are RFC 3339 in UTC, to the second (`2026-11-28T10:00:00Z`).\n- A field with no value is absent, never null.\n- A client ignores fields it does not know.\n- A string listed with `x-extensible-enum` is an open enumeration: a client treats a value it does not know as \"other\", shows the item's plain words, and offers to open it on the page or the desktop app when it cannot act on it.\n- Lists take `?limit=` (1–100) and `?cursor=` and answer `{ items, nextCursor }`; `nextCursor` is absent on the last page.\n- Errors are `{ code, error, requestId }`: `code` is stable and is what a program reads; `error` is a sentence in the request's language (`Accept-Language`). Every answer carries `X-Request-Id`.\n- An unknown path answers 404 `api-operation-unknown`; a known path with a method it does not take, 405 `api-method-not-allowed`. A resource the caller may not see answers 404 exactly as one that does not exist.\n- Reads carry `ETag`; a request with a matching `If-None-Match` answers 304 with no body.\n- Every `POST` accepts `Idempotency-Key`: a repeat within 24 hours with the same body answers the first answer —\n  within 30 seconds, from memory only, for an operation whose answer or request holds a secret (`x-secret-answer`: a token, or a secret for the vault).\n- 429 carries `Retry-After` in seconds.\n- A deprecated operation answers with `Deprecation` and `Sunset` headers for a full release line before it goes. Operations listed in `meta.preview` may change in any release.\n\nCredentials (`Authorization: Bearer`): a personal token (`lbxp_…`) is a person's own script; a service token (`lbxs_…`) is an integration an Admin named, limited to its view;\na device credential (`lbxd_…`, fifteen minutes, renewed with its refresh token `lbxr_…` at `POST /auth/refresh`) is a person's phone or desktop client.\nA request body is JSON: a field the operation does not take is refused (`api-param-unknown`), and `null` is the same as absent.\nWhat a call may do is the person's role, intersected with the token's scopes, intersected with what that person may see; a token never raises anything.\nCross-origin browser calls are not answered with CORS headers.",
     "license": {
       "name": "GPL-3.0-only",
@@ -5417,6 +5417,234 @@
         }
       }
     },
+    "/api/v1/conversations/{id}/messages/{messageId}/send-now": {
+      "post": {
+        "operationId": "sendNow",
+        "summary": "Ask the agent to read the sender's queued message now",
+        "description": "Interrupts only the current step if possible, or waits for that step. Messages are read in order. Only the sender can do this, while the message is still queued.\n\nScope `chat:write`.",
+        "tags": [
+          "stable"
+        ],
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-scope": "chat:write",
+        "x-tier": "stable",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "description": "The conversation's id.",
+            "schema": {
+              "type": "string",
+              "maxLength": 400
+            }
+          },
+          {
+            "name": "messageId",
+            "in": "path",
+            "required": true,
+            "description": "The queued message's id.",
+            "schema": {
+              "type": "string",
+              "maxLength": 200
+            }
+          },
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "type": "string"
+            },
+            "description": "A key the client keeps for this request: a repeat within 24 hours answers the first answer."
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The sender asked that the agent read a queued message now.",
+            "headers": {
+              "X-Request-Id": {
+                "description": "Names this request in the server's log.",
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SendNow"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "`api-param-invalid`: A parameter has a value the operation does not take.\n`api-param-unknown`: The operation takes no parameter of this name.\n`api-idempotency-key-invalid`: `Idempotency-Key` is 8 to 128 of A–Z, a–z, 0–9, `_ . : -`.",
+            "x-error-codes": [
+              "api-param-invalid",
+              "api-param-unknown",
+              "api-idempotency-key-invalid"
+            ],
+            "headers": {
+              "X-Request-Id": {
+                "description": "Names this request in the server's log.",
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "`api-credential-needed`: The operation needs `Authorization: Bearer <token>`.\n`api-credential-invalid`: The token is not one this installation issued, or it was revoked.\n`api-credential-expired`: The token's lifetime is over.\n`access-removed`: The person the token acts for no longer has access, or this device was removed or signed out. A client drops what it stored for this installation.",
+            "x-error-codes": [
+              "api-credential-needed",
+              "api-credential-invalid",
+              "api-credential-expired",
+              "access-removed"
+            ],
+            "headers": {
+              "X-Request-Id": {
+                "description": "Names this request in the server's log.",
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "`api-scope-needed`: The token does not carry the scope the operation needs.\n`api-role-needed`: The person's role does not allow this answer: answering for an agent takes a driver, saving a secret an Admin.",
+            "x-error-codes": [
+              "api-scope-needed",
+              "api-role-needed"
+            ],
+            "headers": {
+              "X-Request-Id": {
+                "description": "Names this request in the server's log.",
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "`api-not-found`: No such resource, or none the credential may read: the two are one answer.",
+            "x-error-codes": [
+              "api-not-found"
+            ],
+            "headers": {
+              "X-Request-Id": {
+                "description": "Names this request in the server's log.",
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "`api-idempotency-conflict`: This `Idempotency-Key` was used for a different request — another body or another target — within the operation's replay window (its `Idempotency-Key` says how long).",
+            "x-error-codes": [
+              "api-idempotency-conflict"
+            ],
+            "headers": {
+              "X-Request-Id": {
+                "description": "Names this request in the server's log.",
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "`sign-in-limited`: Too many tries with tokens that did not work from this address; wait the seconds `Retry-After` names.\n`api-rate-limited`: Too many requests; wait the seconds `Retry-After` names.",
+            "x-error-codes": [
+              "sign-in-limited",
+              "api-rate-limited"
+            ],
+            "headers": {
+              "X-Request-Id": {
+                "description": "Names this request in the server's log.",
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "Retry-After": {
+                "description": "Seconds to wait.",
+                "schema": {
+                  "type": "integer"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "`api-internal`: The server failed; `requestId` names the failure in its log.",
+            "x-error-codes": [
+              "api-internal"
+            ],
+            "headers": {
+              "X-Request-Id": {
+                "description": "Names this request in the server's log.",
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/conversations/{id}/card-actions": {
       "post": {
         "operationId": "sendCardAction",
@@ -5848,7 +6076,7 @@
       "get": {
         "operationId": "streamConversation",
         "summary": "A conversation as it happens (server-sent events)",
-        "description": "`text/event-stream` while a conversation is on screen: each event's name is its `kind` and its data a `ConversationEvent`. Nothing is replayed — what is kept is read from `/messages` — and `Last-Event-ID` is not read. A `: ping` comment comes every 20 seconds. The stream ends when the credential stops being valid or the person can no longer reach the agent.\n\nScope `chat:read`.",
+        "description": "`text/event-stream` while a conversation is on screen: its first event is `turn_snapshot`, carrying the active turn id or no id when idle; each event's name is its `kind` and its data a `ConversationEvent`. Turn ids remain stable through intermediate messages. Nothing else is replayed — what is kept is read from `/messages` — and `Last-Event-ID` is not read. A `: ping` comment comes every 20 seconds. The stream ends when the credential stops being valid or the person can no longer reach the agent.\n\nScope `chat:read`.",
         "tags": [
           "stable"
         ],
@@ -7019,6 +7247,263 @@
           }
         }
       }
+    },
+    "/api/v1/desktops/{agentId}/clipboard": {
+      "post": {
+        "operationId": "desktopClipboard",
+        "summary": "Read or write an agent's desktop clipboard",
+        "description": "Requires box membership and a driver or admin role. Paste is optional and does not grant control of the desktop stream.\n\nScope `desktop:clipboard`.",
+        "tags": [
+          "stable"
+        ],
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-scope": "desktop:clipboard",
+        "x-tier": "stable",
+        "parameters": [
+          {
+            "name": "agentId",
+            "in": "path",
+            "required": true,
+            "description": "The agent whose desktop clipboard to use.",
+            "schema": {
+              "type": "string",
+              "maxLength": 200
+            }
+          },
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "type": "string"
+            },
+            "description": "A key the client keeps for this request: a repeat within 30 seconds answers the first answer (held in memory only: the answer or the request holds a secret)."
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DesktopClipboardRequest"
+              }
+            }
+          }
+        },
+        "x-secret-answer": true,
+        "responses": {
+          "200": {
+            "description": "The desktop clipboard after the operation.",
+            "headers": {
+              "X-Request-Id": {
+                "description": "Names this request in the server's log.",
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "Cache-Control": {
+                "description": "`no-store`: the answer or the request holds a secret.",
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DesktopClipboardResult"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "`api-param-invalid`: A parameter has a value the operation does not take.\n`api-param-unknown`: The operation takes no parameter of this name.\n`api-idempotency-key-invalid`: `Idempotency-Key` is 8 to 128 of A–Z, a–z, 0–9, `_ . : -`.",
+            "x-error-codes": [
+              "api-param-invalid",
+              "api-param-unknown",
+              "api-idempotency-key-invalid"
+            ],
+            "headers": {
+              "X-Request-Id": {
+                "description": "Names this request in the server's log.",
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "`api-credential-needed`: The operation needs `Authorization: Bearer <token>`.\n`api-credential-invalid`: The token is not one this installation issued, or it was revoked.\n`api-credential-expired`: The token's lifetime is over.\n`access-removed`: The person the token acts for no longer has access, or this device was removed or signed out. A client drops what it stored for this installation.",
+            "x-error-codes": [
+              "api-credential-needed",
+              "api-credential-invalid",
+              "api-credential-expired",
+              "access-removed"
+            ],
+            "headers": {
+              "X-Request-Id": {
+                "description": "Names this request in the server's log.",
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "`api-scope-needed`: The token does not carry the scope the operation needs.\n`desktop-clipboard-refused`: Using a desktop clipboard takes a driver or an Admin.",
+            "x-error-codes": [
+              "api-scope-needed",
+              "desktop-clipboard-refused"
+            ],
+            "headers": {
+              "X-Request-Id": {
+                "description": "Names this request in the server's log.",
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "`api-not-found`: No such resource, or none the credential may read: the two are one answer.",
+            "x-error-codes": [
+              "api-not-found"
+            ],
+            "headers": {
+              "X-Request-Id": {
+                "description": "Names this request in the server's log.",
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "`api-idempotency-conflict`: This `Idempotency-Key` was used for a different request — another body or another target — within the operation's replay window (its `Idempotency-Key` says how long).\n`desktop-unavailable`: The agent's sandbox has no desktop to watch now.",
+            "x-error-codes": [
+              "api-idempotency-conflict",
+              "desktop-unavailable"
+            ],
+            "headers": {
+              "X-Request-Id": {
+                "description": "Names this request in the server's log.",
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "`sign-in-limited`: Too many tries with tokens that did not work from this address; wait the seconds `Retry-After` names.\n`api-rate-limited`: Too many requests; wait the seconds `Retry-After` names.",
+            "x-error-codes": [
+              "sign-in-limited",
+              "api-rate-limited"
+            ],
+            "headers": {
+              "X-Request-Id": {
+                "description": "Names this request in the server's log.",
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "Retry-After": {
+                "description": "Seconds to wait.",
+                "schema": {
+                  "type": "integer"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "`api-internal`: The server failed; `requestId` names the failure in its log.",
+            "x-error-codes": [
+              "api-internal"
+            ],
+            "headers": {
+              "X-Request-Id": {
+                "description": "Names this request in the server's log.",
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "502": {
+            "description": "`desktop-clipboard-failed`: The sandbox could not complete the desktop clipboard operation.",
+            "x-error-codes": [
+              "desktop-clipboard-failed"
+            ],
+            "headers": {
+              "X-Request-Id": {
+                "description": "Names this request in the server's log.",
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
     }
   },
   "components": {
@@ -7026,7 +7511,7 @@
       "bearer": {
         "type": "http",
         "scheme": "bearer",
-        "description": "A personal token (`lbxp_…`), a service token (`lbxs_…`) or a device's access token (`lbxd_…`). Scopes:\n- `agents:read`: Read the agents the person may reach.\n- `work:read`: Read work, its history and the board.\n- `work:decide`: Answer what waits on the person: count work as done, put it off, stop it, approve or deny.\n- `chat:read`: Read conversations the person may read.\n- `chat:write`: Send messages and card actions in conversations the person may drive.\n- `files:read`: Read deliverables.\n- `devices:manage`: List and remove the person's own devices.\n- `desktop:view`: Watch an agent's desktop.\n- `desktop:control`: Drive an agent's desktop."
+        "description": "A personal token (`lbxp_…`), a service token (`lbxs_…`) or a device's access token (`lbxd_…`). Scopes:\n- `agents:read`: Read the agents the person may reach.\n- `work:read`: Read work, its history and the board.\n- `work:decide`: Answer what waits on the person: count work as done, put it off, stop it, approve or deny.\n- `chat:read`: Read conversations the person may read.\n- `chat:write`: Send messages and card actions in conversations the person may drive.\n- `files:read`: Read deliverables.\n- `devices:manage`: List and remove the person's own devices.\n- `desktop:view`: Watch an agent's desktop.\n- `desktop:clipboard`: Read, write, and paste an agent's desktop clipboard.\n- `desktop:control`: Drive an agent's desktop."
       }
     },
     "schemas": {
@@ -7076,6 +7561,8 @@
               "link-expired",
               "deliverable-missing",
               "desktop-control-refused",
+              "desktop-clipboard-refused",
+              "desktop-clipboard-failed",
               "desktop-unavailable"
             ]
           },
@@ -7105,6 +7592,24 @@
           "server": {
             "type": "string",
             "description": "The LumenBox version of the server."
+          },
+          "build": {
+            "type": "object",
+            "description": "Server artifact identity. Mobile clients keep their own build separately; use api and capabilities for compatibility.",
+            "properties": {
+              "version": {
+                "type": "string",
+                "description": "Server release."
+              },
+              "commit": {
+                "type": "string",
+                "description": "Server commit, or unknown."
+              }
+            },
+            "required": [
+              "version",
+              "commit"
+            ]
           },
           "installation": {
             "$ref": "#/components/schemas/Installation"
@@ -7222,6 +7727,7 @@
                 "files:read",
                 "devices:manage",
                 "desktop:view",
+                "desktop:clipboard",
                 "desktop:control"
               ]
             },
@@ -8002,6 +8508,7 @@
                 "files:read",
                 "devices:manage",
                 "desktop:view",
+                "desktop:clipboard",
                 "desktop:control"
               ]
             },
@@ -8095,6 +8602,7 @@
                 "files:read",
                 "devices:manage",
                 "desktop:view",
+                "desktop:clipboard",
                 "desktop:control"
               ]
             },
@@ -8748,6 +9256,14 @@
             "type": "boolean",
             "description": "Whether the agent is in a turn in it now."
           },
+          "unreadSentIds": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "description": "A `messageId`."
+            },
+            "description": "What a person sent here that the agent has not read yet, oldest first: queued behind what it is doing, or held. Absent when there is none."
+          },
           "canWrite": {
             "type": "boolean",
             "description": "Whether the caller may send in it: a driver's credential with `chat:write`."
@@ -8949,8 +9465,7 @@
           },
           "text": {
             "type": "string",
-            "description": "The words.",
-            "minLength": 1,
+            "description": "The words: empty only when `attachmentIds` names a file — a message of files alone.",
             "maxLength": 20000
           },
           "attachmentIds": {
@@ -9053,6 +9568,24 @@
           "at"
         ]
       },
+      "SendNow": {
+        "type": "object",
+        "description": "The sender asked that the agent read a queued message now.",
+        "properties": {
+          "messageId": {
+            "type": "string",
+            "description": "The id from MessageSent.messageId."
+          },
+          "conversationId": {
+            "type": "string",
+            "description": "The conversation."
+          }
+        },
+        "required": [
+          "messageId",
+          "conversationId"
+        ]
+      },
       "Upload": {
         "type": "object",
         "description": "A file put in the conversation's sandbox, to send with a message by `id` within 24 hours.",
@@ -9109,11 +9642,12 @@
         "properties": {
           "kind": {
             "type": "string",
-            "description": "`text`: the agent's words as they come. `step`: a step starting or ending. `turn`: a turn starting or ending. `sent`: a person's message taken. `message`: a message kept.",
+            "description": "`text`: the agent's words as they come. `step`: a step starting or ending. `turn`: a turn starting or ending. `turn_snapshot`: the active turn when the stream opens. `sent`: a person's message taken. `message`: a message kept.",
             "x-extensible-enum": [
               "text",
               "step",
               "turn",
+              "turn_snapshot",
               "sent",
               "message"
             ]
@@ -9126,6 +9660,9 @@
           },
           "turn": {
             "$ref": "#/components/schemas/StreamTurn"
+          },
+          "turnSnapshot": {
+            "$ref": "#/components/schemas/StreamTurnSnapshot"
           },
           "sent": {
             "$ref": "#/components/schemas/StreamMessage"
@@ -9145,6 +9682,10 @@
           "delta": {
             "type": "string",
             "description": "The next words."
+          },
+          "turnId": {
+            "type": "string",
+            "description": "The stable id of the turn writing these words."
           }
         },
         "required": [
@@ -9166,6 +9707,10 @@
               "started",
               "ended"
             ]
+          },
+          "turnId": {
+            "type": "string",
+            "description": "The stable id of the turn taking this step."
           },
           "ok": {
             "type": "boolean",
@@ -9190,11 +9735,26 @@
               "failed",
               "stopped"
             ]
+          },
+          "turnId": {
+            "type": "string",
+            "description": "The stable id of this turn."
           }
         },
         "required": [
           "state"
         ]
+      },
+      "StreamTurnSnapshot": {
+        "type": "object",
+        "description": "The active turn when a conversation stream opens. An absent `activeTurnId` means no turn is running.",
+        "properties": {
+          "activeTurnId": {
+            "type": "string",
+            "description": "The stable id of the currently active turn, absent when idle."
+          }
+        },
+        "required": []
       },
       "StreamMessage": {
         "type": "object",
@@ -9360,6 +9920,39 @@
           "mode",
           "expiresInSeconds",
           "expiresAt"
+        ]
+      },
+      "DesktopClipboardRequest": {
+        "type": "object",
+        "description": "Omit text to read the desktop clipboard. An empty string clears it.",
+        "properties": {
+          "text": {
+            "type": "string",
+            "description": "Text to put on the desktop clipboard."
+          },
+          "paste": {
+            "type": "boolean",
+            "description": "When writing text, also paste into the active window."
+          }
+        },
+        "required": [],
+        "additionalProperties": false
+      },
+      "DesktopClipboardResult": {
+        "type": "object",
+        "description": "The desktop clipboard after the operation.",
+        "properties": {
+          "text": {
+            "type": "string",
+            "description": "Clipboard text, which may be empty."
+          },
+          "pasted": {
+            "type": "boolean",
+            "description": "Present and true only when direct paste happened."
+          }
+        },
+        "required": [
+          "text"
         ]
       },
       "DeviceEnded": {
