@@ -460,8 +460,8 @@ public actor DeviceSession {
     private func ensureLive() throws {
         guard ended == nil else { throw DeviceSessionError.signInRequired }
         if case .signedIn = state {
-            let current = try store.currentConnection(byId: connectionId)
-            guard current?.installationSessionID == installationSessionID else {
+            guard let current = try store.currentConnection(byId: connectionId),
+                  current.installationSessionID == installationSessionID else {
                 end(.signedOut)
                 throw DeviceSessionError.signInRequired
             }

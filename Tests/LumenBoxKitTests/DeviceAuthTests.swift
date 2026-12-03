@@ -1105,6 +1105,88 @@ struct DeviceAuthTests {
         #expect(world.store.connection(byId: "org-acme") == nil)
     }
 
+    @Test("Forgetting a legacy Mac while refresh is in flight does not restore its credentials")
+    func forgottenLegacyInstallationCannotKeepRefreshResponse() async throws {
+        let world = try World.make()
+        defer { world.cleanup() }
+        let original = InstallationConnection(
+            id: "personal-mac",
+            connId: "c_legacy_mac",
+            kind: .personalMac,
+            displayName: "Mac",
+            serverOriginOrRelayURL: "wss://mac.example.test"
+        )
+        try world.store.addConnection(original)
+        let originalSession = DeviceSession(
+            connectionId: original.id,
+            transport: world.server,
+            keychain: world.keychain,
+            store: world.store,
+            lockFileURL: world.lockURL,
+            installation: original
+        )
+        _ = try await world.signIn(through: originalSession)
+
+        let legacy = InstallationConnection(
+            id: original.id,
+            connId: original.connId,
+            kind: original.kind,
+            displayName: original.displayName,
+            serverOriginOrRelayURL: original.serverOriginOrRelayURL,
+            installationSessionID: nil
+        )
+        #expect(try world.store.replaceConnectionSession(legacy, matchingSessionID: original.installationSessionID))
+        let gate = RefreshGate()
+        let session = DeviceSession(
+            connectionId: legacy.id,
+            transport: GatedTransport(world.server, gate: gate),
+            keychain: world.keychain,
+            store: world.store,
+            lockFileURL: world.lockURL,
+            installation: legacy
+        )
+        #expect(await session.restore())
+
+        let refreshing = Task { try await session.forceRefresh() }
+        await gate.waitUntilHeld()
+        try world.store.wipeConnection(id: legacy.id)
+        await gate.open()
+
+        var refreshFailed = false
+        do {
+            _ = try await refreshing.value
+        } catch {
+            refreshFailed = true
+        }
+        #expect(refreshFailed)
+        #expect(await session.state == .signedOut)
+        #expect(world.store.connection(byId: legacy.id) == nil)
+        #expect(world.entries(of: "conn.\(legacy.id)").isEmpty)
+
+        var currentMutationRan = false
+        let currentMutation = try world.store.withCurrentInstallation(legacy) {
+            currentMutationRan = true
+            return true
+        }
+        #expect(currentMutation == nil)
+        #expect(!currentMutationRan)
+
+        var offlineMutationRan = false
+        var offlineResult: Bool?
+        var offlineReadFailed = false
+        do {
+            offlineResult = try world.store.withOfflineStore(for: legacy) { _ in
+                offlineMutationRan = true
+                return true
+            }
+        } catch {
+            offlineReadFailed = true
+        }
+        #expect(!offlineReadFailed)
+        #expect(offlineResult == nil)
+        #expect(!offlineMutationRan)
+    }
+
     @Test("A transport that wipes the installation itself and throws `access-removed` ends the session too")
     func thrownAccessRemoved() async throws {
         let world = try World.make()

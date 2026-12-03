@@ -368,7 +368,8 @@ public final class InstallationStore: @unchecked Sendable {
         defer { lock.unlock() }
         return try InstallationListFileLock.withLock(at: listLockFileURL) {
             try requireFreshConnections()
-            guard connections[connection.id]?.installationSessionID == connection.installationSessionID else {
+            guard let current = connections[connection.id],
+                  current.installationSessionID == connection.installationSessionID else {
                 return nil
             }
             return try operation(offlineStoreLocked(forConnectionId: connection.id))
@@ -383,7 +384,8 @@ public final class InstallationStore: @unchecked Sendable {
         defer { lock.unlock() }
         return try InstallationListFileLock.withLock(at: listLockFileURL) {
             try requireFreshConnections()
-            guard connections[expected.id]?.installationSessionID == expected.installationSessionID else {
+            guard let current = connections[expected.id],
+                  current.installationSessionID == expected.installationSessionID else {
                 return nil
             }
             return try operation()
