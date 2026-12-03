@@ -92,6 +92,27 @@ struct ConversationDraftsTests {
         #expect(drafts.keepOnly(["org-acme", "org-globex", "personal-mac"]) == 0, "nobody else went")
     }
 
+    @Test("Gone from the list with no draft of its own, an installation is let go of all the same: a late upload makes none")
+    func goneWithNothingKept() {
+        let drafts = ConversationDrafts()
+        // The list as the app reads it at launch, with nothing written anywhere yet.
+        _ = drafts.keepOnly(["org-acme", "personal-mac"])
+        #expect(drafts.count == 0)
+
+        // The Mac removes this phone while an upload of its is on its way.
+        #expect(drafts.keepOnly(["org-acme"]) == 0, "nothing of it was kept to let go of")
+        drafts.attach(upload("up-1"), installation: "personal-mac", conversation: "c-1")
+        drafts.keep(ConversationDrafts.Draft(text: "Late"), installation: "personal-mac", conversation: "c-1")
+        #expect(drafts.count == 0, "and none is made for it")
+        #expect(drafts.draft(installation: "personal-mac", conversation: "c-1").isEmpty)
+
+        // Paired again: nothing of the old pairing's comes back.
+        _ = drafts.keepOnly(["org-acme", "personal-mac"])
+        #expect(drafts.draft(installation: "personal-mac", conversation: "c-1").isEmpty)
+        drafts.keep(ConversationDrafts.Draft(text: "New"), installation: "personal-mac", conversation: "c-1")
+        #expect(drafts.count == 1)
+    }
+
     @Test("An upload that lands after the person left joins the draft as it stands, not the composer's old words, and only once")
     func attachToTheDraftAsItStands() {
         let drafts = ConversationDrafts()

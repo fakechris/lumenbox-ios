@@ -34,6 +34,9 @@ public final class ConversationDrafts {
     private var kept: [Place: Draft] = [:]
     /// Installations that were let go of, and for which nothing is kept until they stand again.
     private var forgotten: Set<String> = []
+    /// The installations that stood, as the list last had them: whoever is gone from it at the next
+    /// reading is let go of, with drafts or without — a late upload must not make one.
+    private var standing: Set<String>?
 
     public init() {}
 
@@ -74,13 +77,17 @@ public final class ConversationDrafts {
     }
 
     /// Keeps only the drafts of installations that stand, as the list of them has it: whoever is
-    /// gone from it takes its drafts along, whatever way it went; and one back in it is kept for
-    /// again. Says how many conversations' drafts went.
+    /// gone from it is let go of, drafts or no drafts, whatever way it went — and one back in it
+    /// is kept for again. Says how many conversations' drafts went.
     @discardableResult
     public func keepOnly(_ installations: [String]) -> Int {
-        let standing = Set(installations)
-        forgotten = forgotten.subtracting(standing)
-        let gone = Set(kept.keys.map(\.installation)).subtracting(standing)
+        let now = Set(installations)
+        if let before = standing {
+            forgotten.formUnion(before.subtracting(now))
+        }
+        standing = now
+        forgotten.subtract(now)
+        let gone = Set(kept.keys.map(\.installation)).subtracting(now)
         forgotten.formUnion(gone)
         return gone.reduce(0) { $0 + drop(installation: $1) }
     }
