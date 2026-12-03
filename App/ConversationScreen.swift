@@ -87,6 +87,16 @@ struct ConversationsScreen: View {
                     .foregroundStyle(.secondary)
             }
             Spacer(minLength: 0)
+            // What a person sent that the agent has not taken in yet (`INV-2667`).
+            if let waiting = conversation.unreadSentIds?.count, waiting > 0 {
+                Text(L10n.format("%lld not read yet", waiting))
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 3)
+                    .background(.fill.tertiary, in: Capsule())
+                    .accessibilityIdentifier("conversations.not-read-yet")
+            }
             if conversation.running {
                 ProgressView()
                     .controlSize(.small)
@@ -747,9 +757,18 @@ struct MessageView: View {
     var body: some View {
         switch message.kind {
         case .known(.person):
-            WordsView(text: message.text ?? "")
-                .frame(maxWidth: .infinity, alignment: .trailing)
-                .foregroundStyle(.secondary)
+            VStack(alignment: .trailing, spacing: 4) {
+                WordsView(text: message.text ?? "")
+                if flow.wasAskedToReadNow(message) {
+                    // Asked for at once: the agent takes it in once the step under way ends.
+                    Text("Asked to read it now")
+                        .font(.caption)
+                } else if flow.isUnread(message) {
+                    notReadYet
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: .trailing)
+            .foregroundStyle(.secondary)
         case .known(.agent), .known(.teammate):
             AgentWordsView(
                 text: message.text ?? "", files: message.files ?? [], from: message.from,
@@ -784,6 +803,55 @@ struct MessageView: View {
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }
+        }
+    }
+
+    /// What a person sent that the agent has not taken in yet — queued behind what it is doing —
+    /// and asking for it to be read at once (`ConversationFlow.sendNow`, `INV-2667`). A server
+    /// without "send now" is not asked: the mark stays, the action does not. A "send now" that was
+    /// refused or could not reach the server is said under the mark, which stays.
+    @ViewBuilder
+    private var notReadYet: some View {
+        if flow.sendNowUnsupported || flow.queuedSentId(for: message) == nil {
+            mark
+        } else if let sentId = flow.queuedSentId(for: message) {
+            HStack(spacing: 8) {
+                mark
+                Button("Send now") { Task { await flow.sendNow(sentId: sentId) } }
+                    .disabled(flow.sendingNow != nil)
+                    .accessibilityIdentifier("conversation.send-now")
+            }
+            .font(.caption)
+        }
+        if let failure = flow.sendNowFailure, (message.sentIds ?? [message.id]).contains(failure.sentId) {
+            failureText(failure)
+                .font(.caption)
+        }
+    }
+
+    private var mark: some View {
+        Text("Not read yet · it will read it after this step")
+            .font(.caption)
+            .lineLimit(2)
+    }
+
+    /// Why a "send now" did not go through, for the message it was asked for: the server's own
+    /// sentence when it gave one. Not the inbox's wording (`InstallationProblem.message`), which
+    /// speaks of an answer kept to be sent later.
+    private func failureText(_ failure: ConversationFlow.SendNowFailure) -> Text {
+        switch failure.problem {
+        case .offline:
+            Text("Could not reach the server. Try again.")
+        case .refused(let code, let message, _):
+            if message.isEmpty {
+                Text(L10n.format("The server refused it (%@).", code))
+            } else {
+                Text(verbatim: message)
+            }
+        case .accessRemoved:
+            Text("This device no longer has access to the organisation.")
+        default:
+            Text("That did not go through. Try again.")
         }
     }
 }
@@ -1020,7 +1088,8 @@ struct PendingView: View {
                         .font(.caption)
                         .foregroundStyle(.secondary)
                     Spacer()
-                    Button("Send now") { Task { await flow.flush() } }
+                    // Not delivered yet, so this asks the line, not the agent (`INV-2667`).
+                    Button("Try again") { Task { await flow.flush() } }
                         .font(.caption)
                 }
             case .failed(let problem):
