@@ -9,6 +9,10 @@ import Observation
 /// wakes, starts or reconnects, kept current from `GET /events` while the list is on screen, and
 /// each conversation's own flow. What it says to the person is the app's to say
 /// (`App/Localization.swift`).
+///
+/// The list itself is kept current too (`INV-2665`): a conversation the ledger says was added or
+/// changed — as it happens, or caught up after a drop — reads the list's first page again, once
+/// for a run of such changes, without reopening the events stream or any conversation's own.
 @MainActor
 @Observable
 public final class ConversationsFlow {
@@ -50,6 +54,19 @@ public final class ConversationsFlow {
     private var watchRun = 0
     /// Which reading of the list stands (`load()`): an older page asked for before a reload is dropped.
     private var generation = 0
+    /// Whether the list is being read whole (`load()`), which reads the first page after the ledger:
+    /// nothing is read behind its back meanwhile.
+    private var reading = false
+    /// Rises with every `conversation` change the ledger or the events stream tells of. The list is
+    /// behind while `directoryRead` is lower than it.
+    private var directoryChanges = 0
+    /// `directoryChanges` as it stood when the first page was last asked for: what came before that
+    /// asking is in the answer, and what came after it is still to be read.
+    private var directoryRead = 0
+    /// The reading under way that brings the first page up to date, while one is.
+    private var directoryRefresh: Task<Void, Never>?
+    /// Whether pages behind the first were read (`loadMore()`); a first page read again keeps them.
+    private var loadedBehind = false
     /// Counts ledger resets so a list read that overlaps a reset never clears `mustReload`.
     private var resetCount = 0
     /// Whether persisted `durableSeq` and `changed` markers have been restored for this flow.
@@ -59,20 +76,26 @@ public final class ConversationsFlow {
     private let store: InstallationStore
     private let transportProvider: @Sendable () async throws -> any StreamingTransport
     private let reconnectDelay: @Sendable (Int) -> TimeInterval
+    private let refreshDelay: @Sendable () -> TimeInterval
     private var children: [String: ConversationFlow] = [:]
 
-    /// - Parameter reconnectDelay: how long to wait before the `attempt`th reopening of the events
-    ///   stream in a row (from 1).
+    /// - Parameters:
+    ///   - reconnectDelay: how long to wait before the `attempt`th reopening of the events
+    ///     stream in a row (from 1).
+    ///   - refreshDelay: how long to wait after a conversation changed before the list's first page
+    ///     is read again, so that a run of changes is one reading.
     public init(
         connectionId: String,
         store: InstallationStore,
         transportProvider: @escaping @Sendable () async throws -> any StreamingTransport,
-        reconnectDelay: @escaping @Sendable (Int) -> TimeInterval = PersonalMacFlow.backoff
+        reconnectDelay: @escaping @Sendable (Int) -> TimeInterval = PersonalMacFlow.backoff,
+        refreshDelay: @escaping @Sendable () -> TimeInterval = { 0.3 }
     ) {
         self.connectionId = connectionId
         self.store = store
         self.transportProvider = transportProvider
         self.reconnectDelay = reconnectDelay
+        self.refreshDelay = refreshDelay
     }
 
     // MARK: - Reading
@@ -88,6 +111,11 @@ public final class ConversationsFlow {
     public func load() async {
         generation += 1
         let asked = generation
+        reading = true
+        defer {
+            reading = false
+            readDirectorySoon()
+        }
         if conversations.isEmpty {
             conversations = cachedConversations()
             phase = conversations.isEmpty ? .loading : .ready
@@ -103,16 +131,14 @@ public final class ConversationsFlow {
         await flushQueued(over: transport)
         guard asked == generation else { return }
         let resetsBefore = resetCount
+        let seen = directoryChanges
         do {
             let page = try JSONDecoder().decode(ConversationPage.self, from: try await get("/api/v1/conversations?limit=50", over: transport))
             guard asked == generation else { return }
-            conversations = page.items
-            syncChildren(page.items)
-            nextCursor = page.nextCursor
+            loadedBehind = false
+            showFirstPage(page)
+            directoryRead = seen
             if resetCount == resetsBefore { mustReload = false }
-            phase = .ready
-            lastProblem = nil
-            remember()
         } catch {
             guard asked == generation else { return }
             failed(InstallationProblem.of(error))
@@ -131,6 +157,7 @@ public final class ConversationsFlow {
             conversations += page.items.filter { !known.contains($0.id) }
             syncChildren(page.items)
             nextCursor = page.nextCursor
+            loadedBehind = true
             remember()
         } catch let problem as InstallationProblem {
             guard asked == generation else { return }
@@ -188,12 +215,20 @@ public final class ConversationsFlow {
     }
 
     /// One change as the ledger tells of it: its conversation, or its messages, are new; and the
-    /// ledger's position moves to it.
+    /// ledger's position moves to it. A conversation added or changed elsewhere is also the list's
+    /// to show: its first page is read again (`refreshDirectory()`); one that is gone leaves the list.
     public func apply(_ change: ChangeRecord) {
         var changedUpdated = false
         switch change.type {
         case .known(.conversation):
-            changedUpdated = changed.insert(change.id).inserted
+            if case .known(.delete) = change.op {
+                conversations.removeAll { $0.id == change.id }
+                changedUpdated = changed.remove(change.id) != nil
+                remember()
+            } else {
+                changedUpdated = changed.insert(change.id).inserted
+                directoryChanged()
+            }
         case .known(.message):
             if let conversation = change.conversationId {
                 changedUpdated = changed.insert(conversation).inserted
@@ -218,6 +253,69 @@ public final class ConversationsFlow {
     /// Whether the conversation has something new since it was last read.
     public func hasChanged(_ conversation: Conversation) -> Bool {
         changed.contains(conversation.id)
+    }
+
+    // MARK: - The list kept current
+
+    /// A conversation was added or changed since the list was read.
+    private func directoryChanged() {
+        directoryChanges += 1
+        readDirectorySoon()
+    }
+
+    /// One reading of the first page at a time, and none while the list is being read whole: that
+    /// read has the ledger first and the page after it, so what the ledger said meanwhile is its own
+    /// to show, and it is asked for here again once it is done, should anything still be behind.
+    private func readDirectorySoon() {
+        guard directoryRead < directoryChanges, directoryRefresh == nil, !reading else { return }
+        directoryRefresh = Task { await self.refreshDirectory() }
+    }
+
+    /// Reads the list's first page again after a run of changes — a moment after the first of them —
+    /// until the list is where the ledger is. The list is not cleared while it is read, and the
+    /// events stream and each conversation's own are left as they are. A page that comes back after
+    /// a whole read of the list began says nothing: that read stands (`generation`). One that could
+    /// not be read is read again at the next change.
+    private func refreshDirectory() async {
+        let delay = refreshDelay()
+        if delay > 0 { try? await Task.sleep(for: .seconds(delay)) }
+        defer { directoryRefresh = nil }
+        while directoryRead < directoryChanges {
+            guard !reading, let transport = try? await transportProvider() else { return }
+            let seen = directoryChanges
+            let asked = generation
+            do {
+                let page = try JSONDecoder().decode(ConversationPage.self, from: try await get("/api/v1/conversations?limit=50", over: transport))
+                guard asked == generation else { return }
+                directoryRead = max(directoryRead, seen)
+                showFirstPage(page)
+            } catch let problem as InstallationProblem {
+                guard asked == generation else { return }
+                failed(problem)
+                return
+            } catch {
+                // Not read, and not understood: the next change asks again.
+                return
+            }
+        }
+    }
+
+    /// The first page as the server has it now. With nothing read behind it, it is the list, as a
+    /// whole read would have it. With pages behind it read, they stay where they were read: a
+    /// conversation that is new or has moved up is where the server has it and nowhere else, and
+    /// one that has fallen back a page keeps its place, in front of what was read behind it.
+    private func showFirstPage(_ page: ConversationPage) {
+        if loadedBehind {
+            let current = Set(page.items.map(\.id))
+            conversations = page.items + conversations.filter { !current.contains($0.id) }
+        } else {
+            conversations = page.items
+            nextCursor = page.nextCursor
+        }
+        syncChildren(page.items)
+        phase = .ready
+        lastProblem = nil
+        remember()
     }
 
     // MARK: - The events stream
@@ -357,6 +455,7 @@ public final class ConversationsFlow {
             conversations = []
             nextCursor = nil
             changed = []
+            loadedBehind = false
         }
         lastProblem = problem
         if conversations.isEmpty { phase = .failed(problem) }

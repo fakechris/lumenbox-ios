@@ -123,6 +123,8 @@ final class ChatServer: StreamingTransport, @unchecked Sendable {
     var holdNextAnswer: ChatGate?
     /// Optional one-shot gate that holds the next GET `/messages` request.
     var holdNextMessagesRead: ChatGate?
+    /// Optional one-shot gate that holds the next first-page GET `/conversations?limit=50` (no cursor).
+    var holdNextListRead: ChatGate?
     /// Optional one-shot gate that holds the next GET `/api/v1/work?...` list read.
     var holdNextWorkRead: ChatGate?
     /// Optional queued one-shot refusals for GET `/messages` reads.
@@ -163,6 +165,12 @@ final class ChatServer: StreamingTransport, @unchecked Sendable {
         lock.withLock { asked.append(request) }
         if request.method == "POST", let gate = lock.withLock({ let g = holdNextAnswer; holdNextAnswer = nil; return g }) {
             await gate.wait()
+        }
+        if request.method == "GET", request.path.hasPrefix("/api/v1/conversations?"), !request.path.contains("cursor="),
+           let gate = lock.withLock({ let g = holdNextListRead; holdNextListRead = nil; return g }) {
+            let snapshot = try read(request)
+            await gate.wait()
+            return snapshot
         }
         if request.method == "GET", Self.messagesRequest(request.path) != nil,
            let gate = lock.withLock({ let g = holdNextMessagesRead; holdNextMessagesRead = nil; return g }) {

@@ -30,7 +30,8 @@ struct ConversationsFlowTests {
     private func makeFlow(_ world: World) -> ConversationsFlow {
         let server = world.server
         return ConversationsFlow(
-            connectionId: "org-acme", store: world.store, transportProvider: { server as any StreamingTransport }, reconnectDelay: { _ in 0 }
+            connectionId: "org-acme", store: world.store, transportProvider: { server as any StreamingTransport },
+            reconnectDelay: { _ in 0 }, refreshDelay: { 0.02 }
         )
     }
 
@@ -43,6 +44,15 @@ struct ConversationsFlowTests {
     }
 
     private var listPath: String { "/api/v1/conversations?limit=50" }
+
+    /// How many times the list's first page was asked for.
+    private func firstPageReads(_ world: World) -> Int {
+        world.server.requests.filter { $0.path == listPath }.count
+    }
+
+    private func gone(_ seq: Int64, _ id: String) -> ChangeRecord {
+        ChangeRecord(seq: seq, at: "2026-12-01T11:00:00Z", type: .known(.conversation), id: id, op: .known(.delete))
+    }
 
     // MARK: - Reading
 
@@ -171,6 +181,159 @@ struct ConversationsFlowTests {
         await flow.load()
         #expect(flow.phase == .failed(.accessRemoved))
         #expect(flow.conversations.isEmpty, "what was read is not the person's to see any more")
+    }
+
+    // MARK: - The list kept current (INV-2665)
+
+    @Test("A conversation added or changed elsewhere shows as the events stream tells of it, once for a run of changes; a message change alone does not read the list again")
+    func refreshesFromTheEventsStream() async throws {
+        let world = try makeWorld()
+        defer { try? FileManager.default.removeItem(at: world.root) }
+        world.server.conversations = [conversation(id: "c-1"), conversation(id: "c-2")]
+        let flow = makeFlow(world)
+        await flow.load()
+        await flow.watch()
+        defer { flow.unwatch() }
+        try await waitUntil { world.server.opened.count == 1 }
+        let stream = try #require(world.server.opened.last)
+        #expect(firstPageReads(world) == 1)
+
+        // A message kept is its conversation's news, not a new conversation: the list stays as read.
+        await stream.push(changeEvent(change(11, .message, id: "m-1", conversation: "c-2")))
+        try await waitUntil { flow.durableSeq == 11 }
+        try await Task.sleep(for: .milliseconds(80))
+        #expect(firstPageReads(world) == 1)
+
+        // One added and one retitled elsewhere, and a message kept, in one run: the first page once.
+        world.server.conversations = [conversation(id: "c-3", title: "Made on the web"), conversation(id: "c-1", title: "Retitled"), conversation(id: "c-2")]
+        await stream.push(changeEvent(change(12, .conversation, id: "c-3")))
+        await stream.push(changeEvent(change(13, .conversation, id: "c-1")))
+        await stream.push(changeEvent(change(14, .message, id: "m-2", conversation: "c-3")))
+        try await waitUntil { flow.conversations.count == 3 }
+        try await Task.sleep(for: .milliseconds(80))
+        #expect(firstPageReads(world) == 2, "the first page, once for the run")
+        #expect(world.server.reads(listPath + "&cursor=").isEmpty, "and nothing behind it")
+        #expect(flow.conversations.map(\.id) == ["c-3", "c-1", "c-2"], "once each, where the server has them")
+        #expect(flow.conversations.map(\.title) == ["Made on the web", "Retitled", "Release notes"])
+        #expect(flow.changed == ["c-1", "c-2", "c-3"])
+        #expect(flow.durableSeq == 14)
+        // The events stream is the one that was opened, and the cursor is the whole read's.
+        #expect(flow.watching)
+        #expect(world.server.requests.filter { $0.path == "/api/v1/events" }.count == 1)
+        #expect(flow.nextCursor == nil)
+    }
+
+    @Test("A conversation added while the phone was away shows once the ledger is caught up, without the list being read whole")
+    func refreshesFromCatchUp() async throws {
+        let world = try makeWorld()
+        defer { try? FileManager.default.removeItem(at: world.root) }
+        world.server.conversations = [conversation(id: "c-1")]
+        let flow = makeFlow(world)
+        await flow.load()
+        #expect(firstPageReads(world) == 1)
+
+        // Only a conversation changed while the phone was away: no inbox change, no reset.
+        world.server.conversations = [conversation(id: "c-2", title: "Made on the web"), conversation(id: "c-1")]
+        world.server.changes = [Changes(items: [change(21, .conversation, id: "c-2")], durableSeq: 21, hasMore: false, reset: false)]
+        let found = await flow.catchUp()
+        #expect(found == ConversationsFlow.CatchUp(changes: 1, reset: false))
+        try await waitUntil { flow.conversations.count == 2 }
+        try await Task.sleep(for: .milliseconds(80))
+        #expect(firstPageReads(world) == 2, "the first page again, once")
+        #expect(world.server.requests.filter { $0.path.hasPrefix("/api/v1/changes?") }.count == 2, "and the ledger that said so")
+        #expect(flow.conversations.map(\.id) == ["c-2", "c-1"])
+        #expect(flow.changed == ["c-2"])
+        #expect(flow.mustReload == false)
+    }
+
+    @Test("Reading the first page again keeps the pages read behind it: one that fell back a page is not lost, and one that moved up is shown once")
+    func refreshKeepsPagesBehind() async throws {
+        let world = try makeWorld()
+        defer { try? FileManager.default.removeItem(at: world.root) }
+        world.server.conversations = [conversation(id: "c-1"), conversation(id: "c-2")]
+        world.server.conversationCursor = "page-2"
+        let flow = makeFlow(world)
+        await flow.load()
+        world.server.conversations = [conversation(id: "c-3")]
+        await flow.loadMore()
+        #expect(flow.conversations.map(\.id) == ["c-1", "c-2", "c-3"])
+
+        // A new conversation on top pushes `c-2` off the server's first page, and `c-3` moves up into it.
+        world.server.conversations = [conversation(id: "c-0"), conversation(id: "c-3")]
+        world.server.changes = [Changes(items: [change(41, .conversation, id: "c-0"), change(42, .conversation, id: "c-3")], durableSeq: 42, hasMore: false, reset: false)]
+        await flow.catchUp()
+        try await waitUntil { flow.conversations.first?.id == "c-0" }
+        try await Task.sleep(for: .milliseconds(80))
+        #expect(flow.conversations.map(\.id) == ["c-0", "c-3", "c-1", "c-2"])
+        #expect(flow.nextCursor == nil, "the pages behind are as they were read")
+    }
+
+    @Test("A first page asked for before a whole read of the list says nothing when it comes back; read while the next page loads, it loses no page")
+    func refreshYieldsToWholeRead() async throws {
+        let world = try makeWorld()
+        defer { try? FileManager.default.removeItem(at: world.root) }
+        world.server.conversations = [conversation(id: "c-1"), conversation(id: "c-2")]
+        world.server.conversationCursor = "page-2"
+        let flow = makeFlow(world)
+        await flow.load()
+
+        // A change arrives and the first page is asked for — and held on the way back.
+        let held = ChatGate()
+        world.server.holdNextListRead = held
+        world.server.changes = [Changes(items: [change(31, .conversation, id: "c-9")], durableSeq: 31, hasMore: false, reset: false)]
+        await flow.catchUp()
+        await held.waitUntilArrived()
+
+        // Meanwhile the next page loads.
+        world.server.conversations = [conversation(id: "c-3")]
+        await flow.loadMore()
+        #expect(flow.conversations.map(\.id) == ["c-1", "c-2", "c-3"])
+
+        // The held page comes back: it stands in front of the page read behind it, and nothing is lost.
+        await held.release()
+        try await Task.sleep(for: .milliseconds(80))
+        #expect(flow.conversations.map(\.id) == ["c-1", "c-2", "c-3"])
+
+        // Again, and a whole read of the list begins meanwhile and finishes first.
+        let heldAgain = ChatGate()
+        world.server.holdNextListRead = heldAgain
+        world.server.changes = [Changes(items: [change(32, .conversation, id: "c-9")], durableSeq: 32, hasMore: false, reset: false)]
+        await flow.catchUp()
+        await heldAgain.waitUntilArrived()
+        world.server.conversations = [conversation(id: "c-0"), conversation(id: "c-1"), conversation(id: "c-2")]
+        let before = firstPageReads(world)
+        await flow.load()
+        #expect(flow.conversations.map(\.id) == ["c-0", "c-1", "c-2"])
+        #expect(firstPageReads(world) == before + 1, "the whole read does not wait for the held page, or ask twice")
+
+        // The held page comes back after it: it says nothing.
+        await heldAgain.release()
+        try await Task.sleep(for: .milliseconds(80))
+        #expect(flow.conversations.map(\.id) == ["c-0", "c-1", "c-2"], "an older page does not overwrite the whole read")
+        #expect(firstPageReads(world) == before + 1)
+    }
+
+    @Test("A conversation the ledger says is gone leaves the list and the cache, without the list being read again")
+    func removedConversationLeaves() async throws {
+        let world = try makeWorld()
+        defer { try? FileManager.default.removeItem(at: world.root) }
+        world.server.conversations = [conversation(id: "c-1"), conversation(id: "c-2")]
+        let flow = makeFlow(world)
+        await flow.load()
+        await flow.watch()
+        defer { flow.unwatch() }
+        try await waitUntil { world.server.opened.count == 1 }
+        let stream = try #require(world.server.opened.last)
+        await stream.push(changeEvent(change(11, .message, id: "m-1", conversation: "c-2")))
+        try await waitUntil { flow.changed == ["c-2"] }
+
+        await stream.push(changeEvent(gone(12, "c-2")))
+        try await waitUntil { flow.conversations.map(\.id) == ["c-1"] }
+        try await Task.sleep(for: .milliseconds(80))
+        #expect(flow.conversations.map(\.id) == ["c-1"])
+        #expect(flow.changed.isEmpty, "what is gone has nothing new")
+        #expect(flow.cachedConversations().map(\.id) == ["c-1"], "written down as it stands")
+        #expect(firstPageReads(world) == 1)
     }
 
     @Test("A conversation's flow is one per conversation, with the list's word on whether it may be written")
