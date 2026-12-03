@@ -467,6 +467,17 @@
         }
       }
     },
+    "Copied to this phone.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已复制到手机。"
+          }
+        }
+      }
+    },
     "Copy": {
       "extractionState": "manual",
       "localizations": {
@@ -485,6 +496,17 @@
           "stringUnit": {
             "state": "translated",
             "value": "复制代码"
+          }
+        }
+      }
+    },
+    "Copy from desktop": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "从桌面复制"
           }
         }
       }
@@ -1376,6 +1398,28 @@
         }
       }
     },
+    "Paste to desktop": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "粘贴到桌面"
+          }
+        }
+      }
+    },
+    "Pasted into the desktop.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已粘贴到桌面。"
+          }
+        }
+      }
+    },
     "Personal Mac": {
       "extractionState": "manual",
       "localizations": {
@@ -1841,6 +1885,17 @@
         }
       }
     },
+    "Sign in again to use the desktop clipboard.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "请重新登录以使用桌面剪贴板。"
+          }
+        }
+      }
+    },
     "Sign in to an organisation": {
       "extractionState": "manual",
       "localizations": {
@@ -2004,6 +2059,17 @@
         }
       }
     },
+    "Text is on the desktop's clipboard. Update the box there for it to paste directly.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "文字已放到桌面剪贴板。更新沙盒后即可直接粘贴。"
+          }
+        }
+      }
+    },
     "That did not go through. Try again.": {
       "extractionState": "manual",
       "localizations": {
@@ -2146,6 +2212,50 @@
         }
       }
     },
+    "The desktop clipboard could not be used. Check the connection and try again.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "无法使用桌面剪贴板。请检查连接后重试。"
+          }
+        }
+      }
+    },
+    "The desktop clipboard could not be used. Try again.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "无法使用桌面剪贴板。请重试。"
+          }
+        }
+      }
+    },
+    "The desktop clipboard is empty.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "桌面剪贴板为空。"
+          }
+        }
+      }
+    },
+    "The desktop is unavailable. Start the box or reconnect, then try again.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "桌面不可用。请启动沙盒或重新连接，然后重试。"
+          }
+        }
+      }
+    },
     "The device has to sign in again to see anything.": {
       "extractionState": "manual",
       "localizations": {
@@ -2256,6 +2366,17 @@
         }
       }
     },
+    "The phone's clipboard is empty. Copy text first.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "手机剪贴板没有文字。请先复制文字。"
+          }
+        }
+      }
+    },
     "The request": {
       "extractionState": "manual",
       "localizations": {
@@ -2340,6 +2461,17 @@
           "stringUnit": {
             "state": "translated",
             "value": "这件事不能在手机上处理。请在它所在的地方处理：Mac 上或浏览器里。"
+          }
+        }
+      }
+    },
+    "This desktop can no longer be reached. Choose another, or ask your admin for access.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已无法访问此桌面。请选择其他桌面，或请管理员授予访问权限。"
           }
         }
       }
@@ -2509,6 +2641,17 @@
         }
       }
     },
+    "This sign-in does not include the desktop clipboard. Ask your admin to update the server, then sign in or pair again.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "此登录不含桌面剪贴板权限。请管理员更新服务器后，重新登录或重新配对手机。"
+          }
+        }
+      }
+    },
     "This waits on you.": {
       "extractionState": "manual",
       "localizations": {
@@ -2586,6 +2729,17 @@
         }
       }
     },
+    "Update the LumenBox server to use the desktop clipboard.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "请更新 LumenBox 服务器以使用桌面剪贴板。"
+          }
+        }
+      }
+    },
     "Uploading…": {
       "extractionState": "manual",
       "localizations": {
@@ -2604,6 +2758,28 @@
           "stringUnit": {
             "state": "translated",
             "value": "使用其他地址"
+          }
+        }
+      }
+    },
+    "Using the desktop clipboard takes a driver or an Admin.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "使用桌面剪贴板需要可操作角色或管理员权限。"
+          }
+        }
+      }
+    },
+    "Using the desktop clipboard…": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "正在使用桌面剪贴板…"
           }
         }
       }

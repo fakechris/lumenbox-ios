@@ -156,6 +156,8 @@ public final class ReadOnlyDesktopViewerModel {
     public private(set) var isConnecting = false
 
     public var desktopAgents: [ReadOnlyDesktopAgent] { agents.filter(\.hasDesktop) }
+    /// The desktop is on the line: a session is open and nothing is being asked of it.
+    public var isWatching: Bool { session != nil && !isConnecting }
     public var canDisconnect: Bool { isConnecting || session != nil }
     public var canRefresh: Bool { session != nil && snapshot != nil && !isConnecting }
     public var shouldShowStatusLine: Bool { !desktopAgents.isEmpty }
@@ -169,7 +171,7 @@ public final class ReadOnlyDesktopViewerModel {
 
     private let client: ReadOnlyDesktopClient?
     private var session: ReadOnlyDesktopSession?
-    private var watchingAgentID: String?
+    public private(set) var watchingAgentID: String?
     private var reader: Task<Void, Never>?
     private var connectionTask: Task<ReadOnlyDesktopSession, Error>?
     private var watchGeneration = 0
@@ -333,19 +335,26 @@ public struct ReadOnlyDesktopViewerScreen: View {
     @Environment(\.scenePhase) private var scenePhase
     private let agents: [ReadOnlyDesktopAgent]
     private let copy: ReadOnlyDesktopViewerCopy
+    /// The clipboard actions under the picture (`INV-2668`); `nil` for the demo fixture.
+    private let clipboard: (flow: DesktopClipboardFlow, copy: DesktopClipboardCopy)?
     @State private var model: ReadOnlyDesktopViewerModel
     @State private var zoom: CGFloat = 1
     @GestureState private var magnification: CGFloat = 1
     @State private var pan = CGSize.zero
     @GestureState private var drag = CGSize.zero
 
+    /// - Parameter clipboard: the flow behind the two actions under the picture, with its copy;
+    ///   without one the picture has no actions.
     public init(
         client: ReadOnlyDesktopClient,
         agents: [ReadOnlyDesktopAgent],
-        copy: ReadOnlyDesktopViewerCopy = .english
+        copy: ReadOnlyDesktopViewerCopy = .english,
+        clipboard: DesktopClipboardFlow? = nil,
+        clipboardCopy: DesktopClipboardCopy = .english
     ) {
         self.agents = agents
         self.copy = copy
+        self.clipboard = clipboard.map { (flow: $0, copy: clipboardCopy) }
         _model = State(initialValue: ReadOnlyDesktopViewerModel(client: client, agents: agents))
     }
 
@@ -356,6 +365,7 @@ public struct ReadOnlyDesktopViewerScreen: View {
     init(previewModel: ReadOnlyDesktopViewerModel, copy: ReadOnlyDesktopViewerCopy = .english) {
         self.agents = previewModel.agents
         self.copy = copy
+        self.clipboard = nil
         _model = State(initialValue: previewModel)
     }
 
@@ -456,6 +466,17 @@ public struct ReadOnlyDesktopViewerScreen: View {
                 .frame(maxWidth: .infinity, minHeight: 200)
             }
 
+            // For the desktop on the line when there is one, and for the chosen one before that;
+            // offered only while the picture is live (`isWatching`).
+            if let clipboard, let agentID = model.watchingAgentID ?? model.selectedAgentID {
+                DesktopClipboardActions(
+                    flow: clipboard.flow,
+                    agentID: agentID,
+                    enabled: model.isWatching && clipboard.flow.isOffered,
+                    copy: clipboard.copy
+                )
+            }
+
             Spacer(minLength: 0)
         }
         .padding()
@@ -494,6 +515,68 @@ public struct ReadOnlyDesktopViewerScreen: View {
             shouldInterpolate: false,
             intent: .defaultIntent
         )
+    }
+}
+
+/// The clipboard actions under the desktop picture (`INV-2668`): two buttons, and the two lines
+/// that say what the last one did or why neither can be used now. The lines keep their height
+/// whether or not there is something to say, so the picture above them does not move.
+@MainActor
+private struct DesktopClipboardActions: View {
+    let flow: DesktopClipboardFlow
+    let agentID: String
+    let enabled: Bool
+    let copy: DesktopClipboardCopy
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack {
+                Button {
+                    Task { await flow.pasteToDesktop(agentID: agentID) }
+                } label: {
+                    Label {
+                        Text(verbatim: copy.pasteButton)
+                    } icon: {
+                        Image(systemName: "doc.on.doc")
+                    }
+                }
+                .disabled(!enabled || flow.isBusy)
+                .accessibilityIdentifier("desktop-clipboard.paste")
+
+                Button {
+                    Task { await flow.copyFromDesktop(agentID: agentID) }
+                } label: {
+                    Label {
+                        Text(verbatim: copy.copyButton)
+                    } icon: {
+                        Image(systemName: "doc.on.clipboard")
+                    }
+                }
+                .disabled(!enabled || flow.isBusy)
+                .accessibilityIdentifier("desktop-clipboard.copy")
+            }
+            Text(verbatim: feedback)
+                .font(.footnote)
+                .foregroundStyle(.secondary)
+                .lineLimit(2, reservesSpace: true)
+                .accessibilityIdentifier("desktop-clipboard.feedback")
+        }
+    }
+
+    /// What the two lines say: the last action's word, what is under way, or why the actions are
+    /// not offered.
+    private var feedback: String {
+        if let word = flow.word {
+            switch word {
+            case .done(let outcome): return copy.outcome(outcome)
+            case .refused(let problem): return copy.problem(problem)
+            }
+        }
+        if flow.isBusy { return copy.working }
+        if let permission = flow.permission, !permission.isAllowed {
+            return permission.isDriverOrAdmin ? copy.needsScope : copy.needsDriveRole
+        }
+        return ""
     }
 }
 
