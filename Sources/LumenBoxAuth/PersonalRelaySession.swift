@@ -140,6 +140,9 @@ public actor PersonalRelaySession {
         /// The phone was unpaired while the pairing's handshake ran: the offer was spent, and
         /// nothing was written for a pairing nobody asked to keep.
         case pairingSuperseded
+        /// Another reach for the Mac began while this one's handshake ran (a "reconnect", which
+        /// does not wait for it): the session it opened is nobody's, and is closed, not published.
+        case connectSuperseded
         /// The Mac refused the stream (`status`, and the refusal's `code` when it sent one).
         case streamRefused(status: Int, code: String?)
     }
@@ -185,7 +188,20 @@ public actor PersonalRelaySession {
     /// Which session is being opened, and which is open: a sleep notice is kept only when it
     /// comes from one of them, so a notice of a replaced session says nothing about the Mac now.
     /// Internal for a test to say which session a notice came from.
+    ///
+    /// Also what says whether a reach is still the one being opened. A reach that waits — for its
+    /// handshake, for its credential to be taken up again — looks again before it publishes, and a
+    /// newer reach, a disconnect or an unpairing that began meanwhile has changed this or `generation`.
     var connecting: UUID?
+    /// For a test to hold the next reach after its credential is taken up again and before it
+    /// publishes: the last place a reach waits before it is looked over once more. Taken by the
+    /// first reach to come to it.
+    var beforePublishing: (@Sendable () async -> Void)?
+
+    /// For a test: the next reach waits for `hold` once its credential is taken up again.
+    func holdNextReachBeforePublishing(_ hold: @escaping @Sendable () async -> Void) {
+        beforePublishing = hold
+    }
     var connection: UUID?
     /// The Mac said it was going to sleep while its session was still being opened.
     private var sleptWhileConnecting: HostSleepingNotice?
@@ -390,12 +406,16 @@ public actor PersonalRelaySession {
         connecting = opening
         sleptWhileConnecting = nil
         let session: RelaySession
+        // The session that stood, to close once the new one is published: closed before, as it
+        // used to be, a reach could begin while it closed and be overtaken unseen.
+        var previous: RelaySession?
         do {
             session = try await connector.connect(endpoint) { [weak self] notice in
                 Task { await self?.macWentToSleep(notice, from: opening) }
             }
         } catch {
-            connecting = nil
+            // Only its own: a reach begun meanwhile is still the one being opened.
+            if connecting == opening { connecting = nil }
             throw error
         }
         do {
@@ -403,20 +423,33 @@ public actor PersonalRelaySession {
             guard generation == startedFor, store.connection(byId: connectionId) != nil else {
                 throw SessionError.notPaired
             }
+            // Superseded while the handshake ran, and that one may be the Mac's session already:
+            // published in its place it would close the session in use.
+            guard connecting == opening else { throw SessionError.connectSuperseded }
             // After a relaunch the credential is where it was kept; `restore()` takes it up again. It is
             // done before anything is published: a failure here leaves no session behind.
             if try credential(for: installation) == .bearer {
                 _ = try await deviceSessionIfNeeded().restore()
             }
-        } catch {
+            if let hold = beforePublishing {
+                beforePublishing = nil
+                await hold()
+            }
+            // Waited since the last look: a reach, a disconnect or an unpairing may have begun meanwhile.
+            // From here to the publication nothing waits, so this is the last look.
+            guard generation == startedFor, store.connection(byId: connectionId) != nil else {
+                throw SessionError.notPaired
+            }
+            guard connecting == opening else { throw SessionError.connectSuperseded }
+            previous = relay
+            relay = session
             connecting = nil
+            connection = opening
+        } catch {
+            if connecting == opening { connecting = nil }
             await session.close()
             throw error
         }
-        await closeRelay()
-        relay = session
-        connecting = nil
-        connection = opening
         sessionTransport.attach(session.mux)
         state = .online(session.path)
         // Seen awake now, whatever was written before — unless the Mac said it was going to sleep
@@ -427,11 +460,17 @@ public actor PersonalRelaySession {
         } ?? HostStatus(sleeping: false, lastSeenAt: seen.string(from: now()), reason: "online")
         sleptWhileConnecting = nil
         recordHostStatus(status)
+        if let previous {
+            sessionTransport.detach(previous.mux)
+            await previous.close()
+        }
         return session
     }
 
     /// Closes the session, if one is open. The pairing and its credential stay.
     public func disconnect() async {
+        // A reach begun before is nobody's now, and says so when it comes to publish.
+        connecting = nil
         await closeRelay()
         state = store.connection(byId: connectionId) == nil ? .unpaired : .disconnected
     }
@@ -439,6 +478,7 @@ public actor PersonalRelaySession {
     /// Forgets the Mac on this phone: its session, credential, endpoint and encrypted cache. What
     /// could not be destroyed is thrown, and tried again by the next call or `retryCleanup()`.
     public func unpair() async throws {
+        connecting = nil
         await closeRelay()
         generation += 1
         watcher?.cancel()
@@ -762,6 +802,7 @@ public actor PersonalRelaySession {
 
     /// Ends the session, the sign-in and the installation itself; a pairing that no longer stands.
     private func forget(_ installation: InstallationConnection) async throws {
+        connecting = nil
         await closeRelay()
         generation += 1
         watcher?.cancel()

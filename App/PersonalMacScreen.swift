@@ -203,6 +203,8 @@ struct PersonalMacScreen: View {
     @State private var confirmingForget = false
 
     private var flow: PersonalMacFlow { model.personal }
+    /// The Mac's name as the list shows it, when it is paired; the app's words otherwise.
+    private var macName: String { flow.displayName ?? String(localized: "Personal Mac") }
 
     var body: some View {
         List {
@@ -296,8 +298,9 @@ struct PersonalMacScreen: View {
         .onChange(of: model.installations, initial: false) { _, installations in
             if !installations.contains(where: { $0.kind == .personalMac }) { dismiss() }
         }
+        // Names the Mac, and says what goes (`INV-2666`).
         .confirmationDialog(
-            "Forget this Mac?",
+            L10n.format("Forget %@?", macName),
             isPresented: Binding(get: { confirmingForget }, set: { if !$0 { confirmingForget = false } }),
             titleVisibility: .visible
         ) {
@@ -306,7 +309,7 @@ struct PersonalMacScreen: View {
             }
             Button("Cancel", role: .cancel) { confirmingForget = false }
         } message: {
-            Text("Its session, credential and encrypted cache are removed from this phone.")
+            Text(RemovalCopy.personalMac(named: macName))
         }
     }
 
@@ -322,6 +325,7 @@ struct PersonalMacScreen: View {
             } icon: {
                 Image(systemName: "moon.zzz")
             }
+            reconnect
         case .reconnecting(let lastSeenAt):
             Label {
                 LabeledContent("Reaching the Mac…") {
@@ -332,6 +336,7 @@ struct PersonalMacScreen: View {
             } icon: {
                 Image(systemName: "arrow.triangle.2.circlepath")
             }
+            reconnect
         case .online(let path):
             Label {
                 LabeledContent("Connected") {
@@ -347,6 +352,15 @@ struct PersonalMacScreen: View {
         case .pairing:
             Label("Pairing…", systemImage: "person.crop.rectangle.badge.plus")
         }
+    }
+
+    /// Asks for the Mac now, not when the backoff says (`PersonalMacFlow.reconnectNow`, `INV-2666`),
+    /// while it is out of reach or asleep.
+    private var reconnect: some View {
+        Button("Reconnect") { Task { await flow.reconnectNow() } }
+            // Held only while the ask is still reaching, so a second one cannot cut across the
+            // first's handshake; not through a backoff, which this is here to bypass.
+            .disabled(flow.reachingNow)
     }
 
     private static func when(_ iso: String) -> String {

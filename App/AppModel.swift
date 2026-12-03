@@ -45,6 +45,9 @@ final class AppModel {
     /// The one personal Mac this phone may have (`docs/110 §3`): paired by its QR code, with a
     /// session kept open from here on for as long as it stands.
     let personal: PersonalMacFlow
+    /// What the person was writing in each conversation, kept while they are elsewhere — by
+    /// installation and conversation, so one never shows in another (`ConversationDrafts`, `INV-2666`).
+    let drafts = ConversationDrafts()
 
     /// - Parameters:
     ///   - container: the App Group the app and its notification extension share; the refresh
@@ -110,6 +113,9 @@ final class AppModel {
 
     func reload() {
         installations = store.topLevelNeedsYouProjection().compactMap { store.connection(byId: $0.installationId) }
+        // Whoever is gone from the list takes its drafts along, whatever way it went — signed out
+        // of, forgotten, removed from the Mac, its access removed (`ConversationDrafts`, `INV-2666`).
+        drafts.keepOnly(installations.map(\.id))
         retryUnfinishedWipes()
     }
 
@@ -283,6 +289,7 @@ final class AppModel {
     /// they read outlives the session or the pairing it was read under.
     private func forgetFlows(_ id: String) {
         let prefix = id + "@"
+        drafts.forget(installation: id)
         inboxes = inboxes.filter { !$0.key.hasPrefix(prefix) }
         for (key, flow) in conversationLists where key.hasPrefix(prefix) {
             flow.unwatch()
@@ -371,7 +378,7 @@ final class AppModel {
         }
         if let relayError = error as? PersonalRelaySession.SessionError {
             switch relayError {
-            case .disconnected, .notPaired, .endpointMissing, .pairingInProgress, .pairingSuperseded:
+            case .disconnected, .notPaired, .endpointMissing, .pairingInProgress, .pairingSuperseded, .connectSuperseded:
                 return .disconnected
             case .credentialLost:
                 return .notSignedIn

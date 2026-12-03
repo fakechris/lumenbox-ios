@@ -55,6 +55,8 @@ struct InstallationsRootView: View {
     @State private var signInSheet: SignInSheet?
     @State private var pairingMac = false
     @State private var removing: InstallationConnection?
+    /// A sign-in's callback arrived with no sign-in under way (`INV-2666`).
+    @State private var staleSignIn = false
     @State private var linkGate = OrganisationLinkConfirmationGate()
     @State private var confirmingLink: LinkSheet?
     /// The link the person continued: sign-in opens with it once the confirmation sheet has gone.
@@ -133,6 +135,9 @@ struct InstallationsRootView: View {
                         model.reload()
                     }
                 }
+                // A sheet's own: an alert of the view under a sheet is not shown while it is up,
+                // and a stale callback can arrive while the sign-in is still on its address step.
+                .staleSignInAlert($staleSignIn)
             }
             .sheet(item: $confirmingLink, onDismiss: {
                 if let link = handedOff {
@@ -171,7 +176,9 @@ struct InstallationsRootView: View {
                 }
                 Button("Cancel", role: .cancel) { removing = nil }
             } message: {
-                Text("The device signs out of it, and its data is deleted from this phone.")
+                // What goes, named, by what the installation is (`INV-2666`): a Mac is forgotten
+                // here and stays as it is; an organisation is signed out of.
+                Text(removing.map(RemovalCopy.message(for:)) ?? "")
             }
             .onAppear {
                 model.reload()
@@ -183,10 +190,23 @@ struct InstallationsRootView: View {
             .onChange(of: model.personal.needsYouCount) { _, _ in
                 model.reload()
             }
+            // With no sign-in sheet up, it is said from here.
+            .staleSignInAlert(Binding(
+                get: { staleSignIn && signInSheet == nil },
+                set: { if !$0 { staleSignIn = false } }
+            ))
             .onOpenURL { url in
                 // `lumenbox://pair#server=…&code=…` and `lumenbox://org#server=…` are confirmed
                 // once before sign-in opens with that server; `lumenbox://pair#hostPub=…` opens
                 // personal Mac pairing, which asks on its own.
+                // The sign-in's own address while no sign-in waits for its browser is what is left
+                // of one that was given up: said, not ignored (`INV-2666`). While one waits, it is the
+                // sign-in's own to take — and a sheet still open on the address step, or after a
+                // failure, is not one waiting.
+                let waiting = signInSheet?.flow.phase.waitsForCallback == true
+                if SignInCallbackParser.arrival(of: url, signingIn: waiting) == .stale {
+                    staleSignIn = true
+                }
                 switch model.open(url) {
                 case .organisation(let link):
                     handedOff = nil
@@ -300,5 +320,25 @@ private struct OrganisationLinkConfirmSheet: View {
         case .pairing:
             Text("This QR code carries a server address and a pairing code. Continue to open organisation sign-in at this server and sign in with the code. It grants no membership on its own.")
         }
+    }
+}
+
+/// "Sign-in request expired" (`INV-2666`): a sign-in's callback came back with no sign-in waiting
+/// for it. Said from wherever the person is — the list, or the sign-in sheet still open.
+struct StaleSignInAlert: ViewModifier {
+    @Binding var isPresented: Bool
+
+    func body(content: Content) -> some View {
+        content.alert("Sign-in request expired", isPresented: $isPresented) {
+            Button("OK", role: .cancel) {}
+        } message: {
+            Text("That sign-in is no longer under way. Please sign in again from the list of installations.")
+        }
+    }
+}
+
+extension View {
+    func staleSignInAlert(_ isPresented: Binding<Bool>) -> some View {
+        modifier(StaleSignInAlert(isPresented: isPresented))
     }
 }

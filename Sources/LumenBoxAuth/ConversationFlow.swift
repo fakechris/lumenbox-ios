@@ -132,7 +132,8 @@ public final class ConversationFlow {
     public let conversationId: String
     /// Whether this conversation belongs to the paired personal Mac installation.
     public var isPersonalMac: Bool { connectionId == PersonalRelaySession.installationId }
-    private let connectionId: String
+    /// The installation this conversation is of (`InstallationConnection.id`).
+    public let connectionId: String
     private let store: InstallationStore
     private let transportProvider: @Sendable () async throws -> any StreamingTransport
     private let reconnectDelay: @Sendable (Int) -> TimeInterval
@@ -893,7 +894,14 @@ public final class ConversationFlow {
 
     /// Puts a file where a file sent in this conversation goes (`POST /uploads`), to send with a
     /// message: its id is an `attachmentIds` entry.
+    /// Puts a file where a file sent in this conversation goes (`POST /uploads`). Over what its
+    /// kind may be, it is refused here and asked of no server (`UploadPolicy`); the server's own
+    /// three refusals of an upload come back as `UploadRefused` (`INV-2666`), and any other
+    /// refusal as the `InstallationProblem` it always was.
     public func upload(_ data: Data, name: String, mimeType: String) async throws -> Upload {
+        if let reason = UploadPolicy.refusal(bytes: data.count, mimeType: mimeType) {
+            throw UploadRefused(reason: reason)
+        }
         let transport = try await transportProvider()
         let query = Self.query(conversationId), file = Self.query(name)
         let response = try await transport.send(TransportRequest(
@@ -903,7 +911,9 @@ public final class ConversationFlow {
             body: data,
             idempotencyKey: "up_\(UUID().uuidString.lowercased())"
         ))
-        if let problem = InstallationProblem.check(response) { throw problem }
+        if let problem = InstallationProblem.check(response) {
+            throw UploadRefused.of(problem, mimeType: mimeType) ?? problem
+        }
         return try JSONDecoder().decode(Upload.self, from: response.body)
     }
 
