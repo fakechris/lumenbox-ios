@@ -1,16 +1,22 @@
 import LumenBoxAuth
 import LumenBoxStorage
+import LumenBoxTransport
 import SwiftUI
 
 @main
 struct LumenBoxApp: App {
+#if DEBUG
     private static let organizationQrFixtureArgument = "--org-qr-confirmation-fixture"
+#endif
 
+    @UIApplicationDelegateAdaptor(PushNotificationDelegate.self) private var pushDelegate
     @State private var model: AppModel?
 
     init() {
         #if DEBUG
-        let isFixture = ProcessInfo.processInfo.arguments.contains(Self.organizationQrFixtureArgument)
+        let arguments = ProcessInfo.processInfo.arguments
+        let isFixture = arguments.contains(Self.organizationQrFixtureArgument)
+            || arguments.contains(PushNotificationFixture.launchArgument)
         _model = State(initialValue: isFixture ? nil : (try? AppModel()))
         #else
         _model = State(initialValue: try? AppModel())
@@ -20,17 +26,19 @@ struct LumenBoxApp: App {
     var body: some Scene {
         WindowGroup {
             #if DEBUG
-            if ProcessInfo.processInfo.arguments.contains(Self.organizationQrFixtureArgument) {
+            if ProcessInfo.processInfo.arguments.contains(PushNotificationFixture.launchArgument) {
+                PushNotificationFixture(pushDelegate: pushDelegate)
+            } else if ProcessInfo.processInfo.arguments.contains(Self.organizationQrFixtureArgument) {
                 OrganisationQrConfirmationFixture()
             } else if let model {
-                InstallationsRootView()
+                InstallationsRootView(pushDelegate: pushDelegate)
                     .environment(model)
             } else {
                 unavailableStorage
             }
             #else
             if let model {
-                InstallationsRootView()
+                InstallationsRootView(pushDelegate: pushDelegate)
                     .environment(model)
             } else {
                 unavailableStorage
@@ -51,10 +59,13 @@ struct LumenBoxApp: App {
 /// The installations on this phone (`docs/110 §0.2`, `docs/95 §4`): at most one personal Mac and
 /// any number of organisations, each with its own credential and cache.
 struct InstallationsRootView: View {
+    let pushDelegate: PushNotificationDelegate
+
     @Environment(AppModel.self) private var model
     @State private var signInSheet: SignInSheet?
     @State private var pairingMac = false
     @State private var removing: InstallationConnection?
+    @State private var pushPreferencesFor: InstallationConnection?
     @State private var linkGate = OrganisationLinkConfirmationGate()
     @State private var confirmingLink: LinkSheet?
     /// The link the person continued: sign-in opens with it once the confirmation sheet has gone.
@@ -76,6 +87,14 @@ struct InstallationsRootView: View {
                     ForEach(model.installations) { installation in
                         NavigationLink(value: installation) {
                             row(installation)
+                        }
+                        .swipeActions(edge: .leading, allowsFullSwipe: false) {
+                            Button {
+                                pushPreferencesFor = installation
+                            } label: {
+                                Label(String(localized: "pref_title", table: "PushPreferences"), systemImage: "bell.badge")
+                            }
+                            .tint(.blue)
                         }
                     }
                     .onDelete { offsets in
@@ -114,9 +133,9 @@ struct InstallationsRootView: View {
             .navigationDestination(for: InstallationConnection.self) { installation in
                 switch installation.kind {
                 case .personalMac:
-                    PersonalMacScreen()
+                    PersonalMacScreen(pushDelegate: pushDelegate)
                 case .organisation:
-                    InstallationScreen(installation: installation)
+                    InstallationScreen(installation: installation, pushDelegate: pushDelegate)
                 }
             }
             .sheet(isPresented: $pairingMac) {
@@ -132,6 +151,11 @@ struct InstallationsRootView: View {
                     OrganisationSignInScreen(flow: sheet.flow, pairing: sheet.pairing) {
                         model.reload()
                     }
+                }
+            }
+            .sheet(item: $pushPreferencesFor) { connection in
+                NavigationStack {
+                    PushPreferencesScreen(connection: connection, store: model.store, pushDelegate: pushDelegate)
                 }
             }
             .sheet(item: $confirmingLink, onDismiss: {
@@ -167,7 +191,12 @@ struct InstallationsRootView: View {
                 titleVisibility: .visible
             ) {
                 Button("Remove", role: .destructive) {
-                    if let installation = removing { model.signOut(installation) }
+                    if let installation = removing {
+                        Task {
+                            await pushDelegate.prepareForRemoval(installation)
+                            model.signOut(installation)
+                        }
+                    }
                 }
                 Button("Cancel", role: .cancel) { removing = nil }
             } message: {
@@ -177,8 +206,16 @@ struct InstallationsRootView: View {
                 model.reload()
             }
             // The Mac is paired, gone, or what waits on it was read: the list follows.
+            .onChange(of: model.installations) { oldValue, newValue in
+                for removed in oldValue where !newValue.contains(where: {
+                    $0.id == removed.id && $0.connId == removed.connId
+                }) {
+                    Task { await pushDelegate.clearNotifications(connectionID: removed.connId) }
+                }
+            }
             .onChange(of: model.personal.phase) { _, _ in
                 model.reload()
+                Task { await updatePushConnections() }
             }
             .onChange(of: model.personal.needsYouCount) { _, _ in
                 model.reload()
@@ -199,7 +236,36 @@ struct InstallationsRootView: View {
                     break
                 }
             }
+            .task(id: model.installations.map { $0.id + ":" + $0.connId }) {
+                await updatePushConnections()
+            }
+            .alert(
+                String(localized: "push_cleanup_title", table: "PushPreferences"),
+                isPresented: Binding(
+                    get: { pushDelegate.cleanupWarningConnection != nil },
+                    set: { if !$0 { pushDelegate.cleanupWarningConnection = nil } }
+                )
+            ) {
+                Button("OK", role: .cancel) { pushDelegate.cleanupWarningConnection = nil }
+            } message: {
+                Text(String(localized: "push_cleanup_message", table: "PushPreferences"))
+            }
         }
+    }
+
+    private func updatePushConnections() async {
+        var transports: [String: any APITransport] = [:]
+        for connection in model.installations {
+            switch connection.kind {
+            case .personalMac:
+                if let transport = try? await model.personal.transport() {
+                    transports[connection.id] = transport
+                }
+            case .organisation:
+                transports[connection.id] = DeviceAuthenticatedTransport(session: model.session(for: connection))
+            }
+        }
+        await pushDelegate.updateConnections(model.installations, store: model.store, transports: transports)
     }
 
     /// Sign-in as a confirmed link opens it: the server pre-filled, and the code to redeem if the

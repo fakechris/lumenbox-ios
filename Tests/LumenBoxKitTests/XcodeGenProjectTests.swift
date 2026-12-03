@@ -14,4 +14,31 @@ struct XcodeGenProjectTests {
         #expect(extensionSettings.contains("PRODUCT_BUNDLE_IDENTIFIER: \(extensionBundleIdentifier)"))
         #expect(extensionBundleIdentifier.hasPrefix("\(appBundleIdentifier)."))
     }
+
+    @Test func notificationTargetsShareAppKeychainAndDeclareRequiredReasonAPIs() throws {
+        let root = URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+        let project = try String(contentsOf: root.appendingPathComponent("project.yml"), encoding: .utf8)
+        let extensionTarget = try #require(project.components(separatedBy: "  LumenBoxNotificationService:").last)
+        let sharedAccessGroup = "$(AppIdentifierPrefix)com.lumenopen.LumenBox"
+
+        #expect(extensionTarget.contains("keychain-access-groups:"))
+        #expect(extensionTarget.contains(sharedAccessGroup))
+        #expect(extensionTarget.contains("LumenBoxSharedKeychainAccessGroup: \"\(sharedAccessGroup)\""))
+        #expect(project.components(separatedBy: "App/PrivacyInfo.xcprivacy").count == 3)
+        #expect(project.contains("App/PushPreferences.xcstrings"))
+
+        let manifestURL = root.appendingPathComponent("App/PrivacyInfo.xcprivacy")
+        let manifestData = try Data(contentsOf: manifestURL)
+        let manifest = try #require(
+            PropertyListSerialization.propertyList(from: manifestData, options: [], format: nil) as? [String: Any]
+        )
+        let accessedAPIs = try #require(manifest["NSPrivacyAccessedAPITypes"] as? [[String: Any]])
+        #expect(accessedAPIs.contains { api in
+            api["NSPrivacyAccessedAPIType"] as? String == "NSPrivacyAccessedAPICategoryUserDefaults"
+                && (api["NSPrivacyAccessedAPITypeReasons"] as? [String])?.contains("CA92.1") == true
+        })
+        #expect(FileManager.default.fileExists(atPath: root.appendingPathComponent("Scripts/validate-ios-push-build.sh").path))
+        #expect(FileManager.default.fileExists(atPath: root.appendingPathComponent("App/PushPreferences.xcstrings").path))
+    }
 }

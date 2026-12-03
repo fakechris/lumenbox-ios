@@ -1,0 +1,624 @@
+import Foundation
+import LumenBoxContract
+import LumenBoxPush
+import LumenBoxStorage
+import LumenBoxTransport
+import Testing
+
+private struct GatewayCall: Sendable {
+    let origin: String
+    let request: TransportRequest
+}
+
+private actor GatewayRecorder {
+    private var recorded: [GatewayCall] = []
+    private let responseBody: Data
+
+    init(responseBody: Data) {
+        self.responseBody = responseBody
+    }
+
+    func send(origin: String, request: TransportRequest) -> TransportResponse {
+        recorded.append(GatewayCall(origin: origin, request: request))
+        return TransportResponse(statusCode: 200, headers: ["content-type": "application/json"], body: responseBody)
+    }
+
+    func calls() -> [GatewayCall] { recorded }
+}
+
+private actor GatewayTokenRotationGate {
+    private var oldRequestStarted = false
+    private var oldRequestRelease: CheckedContinuation<Void, Never>?
+
+    func blockOldRequest() async {
+        await withCheckedContinuation { continuation in
+            oldRequestStarted = true
+            oldRequestRelease = continuation
+        }
+    }
+
+    func hasStarted() -> Bool { oldRequestStarted }
+
+    func releaseOldRequest() {
+        oldRequestRelease?.resume()
+        oldRequestRelease = nil
+    }
+}
+
+private final class PushTestTransport: APITransport, @unchecked Sendable {
+    private let lock = NSLock()
+    private let response: @Sendable (TransportRequest) async throws -> TransportResponse
+    private var recorded: [TransportRequest] = []
+
+    init(response: @escaping @Sendable (TransportRequest) async throws -> TransportResponse) {
+        self.response = response
+    }
+
+    func send(_ request: TransportRequest) async throws -> TransportResponse {
+        lock.withLock { recorded.append(request) }
+        return try await response(request)
+    }
+
+    func requests() -> [TransportRequest] {
+        lock.withLock { recorded }
+    }
+}
+
+private final class NonCooperativePushTestTransport: APITransport, @unchecked Sendable {
+    private let lock = NSLock()
+    private var continuation: CheckedContinuation<TransportResponse, Error>?
+    private var cancelledAfterRelease = false
+
+    func send(_ request: TransportRequest) async throws -> TransportResponse {
+        let response = try await withCheckedThrowingContinuation { continuation in
+            lock.withLock { self.continuation = continuation }
+        }
+        lock.withLock { cancelledAfterRelease = Task.isCancelled }
+        return response
+    }
+
+    func release() {
+        let continuation = lock.withLock { () -> CheckedContinuation<TransportResponse, Error>? in
+            defer { self.continuation = nil }
+            return self.continuation
+        }
+        continuation?.resume(returning: TransportResponse(statusCode: 200))
+    }
+
+    func observedCancellation() -> Bool {
+        lock.withLock { cancelledAfterRelease }
+    }
+}
+
+struct PushCoordinatorTests {
+    @Test func lockScreenRedactionPersistsWithTheInstallation() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let keychain = InMemoryKeychainStore()
+        let store = try InstallationStore(keychain: keychain, rootDirectory: root)
+        let connection = InstallationConnection(
+            id: "org-redaction",
+            connId: "c_org_redaction_1",
+            kind: .organisation,
+            displayName: "Private org",
+            serverOriginOrRelayURL: "https://private.example"
+        )
+        try store.addConnection(connection)
+
+        try store.setLockScreenRedaction(true, forConnectionId: connection.id)
+        #expect(store.connection(byId: connection.id)?.redactLockScreenNotifications == true)
+
+        let reopened = try InstallationStore(keychain: keychain, rootDirectory: root)
+        #expect(reopened.connection(byId: connection.id)?.redactLockScreenNotifications == true)
+    }
+
+    @Test func apnsRegistrationExchangesAndCachesGatewayCapability() async throws {
+        let capability = "LumenPushToken[AbCdEfGhIjKlMnOpQrSt12]"
+        let response = try JSONEncoder().encode(GatewayResponse(pushToken: capability))
+        let recorder = GatewayRecorder(responseBody: response)
+        let keychain = InMemoryKeychainStore()
+        let client = PushGatewayClient(
+            keychain: keychain,
+            envLookup: { name in
+                name == PushGatewayClient.environmentVariable ? "https://push-whitelabel.lumenbox.example/" : nil
+            },
+            unauthenticatedRoundTrip: { origin, request in
+                await recorder.send(origin: origin, request: request)
+            }
+        )
+
+        let token = try await client.registerNativeToken(Data([0x01, 0xAB, 0xFF]))
+        #expect(token == capability)
+        #expect(client.cachedCapabilityToken() == capability)
+        #expect(try client.resolveGatewayOrigin() == "https://push-whitelabel.lumenbox.example")
+
+        let calls = await recorder.calls()
+        let call = try #require(calls.first)
+        #expect(calls.count == 1)
+        #expect(call.origin == "https://push-whitelabel.lumenbox.example")
+        #expect(call.request.method == "POST")
+        #expect(call.request.path == "/v1/devices/register")
+        #expect(call.request.idempotencyKey != nil)
+        let registration = try JSONDecoder().decode(PushGatewayRegisterRequest.self, from: #require(call.request.body))
+        #expect(registration.appId == "com.lumenopen.lumenbox")
+        #expect(registration.deviceId.hasPrefix("ios_"))
+        #expect(registration.platform == "ios")
+        #expect(registration.channel == "apns")
+        #expect(registration.nativePushToken == "01abff")
+
+        let repeatedToken = try await client.registerNativeToken(Data([0x01, 0xAB, 0xFF]))
+        let callsAfterRetry = await recorder.calls()
+        #expect(repeatedToken == capability)
+        #expect(callsAfterRetry.count == 1)
+    }
+
+    @Test func staleGatewayRegistrationCannotReplaceRotatedNativeTokenCapability() async throws {
+        let capabilityForOldToken = "LumenPushToken[AbCdEfGhIjKlMnOpQrSt12]"
+        let capabilityForNewToken = "LumenPushToken[ZyXwVuTsRqPoNmLkJiHg65]"
+        let gate = GatewayTokenRotationGate()
+        let client = PushGatewayClient(
+            keychain: InMemoryKeychainStore(),
+            unauthenticatedRoundTrip: { _, request in
+                let registration = try JSONDecoder().decode(PushGatewayRegisterRequest.self, from: request.body ?? Data())
+                if registration.nativePushToken == "01" {
+                    await gate.blockOldRequest()
+                    return TransportResponse(statusCode: 200, body: try JSONEncoder().encode(GatewayResponse(pushToken: capabilityForOldToken)))
+                }
+                return TransportResponse(statusCode: 200, body: try JSONEncoder().encode(GatewayResponse(pushToken: capabilityForNewToken)))
+            }
+        )
+        let oldRegistration = Task { try await client.registerNativeToken(Data([0x01])) }
+        for _ in 0..<100 where !(await gate.hasStarted()) {
+            try await Task.sleep(for: .milliseconds(2))
+        }
+        #expect(await gate.hasStarted())
+        #expect(try await client.registerNativeToken(Data([0x02])) == capabilityForNewToken)
+        await gate.releaseOldRequest()
+        do {
+            _ = try await oldRegistration.value
+            Issue.record("stale registration unexpectedly completed")
+        } catch let error as PushGatewayError {
+            #expect(error == .registrationSuperseded)
+        }
+        #expect(client.cachedCapabilityToken() == capabilityForNewToken)
+    }
+
+    @Test func gatewayRejectsNonHTTPSNonLoopbackOverride() throws {
+        let client = PushGatewayClient(keychain: InMemoryKeychainStore(), gatewayOriginOverride: "http://push.example")
+        #expect(throws: PushGatewayError.invalidGatewayURL) {
+            try client.resolveGatewayOrigin()
+        }
+    }
+
+    @Test func preferencesPersistAndMapToPutAndDeleteRequests() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let keychain = InMemoryKeychainStore()
+        let store = try InstallationStore(keychain: keychain, rootDirectory: root)
+        let connection = InstallationConnection(
+            id: "org-test",
+            connId: "c_org_test_1",
+            kind: .organisation,
+            displayName: "Test organisation",
+            serverOriginOrRelayURL: "https://org.example"
+        )
+        try store.addConnection(connection)
+
+        let capability = "LumenPushToken[AbCdEfGhIjKlMnOpQrSt12]"
+        let gateway = PushGatewayClient(
+            keychain: keychain,
+            unauthenticatedRoundTrip: { _, _ in
+                TransportResponse(
+                    statusCode: 200,
+                    body: try JSONEncoder().encode(GatewayResponse(pushToken: capability))
+                )
+            }
+        )
+        _ = try await gateway.registerNativeToken(Data([0x41]))
+        let transport = PushTestTransport { request in
+            if request.method == "PUT" {
+                return TransportResponse(
+                    statusCode: 200,
+                    body: try JSONEncoder().encode(
+                        DevicePush(
+                            deviceId: "dev_1",
+                            connId: "c_org_test_1",
+                            level: .known(.needsYou),
+                            quietFrom: "23:00",
+                            quietUntil: "08:00",
+                            timeZone: "Asia/Shanghai",
+                            updatedAt: "2026-11-28T10:00:00Z"
+                        )
+                    )
+                )
+            }
+            return TransportResponse(statusCode: 200, body: Data("{\"deviceId\":\"dev_1\",\"removed\":true}".utf8))
+        }
+        let coordinator = DevicePushSyncCoordinator(store: store, gatewayClient: gateway)
+        let preferences = ConnectionPushPreferences(
+            level: .needsYouOnly,
+            quietHours: QuietHoursPreference(
+                startLocalTime: "23:00",
+                endLocalTime: "08:00",
+                timezone: "Asia/Shanghai"
+            )
+        )
+
+        let didSync = try await coordinator.syncConnectionPush(
+            connectionID: connection.id,
+            transport: transport,
+            preferencesOverride: preferences
+        )
+        #expect(didSync)
+        #expect(coordinator.readPreferences(connectionID: connection.id) == preferences)
+        let put = try #require(transport.requests().first)
+        #expect(put.method == "PUT")
+        #expect(put.path == "/api/v1/devices/self/push")
+        #expect(put.idempotencyKey != nil)
+        let wireRequest = try JSONDecoder().decode(DevicePushRequest.self, from: #require(put.body))
+        #expect(wireRequest.pushToken == capability)
+        #expect(wireRequest.connId == "c_org_test_1")
+        #expect(wireRequest.level == .known(.needsYou))
+        #expect(wireRequest.quietFrom == "23:00")
+        #expect(wireRequest.quietUntil == "08:00")
+        #expect(wireRequest.timeZone == "Asia/Shanghai")
+
+        let didDisable = try await coordinator.syncConnectionPush(
+            connectionID: connection.id,
+            transport: transport,
+            preferencesOverride: ConnectionPushPreferences(level: .off)
+        )
+        #expect(didDisable)
+        #expect(coordinator.readPreferences(connectionID: connection.id).level == .off)
+        let delete = try #require(transport.requests().last)
+        #expect(delete.method == "DELETE")
+        #expect(delete.path == "/api/v1/devices/self/push")
+    }
+
+    @Test func resolverFetchesBothConnectionKindsAndRedactsLockScreenContent() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let store = try InstallationStore(keychain: InMemoryKeychainStore(), rootDirectory: root)
+        let personal = InstallationConnection(
+            id: "personal",
+            connId: "c_personal_1",
+            kind: .personalMac,
+            displayName: "Studio Mac",
+            serverOriginOrRelayURL: "wss://relay.example"
+        )
+        let organisation = InstallationConnection(
+            id: "organisation",
+            connId: "c_organisation_1",
+            kind: .organisation,
+            displayName: "Org server",
+            serverOriginOrRelayURL: "https://org.example"
+        )
+        let redacted = InstallationConnection(
+            id: "redacted",
+            connId: "c_redacted_1",
+            kind: .organisation,
+            displayName: "Private org",
+            serverOriginOrRelayURL: "https://private.example",
+            redactLockScreenNotifications: true
+        )
+        try store.addConnection(personal)
+        try store.addConnection(organisation)
+        try store.addConnection(redacted)
+
+        let summary = NotificationSummary(
+            seq: 42,
+            itemId: "approval:42",
+            kind: .known(.approval),
+            title: "Approval needs you",
+            body: "Review the confidential request",
+            at: "2026-11-28T10:00:00Z"
+        )
+        let personalTransport = PushTestTransport { _ in
+            TransportResponse(statusCode: 200, body: try JSONEncoder().encode(summary))
+        }
+        let organisationTransport = PushTestTransport { _ in
+            TransportResponse(statusCode: 200, body: try JSONEncoder().encode(summary))
+        }
+        let resolver = WakeNotificationResolver(store: store, fallbackBody: "An item needs your attention") { connection in
+            switch connection.kind {
+            case .personalMac: personalTransport
+            case .organisation: organisationTransport
+            }
+        }
+
+        let personalBanner = await resolver.resolve(WakePayload(connId: personal.connId, seq: 42))
+        #expect(personalBanner.title == "Approval needs you")
+        #expect(personalBanner.body == "Review the confidential request")
+        #expect(personalTransport.requests().first?.path == "/api/v1/notifications/42")
+
+        let organisationBanner = await resolver.resolve(WakePayload(connId: organisation.connId, seq: 42))
+        #expect(organisationBanner.title == "Approval needs you")
+        #expect(organisationTransport.requests().first?.path == "/api/v1/notifications/42")
+
+        let redactedBanner = await resolver.resolve(WakePayload(connId: redacted.connId, seq: 42))
+        #expect(redactedBanner.title == "Private org")
+        #expect(redactedBanner.body == "An item needs your attention")
+        #expect(!redactedBanner.usedFallback)
+    }
+
+    @Test func resolverReloadsSharedInstallationStateAndHidesInFlightSummaryAfterRemoval() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let keychain = InMemoryKeychainStore()
+        let appStore = try InstallationStore(keychain: keychain, rootDirectory: root)
+        let extensionStore = try InstallationStore(keychain: keychain, rootDirectory: root)
+        let connection = InstallationConnection(
+            id: "org-shared",
+            connId: "c_shared_1",
+            kind: .organisation,
+            displayName: "Shared org",
+            serverOriginOrRelayURL: "https://shared.example"
+        )
+        try appStore.addConnection(connection)
+        let summary = NotificationSummary(
+            seq: 12,
+            itemId: "private:12",
+            kind: .known(.approval),
+            title: "Private item",
+            body: "Sensitive old-account content",
+            at: "2026-11-28T10:00:00Z"
+        )
+        let transport = PushTestTransport { _ in
+            try appStore.wipeConnection(id: connection.id)
+            return TransportResponse(statusCode: 200, body: try JSONEncoder().encode(summary))
+        }
+        let resolver = WakeNotificationResolver(store: extensionStore, fallbackBody: "An item needs your attention") { _ in transport }
+
+        let banner = await resolver.resolve(WakePayload(connId: connection.connId, seq: 12))
+
+        #expect(transport.requests().count == 1)
+        #expect(banner.title == WakeNotificationResolver.fallbackTitle)
+        #expect(banner.body == "An item needs your attention")
+        #expect(banner.usedFallback)
+    }
+
+    @Test func resolverDoesNotFetchWhenPushWasDisabledLocally() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let store = try InstallationStore(keychain: InMemoryKeychainStore(), rootDirectory: root)
+        let connection = InstallationConnection(
+            id: "org-disabled",
+            connId: "c_disabled_1",
+            kind: .organisation,
+            displayName: "Disabled org",
+            serverOriginOrRelayURL: "https://disabled.example"
+        )
+        try store.addConnection(connection)
+        let offline = try store.offlineStore(forConnectionId: connection.id)
+        try offline.put(ConnectionPushPreferences(level: .off), table: "pushPreferences", key: "self")
+        let transport = PushTestTransport { _ in
+            Issue.record("disabled push unexpectedly fetched notification content")
+            return TransportResponse(statusCode: 200)
+        }
+        let resolver = WakeNotificationResolver(store: store, fallbackBody: "An item needs your attention") { _ in transport }
+
+        let banner = await resolver.resolve(WakePayload(connId: connection.connId, seq: 13))
+
+        #expect(transport.requests().isEmpty)
+        #expect(banner.usedFallback)
+        #expect(banner.body == "An item needs your attention")
+    }
+
+    @Test func resolverUsesLatestLockScreenRedactionAfterFetch() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let store = try InstallationStore(keychain: InMemoryKeychainStore(), rootDirectory: root)
+        let connection = InstallationConnection(
+            id: "org-latest-redaction",
+            connId: "c_latest_redaction_1",
+            kind: .organisation,
+            displayName: "Private org",
+            serverOriginOrRelayURL: "https://private.example"
+        )
+        try store.addConnection(connection)
+        let summary = NotificationSummary(
+            seq: 14,
+            itemId: "private:14",
+            kind: .known(.approval),
+            title: "Private item",
+            body: "Sensitive content",
+            at: "2026-11-28T10:00:00Z"
+        )
+        let transport = PushTestTransport { _ in
+            try store.setLockScreenRedaction(true, forConnectionId: connection.id)
+            return TransportResponse(statusCode: 200, body: try JSONEncoder().encode(summary))
+        }
+        let resolver = WakeNotificationResolver(store: store, fallbackBody: "An item needs your attention") { _ in transport }
+
+        let banner = await resolver.resolve(WakePayload(connId: connection.connId, seq: 14))
+
+        #expect(banner.title == "Private org")
+        #expect(banner.body == "An item needs your attention")
+        #expect(!banner.usedFallback)
+    }
+
+    @Test func resolverRejectsInFlightWakeAfterConnectionIsRepairedWithNewID() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let store = try InstallationStore(keychain: InMemoryKeychainStore(), rootDirectory: root)
+        let oldConnection = InstallationConnection(
+            id: "org-repaired",
+            connId: "c_old_account",
+            kind: .organisation,
+            displayName: "Old org",
+            serverOriginOrRelayURL: "https://org.example"
+        )
+        let replacement = InstallationConnection(
+            id: oldConnection.id,
+            connId: "c_new_account",
+            kind: .organisation,
+            displayName: "New org",
+            serverOriginOrRelayURL: oldConnection.serverOriginOrRelayURL
+        )
+        try store.addConnection(oldConnection)
+        let summary = NotificationSummary(
+            seq: 15,
+            itemId: "private:15",
+            kind: .known(.approval),
+            title: "Old account content",
+            body: "Must not be shown to the new account",
+            at: "2026-11-28T10:00:00Z"
+        )
+        let transport = PushTestTransport { _ in
+            try store.wipeConnection(id: oldConnection.id)
+            try store.addConnection(replacement)
+            return TransportResponse(statusCode: 200, body: try JSONEncoder().encode(summary))
+        }
+        let resolver = WakeNotificationResolver(store: store, fallbackBody: "An item needs your attention") { _ in transport }
+
+        let banner = await resolver.resolve(WakePayload(connId: oldConnection.connId, seq: 15))
+
+        #expect(banner.title == WakeNotificationResolver.fallbackTitle)
+        #expect(banner.body == "An item needs your attention")
+        #expect(banner.usedFallback)
+    }
+
+    @Test func resolverUsesGenericFallbackWhenOfflineOrTimedOut() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let store = try InstallationStore(keychain: InMemoryKeychainStore(), rootDirectory: root)
+        let connection = InstallationConnection(
+            id: "org-offline",
+            connId: "c_offline_1",
+            kind: .organisation,
+            displayName: "Offline org",
+            serverOriginOrRelayURL: "https://offline.example"
+        )
+        try store.addConnection(connection)
+
+        let offline = WakeNotificationResolver(store: store, fallbackBody: "An item needs your attention") { _ in nil }
+        let offlineBanner = await offline.resolve(WakePayload(connId: connection.connId, seq: 3))
+        #expect(offlineBanner.title == WakeNotificationResolver.fallbackTitle)
+        #expect(offlineBanner.body == "An item needs your attention")
+        #expect(offlineBanner.usedFallback)
+
+        let slow = PushTestTransport { _ in
+            try await Task.sleep(for: .seconds(5))
+            return TransportResponse(statusCode: 200)
+        }
+        let timeoutResolver = WakeNotificationResolver(store: store, fallbackBody: "An item needs your attention") { _ in slow }
+        let timedOut = await timeoutResolver.resolve(
+            WakePayload(connId: connection.connId, seq: 3),
+            timeout: .milliseconds(40)
+        )
+        #expect(timedOut.body == "An item needs your attention")
+        #expect(timedOut.usedFallback)
+    }
+
+    @Test func resolverReturnsAtDeadlineAndCancelsNonCooperativeFetch() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let store = try InstallationStore(keychain: InMemoryKeychainStore(), rootDirectory: root)
+        let connection = InstallationConnection(
+            id: "org-blocked",
+            connId: "c_blocked_1",
+            kind: .organisation,
+            displayName: "Blocked org",
+            serverOriginOrRelayURL: "https://blocked.example"
+        )
+        try store.addConnection(connection)
+        let transport = NonCooperativePushTestTransport()
+        let resolver = WakeNotificationResolver(store: store, fallbackBody: "An item needs your attention") { _ in transport }
+        let clock = ContinuousClock()
+        let start = clock.now
+        let result = await resolver.resolve(
+            WakePayload(connId: connection.connId, seq: 9),
+            timeout: .milliseconds(40)
+        )
+        #expect(clock.now - start < .seconds(1))
+        #expect(result.usedFallback)
+
+        transport.release()
+        try await Task.sleep(for: .milliseconds(20))
+        #expect(transport.observedCancellation())
+    }
+
+    @Test func concurrentPreferenceUpdatesLeaveLatestDesiredStateOnServer() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let keychain = InMemoryKeychainStore()
+        let store = try InstallationStore(keychain: keychain, rootDirectory: root)
+        let connection = InstallationConnection(
+            id: "org-ordered",
+            connId: "c_ordered_1",
+            kind: .organisation,
+            displayName: "Ordered org",
+            serverOriginOrRelayURL: "https://ordered.example"
+        )
+        try store.addConnection(connection)
+        let capability = "LumenPushToken[AbCdEfGhIjKlMnOpQrSt12]"
+        let gateway = PushGatewayClient(
+            keychain: keychain,
+            unauthenticatedRoundTrip: { _, _ in
+                TransportResponse(statusCode: 200, body: try JSONEncoder().encode(GatewayResponse(pushToken: capability)))
+            }
+        )
+        _ = try await gateway.registerNativeToken(Data([0x10]))
+
+        let transport = PushTestTransport { request in
+            let wire = try JSONDecoder().decode(DevicePushRequest.self, from: #require(request.body))
+            let level = try #require(wire.level)
+            if level == .known(.needsYou) { try await Task.sleep(for: .milliseconds(80)) }
+            return TransportResponse(
+                statusCode: 200,
+                body: try JSONEncoder().encode(DevicePush(
+                    deviceId: "device-1",
+                    connId: connection.connId,
+                    level: level,
+                    updatedAt: "2026-12-03T00:00:00Z"
+                ))
+            )
+        }
+        let coordinator = DevicePushSyncCoordinator(store: store, gatewayClient: gateway)
+        let first = Task {
+            try await coordinator.syncConnectionPush(
+                connection: connection,
+                transport: transport,
+                preferencesOverride: ConnectionPushPreferences(level: .needsYouOnly)
+            )
+        }
+        for _ in 0..<100 where transport.requests().isEmpty {
+            try await Task.sleep(for: .milliseconds(2))
+        }
+        let second = Task {
+            try await coordinator.syncConnectionPush(
+                connection: connection,
+                transport: transport,
+                preferencesOverride: ConnectionPushPreferences(level: .needsYouAndCompletions)
+            )
+        }
+        _ = try await first.value
+        _ = try await second.value
+        let last = try #require(transport.requests().last)
+        let finalRequest = try JSONDecoder().decode(DevicePushRequest.self, from: #require(last.body))
+        #expect(try #require(finalRequest.level) == .known(.needsYouAndCompletions))
+        #expect(coordinator.readPreferences(connectionID: connection.id).level == .needsYouAndCompletions)
+    }
+
+    @Test func notificationCleanupSelectsOnlyRemovedConnectionRequests() {
+        let selection = PushNotificationCleanupSelection(
+            connectionID: "c_removed",
+            delivered: [
+                PushNotificationReference(identifier: "delivered-removed", connectionID: "c_removed"),
+                PushNotificationReference(identifier: "delivered-other", connectionID: "c_other"),
+                PushNotificationReference(identifier: "delivered-unknown", connectionID: nil)
+            ],
+            pending: [
+                PushNotificationReference(identifier: "pending-removed", connectionID: "c_removed"),
+                PushNotificationReference(identifier: "pending-other", connectionID: "c_other")
+            ]
+        )
+
+        #expect(selection.deliveredIdentifiers == ["delivered-removed"])
+        #expect(selection.pendingIdentifiers == ["pending-removed"])
+    }
+}
+
+private struct GatewayResponse: Encodable {
+    let pushToken: String
+}

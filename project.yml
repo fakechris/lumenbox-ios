@@ -18,6 +18,9 @@ targets:
         aps-environment: development
         com.apple.security.application-groups:
           - group.com.lumenopen.lumenbox
+    resources:
+      - App/PrivacyInfo.xcprivacy
+      - App/PushPreferences.xcstrings
     info:
       path: App/Info.plist
       properties:
@@ -52,14 +55,19 @@ targets:
     entitlements:
       path: Extensions/NotificationService/LumenBoxNotificationService.entitlements
       properties:
+        keychain-access-groups:
+          - "$(AppIdentifierPrefix)com.lumenopen.LumenBox"
         com.apple.security.application-groups:
           - group.com.lumenopen.lumenbox
     info:
       path: Extensions/NotificationService/Info.plist
       properties:
+        LumenBoxSharedKeychainAccessGroup: "$(AppIdentifierPrefix)com.lumenopen.LumenBox"
         NSExtension:
           NSExtensionPointIdentifier: com.apple.usernotifications.service
           NSExtensionPrincipalClass: $(PRODUCT_MODULE_NAME).NotificationService
+    resources:
+      - App/PrivacyInfo.xcprivacy
     dependencies:
       - package: LumenBoxKit
         product: LumenBoxKit

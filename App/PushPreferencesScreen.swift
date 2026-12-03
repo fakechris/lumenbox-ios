@@ -1,0 +1,143 @@
+import Foundation
+import LumenBoxPush
+import LumenBoxStorage
+import SwiftUI
+
+struct PushPreferencesScreen: View {
+    let connection: InstallationConnection
+    let store: InstallationStore
+    let pushDelegate: PushNotificationDelegate
+
+    @State private var level: PushNotificationLevel = .needsYouAndCompletions
+    @State private var quietHoursEnabled = false
+    @State private var quietFrom = Date()
+    @State private var quietUntil = Date()
+    @State private var redactLockScreen = false
+    @State private var loaded = false
+    @State private var outcome: SyncOutcome?
+
+    private enum SyncOutcome {
+        case synced
+        case saved
+        case failed
+    }
+
+    var body: some View {
+        Form {
+            Section(String(localized: "pref_level", table: "PushPreferences")) {
+                Picker(String(localized: "pref_level", table: "PushPreferences"), selection: $level) {
+                    Text(String(localized: "pref_complete", table: "PushPreferences"))
+                        .tag(PushNotificationLevel.needsYouAndCompletions)
+                    Text(String(localized: "pref_needs_you", table: "PushPreferences"))
+                        .tag(PushNotificationLevel.needsYouOnly)
+                    Text(String(localized: "pref_off", table: "PushPreferences"))
+                        .tag(PushNotificationLevel.off)
+                }
+                .accessibilityIdentifier("push-preferences.level")
+            }
+            Section {
+                Toggle(String(localized: "pref_quiet_hours", table: "PushPreferences"), isOn: $quietHoursEnabled)
+                    .accessibilityIdentifier("push-preferences.quiet-hours")
+                if quietHoursEnabled {
+                    DatePicker(
+                        String(localized: "pref_from", table: "PushPreferences"),
+                        selection: $quietFrom,
+                        displayedComponents: .hourAndMinute
+                    )
+                    .accessibilityIdentifier("push-preferences.quiet-from")
+                    DatePicker(
+                        String(localized: "pref_until", table: "PushPreferences"),
+                        selection: $quietUntil,
+                        displayedComponents: .hourAndMinute
+                    )
+                    .accessibilityIdentifier("push-preferences.quiet-until")
+                }
+            } footer: {
+                Text(String(localized: "pref_timezone", table: "PushPreferences") + TimeZone.current.identifier)
+            }
+            Section {
+                Toggle(String(localized: "pref_redact", table: "PushPreferences"), isOn: $redactLockScreen)
+                    .accessibilityIdentifier("push-preferences.redact-lock-screen")
+                Text(String(localized: "pref_redact_detail", table: "PushPreferences"))
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+            }
+            Section {
+                Button(String(localized: "pref_sync", table: "PushPreferences"), action: saveAndSync)
+                    .accessibilityIdentifier("push-preferences.sync")
+                if let outcome {
+                    Text(statusText(for: outcome))
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
+                }
+            }
+        }
+        .navigationTitle(String(localized: "pref_navigation_title", table: "PushPreferences"))
+        .task {
+            let preferences = pushDelegate.preferences(for: connection)
+            level = preferences.level
+            if let quietHours = preferences.quietHours {
+                quietHoursEnabled = true
+                quietFrom = date(for: quietHours.startLocalTime)
+                quietUntil = date(for: quietHours.endLocalTime)
+            }
+            redactLockScreen = connection.redactLockScreenNotifications
+            loaded = true
+        }
+        .onChange(of: level) { _, _ in
+            if loaded { saveAndSync() }
+        }
+        .onChange(of: quietHoursEnabled) { _, _ in
+            if loaded { saveAndSync() }
+        }
+        .onChange(of: redactLockScreen) { _, enabled in
+            guard loaded else { return }
+            do {
+                try store.setLockScreenRedaction(enabled, forConnectionId: connection.id)
+            } catch {
+                redactLockScreen = !enabled
+            }
+        }
+    }
+
+    private func saveAndSync() {
+        let quietHours = quietHoursEnabled
+            ? QuietHoursPreference(
+                startLocalTime: timeString(quietFrom),
+                endLocalTime: timeString(quietUntil),
+                timezone: TimeZone.current.identifier
+            )
+            : nil
+        let preferences = ConnectionPushPreferences(level: level, quietHours: quietHours)
+        Task {
+            do {
+                let synced = try await pushDelegate.updatePreferences(for: connection, preferences: preferences)
+                outcome = synced ? .synced : .saved
+            } catch {
+                outcome = .failed
+            }
+        }
+    }
+
+    private func statusText(for outcome: SyncOutcome) -> String {
+        switch outcome {
+        case .synced: String(localized: "pref_synced", table: "PushPreferences")
+        case .saved: String(localized: "pref_saved", table: "PushPreferences")
+        case .failed: String(localized: "pref_failed", table: "PushPreferences")
+        }
+    }
+
+    private func timeString(_ date: Date) -> String {
+        let components = Calendar.current.dateComponents([.hour, .minute], from: date)
+        return String(format: "%02d:%02d", components.hour ?? 0, components.minute ?? 0)
+    }
+
+    private func date(for time: String) -> Date {
+        let values = time.split(separator: ":").compactMap { Int($0) }
+        guard values.count == 2 else { return Date() }
+        var components = Calendar.current.dateComponents([.year, .month, .day], from: Date())
+        components.hour = values[0]
+        components.minute = values[1]
+        return Calendar.current.date(from: components) ?? Date()
+    }
+}

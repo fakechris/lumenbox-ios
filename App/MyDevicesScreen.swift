@@ -6,6 +6,7 @@ import SwiftUI
 /// One installation on this phone (`docs/110 §0.2`): what waits there, its devices, and leaving it.
 struct InstallationScreen: View {
     let installation: InstallationConnection
+    let pushDelegate: PushNotificationDelegate
     @Environment(AppModel.self) private var model
     @Environment(\.dismiss) private var dismiss
 
@@ -39,14 +40,17 @@ struct InstallationScreen: View {
                     DesktopScreen(flow: model.makeDesktopsFlow(for: installation), installationId: installation.id)
                 }
                 NavigationLink("My devices") {
-                    MyDevicesScreen(installation: installation)
+                    MyDevicesScreen(installation: installation, pushDelegate: pushDelegate)
                 }
             } footer: {
                 Text(installation.serverOriginOrRelayURL)
             }
             Section {
                 Button("Sign out", role: .destructive) {
-                    model.signOut(installation)
+                    Task {
+                        await pushDelegate.prepareForRemoval(installation)
+                        model.signOut(installation)
+                    }
                 }
             } footer: {
                 Text("Signing out removes this installation and its data from this phone.")
@@ -69,6 +73,7 @@ struct InstallationScreen: View {
 /// removing one. Removing this device ends its own session, and the screen with it.
 struct MyDevicesScreen: View {
     let installation: InstallationConnection
+    let pushDelegate: PushNotificationDelegate
     @Environment(AppModel.self) private var model
     @Environment(\.dismiss) private var dismiss
 
@@ -170,6 +175,7 @@ struct MyDevicesScreen: View {
 
     private func revoke(_ device: Device) async {
         revoking = nil
+        if device.current { await pushDelegate.prepareForRemoval(installation) }
         do {
             try await session.revokeDevice(device.id)
         } catch let error as DeviceSessionError {

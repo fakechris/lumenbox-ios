@@ -232,6 +232,18 @@ public final class InstallationStore: @unchecked Sendable {
         }
     }
 
+    @discardableResult
+    public func reloadConnectionsFromDisk() -> Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        guard let data = try? Data(contentsOf: listFileURL),
+              let reloaded = try? JSONDecoder().decode([String: InstallationConnection].self, from: data) else {
+            return false
+        }
+        connections = reloaded
+        return true
+    }
+
     private func persist() throws {
         try JSONEncoder().encode(connections).write(to: listFileURL, options: .atomic)
     }
@@ -299,6 +311,21 @@ public final class InstallationStore: @unchecked Sendable {
         } catch {
             // Not written down: not shown either, or the two would disagree.
             connections[id]?.needsYouCount = before
+            throw error
+        }
+    }
+
+    public func setLockScreenRedaction(_ enabled: Bool, forConnectionId id: String) throws {
+        lock.lock()
+        defer { lock.unlock() }
+        guard var connection = connections[id], connection.redactLockScreenNotifications != enabled else { return }
+        let before = connection.redactLockScreenNotifications
+        connection.redactLockScreenNotifications = enabled
+        connections[id] = connection
+        do {
+            try persist()
+        } catch {
+            connections[id]?.redactLockScreenNotifications = before
             throw error
         }
     }

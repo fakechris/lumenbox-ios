@@ -33,7 +33,7 @@ public struct WakeNotificationResolver: Sendable {
     public static let fallbackTitle = "LumenBox"
 
     private let store: InstallationStore
-    private let transportForConnection: @Sendable (InstallationConnection) -> APITransport?
+    private let transportForConnection: @Sendable (InstallationConnection) async -> (any APITransport)?
     /// What the banner says when nothing better could be fetched or shown: the caller's words, in
     /// the person's language.
     private let fallbackBody: String
@@ -42,38 +42,51 @@ public struct WakeNotificationResolver: Sendable {
     public init(
         store: InstallationStore,
         fallbackBody: String,
-        transportForConnection: @escaping @Sendable (InstallationConnection) -> APITransport?
+        transportForConnection: @escaping @Sendable (InstallationConnection) async -> (any APITransport)?
     ) {
         self.store = store
         self.fallbackBody = fallbackBody
         self.transportForConnection = transportForConnection
     }
 
-    public func resolve(_ wake: WakePayload) async -> ResolvedBannerContent {
-        guard let conn = store.connection(byConnId: wake.connId),
-              let transport = transportForConnection(conn) else {
+    public func resolve(_ wake: WakePayload, timeout: Duration? = nil) async -> ResolvedBannerContent {
+        guard let timeout else { return await resolveWithoutTimeout(wake) }
+        let fallback = fallbackContent
+        return await WakeResolutionRace().run(
+            timeout: timeout,
+            fallback: fallback
+        ) { await self.resolveWithoutTimeout(wake) }
+    }
+
+    private func resolveWithoutTimeout(_ wake: WakePayload) async -> ResolvedBannerContent {
+        guard store.reloadConnectionsFromDisk(),
+              let conn = store.connection(byConnId: wake.connId),
+              !pushIsDisabled(for: conn) else {
             return ResolvedBannerContent(
                 title: Self.fallbackTitle,
                 body: fallbackBody,
                 usedFallback: true
             )
         }
+        guard let transport = await transportForConnection(conn),
+              latestConnection(for: conn, wake: wake) != nil else { return fallbackContent }
 
         do {
             let res = try await transport.send(
                 TransportRequest(method: "GET", path: "/api/v1/notifications/\(wake.seq)")
             )
+            guard let currentConnection = latestConnection(for: conn, wake: wake) else { return fallbackContent }
             guard res.statusCode == 200 else {
                 return ResolvedBannerContent(
-                    title: conn.displayName,
+                    title: currentConnection.displayName,
                     body: fallbackBody,
                     usedFallback: true
                 )
             }
             let summary = try JSONDecoder().decode(NotificationSummary.self, from: res.body)
-            if conn.redactLockScreenNotifications {
+            if currentConnection.redactLockScreenNotifications {
                 return ResolvedBannerContent(
-                    title: conn.displayName,
+                    title: currentConnection.displayName,
                     body: fallbackBody,
                     usedFallback: false
                 )
@@ -84,11 +97,103 @@ public struct WakeNotificationResolver: Sendable {
                 usedFallback: false
             )
         } catch {
+            guard let currentConnection = latestConnection(for: conn, wake: wake) else { return fallbackContent }
             return ResolvedBannerContent(
-                title: conn.displayName,
+                title: currentConnection.displayName,
                 body: fallbackBody,
                 usedFallback: true
             )
         }
+    }
+
+    private var fallbackContent: ResolvedBannerContent {
+        ResolvedBannerContent(title: Self.fallbackTitle, body: fallbackBody, usedFallback: true)
+    }
+
+    private func pushIsDisabled(for connection: InstallationConnection) -> Bool {
+        guard let offline = try? store.offlineStore(forConnectionId: connection.id) else { return true }
+        do {
+            guard let preferences = try offline.value(
+                ConnectionPushPreferences.self,
+                table: "pushPreferences",
+                key: "self"
+            ) else { return false }
+            return preferences.level == .off
+        } catch {
+            return true
+        }
+    }
+
+    private func latestConnection(
+        for original: InstallationConnection,
+        wake: WakePayload
+    ) -> InstallationConnection? {
+        guard store.reloadConnectionsFromDisk(),
+              let current = store.connection(byId: original.id),
+              current.connId == wake.connId,
+              current.kind == original.kind,
+              current.serverOriginOrRelayURL == original.serverOriginOrRelayURL,
+              !pushIsDisabled(for: current) else { return nil }
+        return current
+    }
+}
+
+private final class WakeResolutionRace: @unchecked Sendable {
+    private let lock = NSLock()
+    private var continuation: CheckedContinuation<ResolvedBannerContent, Never>?
+    private var operationTask: Task<Void, Never>?
+    private var timeoutTask: Task<Void, Never>?
+
+    func run(
+        timeout: Duration,
+        fallback: ResolvedBannerContent,
+        operation: @escaping @Sendable () async -> ResolvedBannerContent
+    ) async -> ResolvedBannerContent {
+        await withTaskCancellationHandler {
+            await withCheckedContinuation { continuation in
+                lock.withLock { self.continuation = continuation }
+                guard !Task.isCancelled else {
+                    finish(fallback)
+                    return
+                }
+                let operationTask = Task { self.finish(await operation()) }
+                let timeoutTask = Task {
+                    do {
+                        try await Task.sleep(for: timeout)
+                    } catch {
+                        return
+                    }
+                    self.finish(fallback)
+                }
+                let alreadyFinished = lock.withLock { () -> Bool in
+                    guard self.continuation != nil else { return true }
+                    self.operationTask = operationTask
+                    self.timeoutTask = timeoutTask
+                    return false
+                }
+                if alreadyFinished {
+                    operationTask.cancel()
+                    timeoutTask.cancel()
+                }
+            }
+        } onCancel: {
+            self.finish(fallback)
+        }
+    }
+
+    private func finish(_ content: ResolvedBannerContent) {
+        let completion = lock.withLock {
+            () -> (CheckedContinuation<ResolvedBannerContent, Never>?, Task<Void, Never>?, Task<Void, Never>?) in
+            guard let continuation else { return (nil, nil, nil) }
+            self.continuation = nil
+            let operationTask = self.operationTask
+            let timeoutTask = self.timeoutTask
+            self.operationTask = nil
+            self.timeoutTask = nil
+            return (continuation, operationTask, timeoutTask)
+        }
+        completion.1?.cancel()
+        completion.2?.cancel()
+        completion.0?.resume(returning: content)
     }
 }

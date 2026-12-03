@@ -198,6 +198,7 @@ struct PersonalMacPairingScreen: View {
 /// if it is not; what it has waiting — read from the encrypted cache while it sleeps (`§3.3`) —
 /// and forgetting it. Only the count of what waits ever reaches the list of installations.
 struct PersonalMacScreen: View {
+    let pushDelegate: PushNotificationDelegate
     @Environment(AppModel.self) private var model
     @Environment(\.dismiss) private var dismiss
     @State private var confirmingForget = false
@@ -302,7 +303,12 @@ struct PersonalMacScreen: View {
             titleVisibility: .visible
         ) {
             Button("Forget", role: .destructive) {
-                Task { await model.forgetPersonalMac() }
+                Task {
+                    if let connection = model.installations.first(where: { $0.kind == .personalMac }) {
+                        await pushDelegate.prepareForRemoval(connection)
+                    }
+                    await model.forgetPersonalMac()
+                }
             }
             Button("Cancel", role: .cancel) { confirmingForget = false }
         } message: {

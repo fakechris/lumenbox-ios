@@ -1,0 +1,180 @@
+{
+  "sourceLanguage" : "en",
+  "strings" : {
+    "pref_complete" : {
+      "localizations" : {
+        "en" : { "stringUnit" : { "state" : "translated", "value" : "Needs you + completions" } },
+        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "待决 + 任务完成" } }
+      }
+    },
+    "pref_failed" : {
+      "localizations" : {
+        "en" : { "stringUnit" : { "state" : "translated", "value" : "Push preferences could not sync; they remain saved locally." } },
+        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "推送偏好同步失败，已保存在本机。" } }
+      }
+    },
+    "pref_from" : {
+      "localizations" : {
+        "en" : { "stringUnit" : { "state" : "translated", "value" : "From" } },
+        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "开始" } }
+      }
+    },
+    "pref_level" : {
+      "localizations" : {
+        "en" : { "stringUnit" : { "state" : "translated", "value" : "Notification level" } },
+        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "通知级别" } }
+      }
+    },
+    "pref_needs_you" : {
+      "localizations" : {
+        "en" : { "stringUnit" : { "state" : "translated", "value" : "Needs you only" } },
+        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "仅 Needs you 待决" } }
+      }
+    },
+    "pref_navigation_title" : {
+      "localizations" : {
+        "en" : { "stringUnit" : { "state" : "translated", "value" : "Notifications" } },
+        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "通知" } }
+      }
+    },
+    "pref_off" : {
+      "localizations" : {
+        "en" : { "stringUnit" : { "state" : "translated", "value" : "Off" } },
+        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "关闭推送" } }
+      }
+    },
+    "pref_quiet_hours" : {
+      "localizations" : {
+        "en" : { "stringUnit" : { "state" : "translated", "value" : "Quiet hours" } },
+        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "免打扰时段" } }
+      }
+    },
+    "pref_redact" : {
+      "localizations" : {
+        "en" : { "stringUnit" : { "state" : "translated", "value" : "Hide details on lock screen" } },
+        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "锁屏通知脱敏" } }
+      }
+    },
+    "pref_redact_detail" : {
+      "localizations" : {
+        "en" : { "stringUnit" : { "state" : "translated", "value" : "Show only the connection name and a generic message." } },
+        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "锁屏仅显示连接名称与通用提示。" } }
+      }
+    },
+    "pref_saved" : {
+      "localizations" : {
+        "en" : { "stringUnit" : { "state" : "translated", "value" : "Saved locally; will sync when the connection is available." } },
+        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "已保存在本机，连接可用时将同步。" } }
+      }
+    },
+    "pref_sync" : {
+      "localizations" : {
+        "en" : { "stringUnit" : { "state" : "translated", "value" : "Sync now" } },
+        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "立即同步" } }
+      }
+    },
+    "pref_synced" : {
+      "localizations" : {
+        "en" : { "stringUnit" : { "state" : "translated", "value" : "Push preferences synced." } },
+        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "推送偏好已同步。" } }
+      }
+    },
+    "pref_timezone" : {
+      "localizations" : {
+        "en" : { "stringUnit" : { "state" : "translated", "value" : "Time zone: " } },
+        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "时区：" } }
+      }
+    },
+    "pref_until" : {
+      "localizations" : {
+        "en" : { "stringUnit" : { "state" : "translated", "value" : "Until" } },
+        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "结束" } }
+      }
+    },
+    "pref_title" : {
+      "localizations" : {
+        "en" : { "stringUnit" : { "state" : "translated", "value" : "Notification preferences" } },
+        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "推送偏好" } }
+      }
+    },
+    "push_cleanup_message" : {
+      "localizations" : {
+        "en" : { "stringUnit" : { "state" : "translated", "value" : "The server could not confirm push removal. If this connection is removed, stale wakes may still arrive; removed connections show only a generic fallback." } },
+        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "服务器未能确认推送注销。如果移除此连接，残留唤醒通知仍可能到达；已移除的连接只会显示通用提示。" } }
+      }
+    },
+    "push_cleanup_title" : {
+      "localizations" : {
+        "en" : { "stringUnit" : { "state" : "translated", "value" : "Push removal could not be confirmed" } },
+        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "无法确认推送已注销" } }
+      }
+    },
+    "push_fixture_description" : {
+      "localizations" : {
+        "en" : { "stringUnit" : { "state" : "translated", "value" : "DEBUG-only isolated local fixture. No account or network is used." } },
+        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "仅限 DEBUG 的隔离本地测试；不使用账号或网络。" } }
+      }
+    },
+    "push_fixture_connection_name" : {
+      "localizations" : {
+        "en" : { "stringUnit" : { "state" : "translated", "value" : "Synthetic Push Fixture" } },
+        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "合成推送测试连接" } }
+      }
+    },
+    "push_fixture_failed" : {
+      "localizations" : {
+        "en" : { "stringUnit" : { "state" : "translated", "value" : "Could not create the synthetic connection." } },
+        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "无法创建合成连接。" } }
+      }
+    },
+    "push_fixture_not_redacted" : {
+      "localizations" : {
+        "en" : { "stringUnit" : { "state" : "translated", "value" : "Lock-screen redaction is off." } },
+        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "锁屏脱敏已关闭。" } }
+      }
+    },
+    "push_fixture_redacted" : {
+      "localizations" : {
+        "en" : { "stringUnit" : { "state" : "translated", "value" : "Lock-screen redaction is on." } },
+        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "锁屏脱敏已开启。" } }
+      }
+    },
+    "push_fixture_remove" : {
+      "localizations" : {
+        "en" : { "stringUnit" : { "state" : "translated", "value" : "Remove synthetic connection" } },
+        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "移除合成连接" } }
+      }
+    },
+    "push_fixture_removed" : {
+      "localizations" : {
+        "en" : { "stringUnit" : { "state" : "translated", "value" : "Synthetic connection removed. Matching delivered and pending notifications were cleared." } },
+        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "合成连接已移除；匹配的已送达和待处理通知已清除。" } }
+      }
+    },
+    "push_fixture_saved_level" : {
+      "localizations" : {
+        "en" : { "stringUnit" : { "state" : "translated", "value" : "Saved level" } },
+        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "已保存级别" } }
+      }
+    },
+    "push_fixture_saved_level_format" : {
+      "localizations" : {
+        "en" : { "stringUnit" : { "state" : "translated", "value" : "Saved level: %@" } },
+        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "已保存级别：%@" } }
+      }
+    },
+    "push_fixture_starting" : {
+      "localizations" : {
+        "en" : { "stringUnit" : { "state" : "translated", "value" : "Preparing isolated fixture…" } },
+        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "正在准备隔离测试…" } }
+      }
+    },
+    "push_fixture_title" : {
+      "localizations" : {
+        "en" : { "stringUnit" : { "state" : "translated", "value" : "Push notification test fixture" } },
+        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "推送通知测试夹具" } }
+      }
+    }
+  },
+  "version" : "1.0"
+}
