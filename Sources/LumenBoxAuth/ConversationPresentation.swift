@@ -1,0 +1,714 @@
+import Foundation
+import LumenBoxContract
+import Observation
+
+// MARK: - Process Coalescing & Progressive Disclosure (INV-2281)
+
+/// One step or reasoning line inside a collapsed process capsule (`INV-2281`).
+public struct ProcessEntry: Identifiable, Equatable, Sendable {
+    public enum Kind: Equatable, Sendable {
+        case thinking
+        case toolStep
+        case notice
+        case status
+    }
+
+    public let id: String
+    public let kind: Kind
+    public let text: String
+    public let finished: Bool
+    public let ok: Bool?
+
+    public init(id: String, kind: Kind, text: String, finished: Bool = true, ok: Bool? = nil) {
+        self.id = id
+        self.kind = kind
+        self.text = text
+        self.finished = finished
+        self.ok = ok
+    }
+}
+
+/// Consecutive reasoning (`thinking` / `aside`), tool steps, notices, and status lines merged into
+/// one low-contrast single-line capsule that defaults to collapsed and expands smoothly on tap.
+public struct ProcessGroup: Identifiable, Equatable, Sendable {
+    public let id: String
+    public let entries: [ProcessEntry]
+    public let sourceMessageIDs: [String]
+
+    public init(id: String, entries: [ProcessEntry], sourceMessageIDs: [String] = []) {
+        self.id = id
+        self.entries = entries
+        self.sourceMessageIDs = sourceMessageIDs
+    }
+
+    public var stepCount: Int {
+        entries.filter { $0.kind == .toolStep }.count
+    }
+
+    public var thinkingCount: Int {
+        entries.filter { $0.kind == .thinking }.count
+    }
+
+    public var isActive: Bool {
+        entries.contains { !$0.finished }
+    }
+
+    /// Concise single-line summary shown in the collapsed capsule header.
+    public var latestSummary: String {
+        guard let last = entries.last(where: { !$0.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }) else {
+            return ""
+        }
+        return last.text
+            .replacingOccurrences(of: "\r\n", with: " ")
+            .replacingOccurrences(of: "\n", with: " ")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    /// The same group with nothing under way, for when the host is out of reach and nothing
+    /// moves: what was being done is shown as it stood, without the breath.
+    public func asItStood() -> ProcessGroup {
+        ProcessGroup(
+            id: id,
+            entries: entries.map { entry in
+                entry.finished ? entry : ProcessEntry(id: entry.id, kind: entry.kind, text: entry.text, finished: true, ok: nil)
+            },
+            sourceMessageIDs: sourceMessageIDs
+        )
+    }
+}
+
+/// One visual row of the conversation timeline after process coalescing (`INV-2281`).
+public enum ConversationTimelineItem: Identifiable, Equatable, Sendable {
+    case message(Message)
+    case processGroup(ProcessGroup)
+
+    public var id: String {
+        switch self {
+        case .message(let message):
+            "msg:\(message.id)"
+        case .processGroup(let group):
+            "proc:\(group.id)"
+        }
+    }
+}
+
+/// Pure, deterministic transformer that turns raw `Message` history + echoes and live streaming
+/// state into noise-reduced timeline items (`INV-2281`).
+public enum ConversationTimeline {
+    public struct ThinkingSplit: Equatable, Sendable {
+        public let thoughts: [String]
+        public let visibleText: String
+        public let hasUnclosedThinking: Bool
+
+        public init(thoughts: [String], visibleText: String, hasUnclosedThinking: Bool) {
+            self.thoughts = thoughts
+            self.visibleText = visibleText
+            self.hasUnclosedThinking = hasUnclosedThinking
+        }
+    }
+
+    /// Extracts `<think>…</think>` segments from agent text (including an unclosed `<think>` tail
+    /// while tokens are still streaming) so reasoning stays inside the collapsed process capsule.
+    ///
+    /// A closed block counts as a thought when it says something. The open tail, when there is
+    /// one, is always the last thought — blank or not — so that `hasUnclosedThinking` means
+    /// exactly "the last thought is still streaming".
+    public static func splitThinking(from text: String) -> ThinkingSplit {
+        let openTag = "<think>"
+        let closeTag = "</think>"
+        guard text.range(of: openTag, options: .caseInsensitive) != nil else {
+            return ThinkingSplit(thoughts: [], visibleText: text, hasUnclosedThinking: false)
+        }
+
+        var thoughts: [String] = []
+        var visible = ""
+        var cursor = text.startIndex
+        var unclosed = false
+
+        while cursor < text.endIndex {
+            guard let openRange = text.range(of: openTag, options: .caseInsensitive, range: cursor..<text.endIndex) else {
+                visible.append(contentsOf: text[cursor...])
+                break
+            }
+            visible.append(contentsOf: text[cursor..<openRange.lowerBound])
+            let bodyStart = openRange.upperBound
+            if let closeRange = text.range(of: closeTag, options: .caseInsensitive, range: bodyStart..<text.endIndex) {
+                let thought = text[bodyStart..<closeRange.lowerBound].trimmingCharacters(in: .whitespacesAndNewlines)
+                if !thought.isEmpty { thoughts.append(thought) }
+                cursor = closeRange.upperBound
+            } else {
+                thoughts.append(text[bodyStart...].trimmingCharacters(in: .whitespacesAndNewlines))
+                unclosed = true
+                break
+            }
+        }
+
+        let cleanedVisible = visible.trimmingCharacters(in: .whitespacesAndNewlines)
+        return ThinkingSplit(thoughts: thoughts, visibleText: cleanedVisible, hasUnclosedThinking: unclosed)
+    }
+
+    /// The steps recorded on a message, as entries of a capsule.
+    private static func stepEntries(of message: Message) -> [ProcessEntry] {
+        (message.steps ?? []).enumerated().compactMap { index, line in
+            let trimmed = line.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !trimmed.isEmpty else { return nil }
+            return ProcessEntry(id: "\(message.id):step:\(index)", kind: .toolStep, text: trimmed, finished: true, ok: true)
+        }
+    }
+
+    /// Coalesces consecutive reasoning/tool/notice/status messages into single collapsed process
+    /// capsules while keeping conversation answers, cards, questions, and user messages distinct.
+    public static func build(from messages: [Message], echoes: [Message] = []) -> [ConversationTimelineItem] {
+        var items: [ConversationTimelineItem] = []
+        var bufferEntries: [ProcessEntry] = []
+        var bufferMessageIDs: [String] = []
+        var bufferID: String?
+
+        func flushBuffer() {
+            guard !bufferEntries.isEmpty, let id = bufferID else {
+                bufferEntries = []
+                bufferMessageIDs = []
+                bufferID = nil
+                return
+            }
+            items.append(.processGroup(ProcessGroup(id: id, entries: bufferEntries, sourceMessageIDs: bufferMessageIDs)))
+            bufferEntries = []
+            bufferMessageIDs = []
+            bufferID = nil
+        }
+
+        func appendToBuffer(messageID: String, entries: [ProcessEntry]) {
+            guard !entries.isEmpty else { return }
+            if bufferID == nil { bufferID = messageID }
+            if bufferMessageIDs.last != messageID {
+                bufferMessageIDs.append(messageID)
+            }
+            bufferEntries.append(contentsOf: entries)
+        }
+
+        let all = messages + echoes
+        for message in all {
+            switch message.kind {
+            case .known(.steps):
+                appendToBuffer(messageID: message.id, entries: stepEntries(of: message))
+
+            case .known(.notice):
+                let label = (message.label ?? message.text ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+                if !label.isEmpty {
+                    appendToBuffer(messageID: message.id, entries: [
+                        ProcessEntry(id: "\(message.id):notice", kind: .notice, text: label, finished: true),
+                    ])
+                }
+
+            case .known(.status):
+                let status = (message.text ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+                if !status.isEmpty {
+                    appendToBuffer(messageID: message.id, entries: [
+                        ProcessEntry(id: "\(message.id):status", kind: .status, text: status, finished: true),
+                    ])
+                }
+
+            case .known(.agent):
+                let rawText = message.text ?? ""
+                let hasFiles = !(message.files ?? []).isEmpty
+                let split = splitThinking(from: rawText)
+
+                // The recorded steps and the reasoning go into the capsule above the answer.
+                // Reasoning in the record is over, whatever its tags say: nothing here is under way.
+                var extracted = stepEntries(of: message)
+                for (index, thought) in split.thoughts.enumerated() where !thought.isEmpty {
+                    extracted.append(ProcessEntry(id: "\(message.id):think:\(index)", kind: .thinking, text: thought, finished: true))
+                }
+
+                // An `aside` without files is commentary beside tool steps: the capsule holds it,
+                // with any steps recorded on it, and there is no answer row.
+                if message.aside == true, !hasFiles {
+                    let commentary = split.visibleText.trimmingCharacters(in: .whitespacesAndNewlines)
+                    if !commentary.isEmpty {
+                        extracted.append(ProcessEntry(id: "\(message.id):aside", kind: .thinking, text: commentary, finished: true))
+                    }
+                    appendToBuffer(messageID: message.id, entries: extracted)
+                    continue
+                }
+
+                appendToBuffer(messageID: message.id, entries: extracted)
+
+                if split.visibleText.isEmpty && !hasFiles && !extracted.isEmpty {
+                    // Pure reasoning/steps message: keep it coalesced in the process capsule.
+                    continue
+                }
+                flushBuffer()
+                // The message as it was, when nothing was taken out of it; else its visible words.
+                // A tag that held nothing was still taken out: it is not put back.
+                if split.visibleText == rawText, message.steps?.isEmpty ?? true {
+                    items.append(.message(message))
+                } else {
+                    items.append(.message(Message(
+                        id: message.id,
+                        conversationId: message.conversationId,
+                        kind: message.kind,
+                        at: message.at,
+                        text: split.visibleText,
+                        from: message.from,
+                        aside: message.aside,
+                        label: message.label,
+                        files: message.files,
+                        sentIds: message.sentIds,
+                        card: message.card,
+                        question: message.question,
+                        steps: nil
+                    )))
+                }
+
+            default:
+                flushBuffer()
+                items.append(.message(message))
+            }
+        }
+
+        flushBuffer()
+        return items
+    }
+
+    /// Builds a single collapsed/expandable live process capsule for an in-flight turn.
+    public static func liveProcessGroup(
+        from live: ConversationFlow.Live,
+        isWorking: Bool
+    ) -> (group: ProcessGroup?, visibleText: String) {
+        let split = splitThinking(from: live.text)
+        var entries: [ProcessEntry] = []
+
+        for (index, step) in live.steps.enumerated() {
+            entries.append(ProcessEntry(
+                id: "live:step:\(index)",
+                kind: .toolStep,
+                text: step.phrase,
+                finished: step.ended,
+                ok: step.ok
+            ))
+        }
+        for (index, thought) in split.thoughts.enumerated() {
+            // The open tail, when there is one, is the last thought (`splitThinking`).
+            let isOpen = index == split.thoughts.count - 1 && split.hasUnclosedThinking
+            entries.append(ProcessEntry(
+                id: "live:think:\(index)",
+                kind: .thinking,
+                text: thought,
+                finished: !isOpen
+            ))
+        }
+        if entries.isEmpty, isWorking, split.visibleText.isEmpty {
+            entries.append(ProcessEntry(
+                id: "live:thinking",
+                kind: .thinking,
+                text: "",
+                finished: false
+            ))
+        }
+        guard !entries.isEmpty else {
+            return (nil, split.visibleText)
+        }
+        return (ProcessGroup(id: "live", entries: entries), split.visibleText)
+    }
+}
+
+// MARK: - Anti-Scroll-Hijack Anchor State Machine (INV-2281)
+
+/// Tracks whether the user is reading at the bottom of the conversation or scrolled up through
+/// earlier messages (`INV-2281`). Incoming updates never hijack scroll while scrolled up; instead
+/// they increment `unreadUpdateCount` for the floating "Jump to bottom" capsule.
+@MainActor
+@Observable
+public final class ConversationScrollAnchor {
+    public private(set) var isPinnedToBottom: Bool = true
+    public private(set) var unreadUpdateCount: Int = 0
+
+    public var showsJumpToBottom: Bool { !isPinnedToBottom }
+
+    public init() {}
+
+    /// The user scrolled away from the bottom to read earlier messages.
+    public func userScrolledAwayFromBottom() {
+        isPinnedToBottom = false
+    }
+
+    /// The user returned to the bottom of the stream.
+    public func userReachedBottom() {
+        isPinnedToBottom = true
+        unreadUpdateCount = 0
+    }
+
+    /// Records new messages or streaming deltas. Returns `true` only when the view is already
+    /// anchored at the bottom and may smoothly follow; returns `false` when the user is reading
+    /// history so scroll position is never hijacked.
+    @discardableResult
+    public func recordIncomingUpdate(count: Int = 1) -> Bool {
+        if isPinnedToBottom {
+            return true
+        }
+        unreadUpdateCount += max(1, count)
+        return false
+    }
+
+    /// The user tapped the floating jump-to-bottom capsule.
+    @discardableResult
+    public func jumpToBottom() -> Bool {
+        isPinnedToBottom = true
+        unreadUpdateCount = 0
+        return true
+    }
+
+    /// The user sent a message of their own, re-pinning to the bottom.
+    @discardableResult
+    public func userSentMessage() -> Bool {
+        isPinnedToBottom = true
+        unreadUpdateCount = 0
+        return true
+    }
+
+    public func reset() {
+        isPinnedToBottom = true
+        unreadUpdateCount = 0
+    }
+}
+
+// MARK: - Honest Working & Reachability Indicator (INV-2281)
+
+/// Strictly couples the agent's breathing/working indicator to `isHostReachable && isTurnRunning`
+/// (`INV-2281`):
+/// - When the host drops offline or sleeps, any working or settling animation stops immediately
+///   (zero fake loading) and an honest offline/sleeping state is surfaced.
+/// - When a turn finishes while the host remains reachable, the indicator holds for `holdDuration`
+///   (default 2.5 seconds) for a smooth visual transition to idle.
+@MainActor
+@Observable
+public final class HonestWorkingStateMachine {
+    public enum Phase: Equatable, Sendable {
+        case idle
+        case working
+        /// Turn ended while reachable: smooth 2.5s wind-down before settling to `.idle`.
+        case settling
+        case offline
+        case sleeping
+    }
+
+    public static let defaultHoldDuration: TimeInterval = 2.5
+
+    public private(set) var phase: Phase = .idle
+    /// How many holds have run out, settled or cut short: what a test can wait for.
+    public private(set) var finishedHolds = 0
+    public var isWorkingIndicatorVisible: Bool { phase == .working || phase == .settling }
+    public var isOfflineBannerVisible: Bool { phase == .offline || phase == .sleeping }
+
+    private let holdDuration: TimeInterval
+    private let sleep: @Sendable (TimeInterval) async throws -> Void
+    private var holdTask: Task<Void, Never>?
+    private var generation = 0
+    private var lastReachable = false
+    private var lastRunning = false
+
+    public init(
+        holdDuration: TimeInterval = HonestWorkingStateMachine.defaultHoldDuration,
+        sleep: @escaping @Sendable (TimeInterval) async throws -> Void = { duration in
+            try await Task.sleep(for: .seconds(duration))
+        }
+    ) {
+        self.holdDuration = max(0, holdDuration)
+        self.sleep = sleep
+    }
+
+    /// Recomputes the honest indicator phase from live reachability and turn-running inputs.
+    public func update(isHostReachable: Bool, isHostSleeping: Bool = false, isTurnRunning: Bool) {
+        lastReachable = isHostReachable
+        lastRunning = isTurnRunning
+
+        if !isHostReachable {
+            cancelHold()
+            phase = isHostSleeping ? .sleeping : .offline
+            return
+        }
+
+        if isTurnRunning {
+            cancelHold()
+            phase = .working
+            return
+        }
+
+        // Reachable and not currently running:
+        if phase == .working {
+            startHold()
+        } else if phase == .settling {
+            // Keep existing 2.5s wind-down running until it finishes.
+        } else {
+            cancelHold()
+            phase = .idle
+        }
+    }
+
+    /// Cancels any pending hold timer (e.g., when leaving the conversation screen).
+    public func stop() {
+        cancelHold()
+        phase = .idle
+    }
+
+    private func startHold() {
+        cancelHold()
+        guard holdDuration > 0 else {
+            phase = .idle
+            return
+        }
+        phase = .settling
+        generation &+= 1
+        let current = generation
+        let duration = holdDuration
+        let sleep = self.sleep
+        holdTask = Task { [weak self] in
+            // A wait that failed ended the hold as well; only one cancelled is left alone, and a
+            // hold that was replaced or cut short has nothing more to say (`generation`).
+            try? await sleep(duration)
+            guard let self else { return }
+            self.finishedHolds += 1
+            guard !Task.isCancelled, self.generation == current else { return }
+            self.holdTask = nil
+            if self.lastReachable, !self.lastRunning, self.phase == .settling {
+                self.phase = .idle
+            }
+        }
+    }
+
+    private func cancelHold() {
+        generation &+= 1
+        holdTask?.cancel()
+        holdTask = nil
+    }
+}
+
+// MARK: - Rich Markdown Blocks (Code with Language + GFM Tables) (INV-2281)
+
+/// Splits agent Markdown into prose, fenced code blocks (preserving language tag), and GFM pipe
+/// tables for native rendering in SwiftUI (`INV-2281`).
+public enum MarkdownBlockParser {
+    public enum Block: Equatable, Sendable {
+        case prose(String)
+        case code(language: String?, code: String)
+        case table(headers: [String], rows: [[String]])
+    }
+
+    /// A code fence: a run of backticks or tildes, three or more, with the block's language
+    /// after it. It closes on the same marker, as long, with nothing but whitespace after it
+    /// (GFM), so a block that holds a shorter fence keeps it.
+    private struct Fence: Equatable {
+        let marker: Character
+        let length: Int
+        let language: String?
+
+        /// The fence a line opens, if it opens one.
+        static func opening(_ line: String) -> Fence? {
+            let trimmed = line.trimmingCharacters(in: .whitespaces)
+            guard let marker = trimmed.first, marker == "`" || marker == "~" else { return nil }
+            let run = trimmed.prefix { $0 == marker }
+            guard run.count >= 3 else { return nil }
+            let info = trimmed.dropFirst(run.count).trimmingCharacters(in: .whitespaces)
+            // What follows a backtick fence has no backtick in it.
+            guard marker != "`" || !info.contains("`") else { return nil }
+            return Fence(marker: marker, length: run.count, language: info.isEmpty ? nil : info)
+        }
+
+        func isClosed(by line: String) -> Bool {
+            let trimmed = line.trimmingCharacters(in: .whitespaces)
+            guard trimmed.first == marker else { return false }
+            let run = trimmed.prefix { $0 == marker }
+            return run.count >= length && trimmed.dropFirst(run.count).allSatisfy { $0 == " " || $0 == "\t" }
+        }
+    }
+
+    public static func parse(_ text: String) -> [Block] {
+        // Lines as written, whether the text ends them with LF, CRLF, or CR.
+        let lines = text
+            .replacingOccurrences(of: "\r\n", with: "\n")
+            .replacingOccurrences(of: "\r", with: "\n")
+            .split(separator: "\n", omittingEmptySubsequences: false)
+            .map(String.init)
+        var blocks: [Block] = []
+        var proseLines: [String] = []
+        var index = 0
+
+        func flushProse() {
+            let joined = proseLines.joined(separator: "\n").trimmingCharacters(in: .whitespacesAndNewlines)
+            if !joined.isEmpty {
+                blocks.append(.prose(joined))
+            }
+            proseLines = []
+        }
+
+        while index < lines.count {
+            let line = lines[index]
+
+            // 1. A fenced code block.
+            if let fence = Fence.opening(line) {
+                flushProse()
+                var codeLines: [String] = []
+                index += 1
+                while index < lines.count, !fence.isClosed(by: lines[index]) {
+                    codeLines.append(lines[index])
+                    index += 1
+                }
+                index = min(index + 1, lines.count)
+                blocks.append(.code(language: fence.language, code: codeLines.joined(separator: "\n")))
+                continue
+            }
+
+            // 2. GFM pipe table: header row + delimiter row (`| --- | :---: |`), then rows.
+            if index + 1 < lines.count,
+               let headers = parseTableRow(line),
+               headers.count >= 2,
+               isTableDelimiter(lines[index + 1], expectedColumns: headers.count) {
+                flushProse()
+                index += 2
+                var rows: [[String]] = []
+                while index < lines.count {
+                    // A blank line, a fence, or a line without a pipe ends the table: a paragraph
+                    // that follows a table without a blank line stays prose, as it reads.
+                    let rowLine = lines[index]
+                    if rowLine.trimmingCharacters(in: .whitespaces).isEmpty || Fence.opening(rowLine) != nil { break }
+                    guard let cells = parseTableRow(rowLine) else { break }
+                    rows.append(normalize(cells, count: headers.count))
+                    index += 1
+                }
+                blocks.append(.table(headers: headers, rows: rows))
+                continue
+            }
+
+            proseLines.append(line)
+            index += 1
+        }
+
+        flushProse()
+        return blocks
+    }
+
+    /// The cells of a line with a pipe in it, which may stand without pipes at its ends. A line
+    /// with one cell is a row of one cell: a table's rows may be shorter than its header
+    /// (`normalize`), so a lone cell is a row too, and it is the header that must have two.
+    private static func parseTableRow(_ line: String) -> [String]? {
+        let trimmed = line.trimmingCharacters(in: .whitespaces)
+        guard trimmed.contains("|") else { return nil }
+        var body = Substring(trimmed)
+        if body.hasPrefix("|") { body = body.dropFirst() }
+        // A pipe at the end closes the row, unless a backslash stands before it: then it is the
+        // last cell's own.
+        if body.hasSuffix("|"), !isEscaped(body.dropLast()) { body = body.dropLast() }
+        return splitUnescapedPipes(body).map { $0.trimmingCharacters(in: .whitespaces) }
+    }
+
+    /// Whether a backslash stands before what follows the text, so that it is escaped: an odd
+    /// number of them is one escape and the rest.
+    private static func isEscaped(_ text: Substring) -> Bool {
+        text.reversed().prefix { $0 == "\\" }.count % 2 == 1
+    }
+
+    /// Splits cells at the pipes that are not escaped. A backslash takes the next pipe; every
+    /// other backslash is the text's own, as a path's `C:\temp` is.
+    private static func splitUnescapedPipes(_ text: Substring) -> [String] {
+        var cells: [String] = []
+        var current = ""
+        var backslashes = 0
+        for character in text {
+            if character == "|", backslashes % 2 == 1 {
+                current.removeLast()
+                current.append("|")
+            } else if character == "|" {
+                cells.append(current)
+                current = ""
+            } else {
+                current.append(character)
+            }
+            backslashes = character == "\\" ? backslashes + 1 : 0
+        }
+        cells.append(current)
+        return cells
+    }
+
+    private static func isTableDelimiter(_ line: String, expectedColumns: Int) -> Bool {
+        guard let cells = parseTableRow(line), cells.count == expectedColumns else { return false }
+        return cells.allSatisfy { cell in
+            // One dash at least, with a colon at either end or both for alignment.
+            var body = Substring(cell)
+            if body.hasPrefix(":") { body = body.dropFirst() }
+            if body.hasSuffix(":") { body = body.dropLast() }
+            return !body.isEmpty && body.allSatisfy { $0 == "-" }
+        }
+    }
+
+    private static func normalize(_ cells: [String], count: Int) -> [String] {
+        if cells.count == count { return cells }
+        if cells.count < count { return cells + Array(repeating: "", count: count - cells.count) }
+        return Array(cells.prefix(count))
+    }
+}
+
+// MARK: - In-Conversation Full-Text Search (INV-2281)
+
+/// Full-text search across visible messages and collapsed process timelines (`INV-2281`).
+public enum ConversationSearch {
+    public struct Match: Equatable, Sendable {
+        /// Matches `ConversationTimelineItem.id` for direct `ScrollViewProxy.scrollTo`.
+        public let itemID: String
+        /// Non-nil when the match is inside a collapsed `ProcessGroup` so the UI auto-expands it.
+        public let processGroupID: String?
+
+        public init(itemID: String, processGroupID: String? = nil) {
+            self.itemID = itemID
+            self.processGroupID = processGroupID
+        }
+    }
+
+    public static func matches(query: String, in items: [ConversationTimelineItem]) -> [Match] {
+        let needle = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !needle.isEmpty else { return [] }
+        var found: [Match] = []
+        for item in items {
+            switch item {
+            case .message(let message):
+                if messageMatches(message, query: needle) {
+                    found.append(Match(itemID: item.id, processGroupID: nil))
+                }
+            case .processGroup(let group):
+                if group.entries.contains(where: { $0.text.localizedCaseInsensitiveContains(needle) }) {
+                    found.append(Match(itemID: item.id, processGroupID: group.id))
+                }
+            }
+        }
+        return found
+    }
+
+    public static func nextIndex(current: Int?, count: Int) -> Int? {
+        guard count > 0 else { return nil }
+        guard let current, current >= 0, current < count else { return 0 }
+        return (current + 1) % count
+    }
+
+    public static func previousIndex(current: Int?, count: Int) -> Int? {
+        guard count > 0 else { return nil }
+        guard let current, current >= 0, current < count else { return count - 1 }
+        return (current - 1 + count) % count
+    }
+
+    private static func messageMatches(_ message: Message, query: String) -> Bool {
+        if let text = message.text, text.localizedCaseInsensitiveContains(query) { return true }
+        if let from = message.from, from.localizedCaseInsensitiveContains(query) { return true }
+        if let label = message.label, label.localizedCaseInsensitiveContains(query) { return true }
+        if let files = message.files, files.contains(where: { $0.localizedCaseInsensitiveContains(query) }) { return true }
+        if let question = message.question {
+            if question.question.localizedCaseInsensitiveContains(query) { return true }
+            if let options = question.options, options.contains(where: { $0.localizedCaseInsensitiveContains(query) }) { return true }
+        }
+        if let card = message.card {
+            if let title = card.title, title.localizedCaseInsensitiveContains(query) { return true }
+            let parsed = CardMessages(a2ui: card.a2ui)
+            if parsed.texts.contains(where: { $0.text.localizedCaseInsensitiveContains(query) }) { return true }
+            if parsed.buttons.contains(where: { $0.label.localizedCaseInsensitiveContains(query) }) { return true }
+        }
+        return false
+    }
+}

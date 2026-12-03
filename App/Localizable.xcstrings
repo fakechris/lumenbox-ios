@@ -44,6 +44,17 @@
         }
       }
     },
+    "%lld steps": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%lld 步"
+          }
+        }
+      }
+    },
     "%lld waiting": {
       "extractionState": "manual",
       "localizations": {
@@ -215,6 +226,28 @@
           "stringUnit": {
             "state": "translated",
             "value": "附件"
+          }
+        }
+      }
+    },
+    "Back to bottom": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "回到最新"
+          }
+        }
+      }
+    },
+    "Back to bottom · %lld new": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "回到最新 · %lld 条新消息"
           }
         }
       }
@@ -419,6 +452,39 @@
           "stringUnit": {
             "state": "translated",
             "value": "对话"
+          }
+        }
+      }
+    },
+    "Copied": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已复制"
+          }
+        }
+      }
+    },
+    "Copy": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "复制"
+          }
+        }
+      }
+    },
+    "Copy code": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "复制代码"
           }
         }
       }
@@ -788,6 +854,17 @@
         }
       }
     },
+    "Hide the steps": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "收起步骤"
+          }
+        }
+      }
+    },
     "It goes to the organisation's vault and nowhere on this phone. You will be asked to confirm it is you.": {
       "extractionState": "manual",
       "localizations": {
@@ -952,6 +1029,17 @@
         }
       }
     },
+    "Next match": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "下一个匹配"
+          }
+        }
+      }
+    },
     "No agents available": {
       "localizations": {
         "zh-Hans": {
@@ -1042,6 +1130,17 @@
           "stringUnit": {
             "state": "translated",
             "value": "当前可用的智能体均未启用桌面。连接支持桌面的智能体即可开始只读观看。"
+          }
+        }
+      }
+    },
+    "Not connected. Nothing moves until the line is back.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "未连接。连接恢复前不会有任何更新。"
           }
         }
       }
@@ -1343,6 +1442,17 @@
         }
       }
     },
+    "Previous match": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "上一个匹配"
+          }
+        }
+      }
+    },
     "Provide a secret": {
       "extractionState": "manual",
       "localizations": {
@@ -1633,6 +1743,17 @@
         }
       }
     },
+    "Search this conversation": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "搜索此对话"
+          }
+        }
+      }
+    },
     "Send": {
       "extractionState": "manual",
       "localizations": {
@@ -1662,6 +1783,17 @@
           "stringUnit": {
             "state": "translated",
             "value": "发送这条消息"
+          }
+        }
+      }
+    },
+    "Show the steps": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "展开步骤"
           }
         }
       }
@@ -1912,6 +2044,17 @@
           "stringUnit": {
             "state": "translated",
             "value": "Mac 已休眠"
+          }
+        }
+      }
+    },
+    "The Mac is asleep. Nothing moves until it is back.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Mac 已休眠。唤醒前不会有任何更新。"
           }
         }
       }

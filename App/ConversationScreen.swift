@@ -108,9 +108,16 @@ struct ConversationsScreen: View {
 /// One conversation on the phone (`ConversationFlow`): the record, the agent's words as they come,
 /// and the person's own — sent once however the way behaves. Its stream is read while the screen is
 /// on, and no longer.
+///
+/// The screen's texture (`INV-2281`): the stream never pulls the person back to the bottom while
+/// they are reading earlier words (a capsule counts what is new instead), consecutive thinking and
+/// tool steps fold into one low-contrast capsule, the agent's working indicator breathes only while
+/// the host is reachable and a turn is really running, and the moments that matter tap the wrist.
 struct ConversationScreen: View {
     let flow: ConversationFlow
     let list: ConversationsFlow
+    @Environment(AppModel.self) private var model
+    @Environment(\.scenePhase) private var scenePhase
     @State private var drafting = ""
     @State private var attachments: [Upload] = []
     @State private var knownUploads: [String: Upload] = [:]
@@ -120,36 +127,61 @@ struct ConversationScreen: View {
     @State private var sending = false
     @State private var problem: InstallationProblem?
     @State private var voice = VoiceMemo()
+    /// Where the person is reading: at the bottom, or up in earlier words (`INV-2281`).
+    @State private var anchor = ConversationScrollAnchor()
+    /// The honest working indicator (`INV-2281`).
+    @State private var working = HonestWorkingStateMachine()
+    /// Process capsules opened by hand or by a search hit.
+    @State private var expandedGroups: Set<String> = []
+    @State private var searching = false
+    @State private var query = ""
+    @State private var searchIndex: Int?
+    /// Whether the agent's first words of the turn were already felt.
+    @State private var feltFirstWord = false
+    /// The questions and cards already felt as they arrived.
+    @State private var feltQuestionIDs: Set<String> = []
+    /// The last message of the record as it was last looked at: what comes after it is news.
+    @State private var lastKnownMessageID: String?
+    /// The list's scroll proxy, kept so the search bar and the capsule can scroll it.
+    @State private var scrollProxy: ScrollViewProxy?
 
     private var trimmed: String { drafting.trimmingCharacters(in: .whitespacesAndNewlines) }
 
+    private var timeline: [ConversationTimelineItem] {
+        ConversationTimeline.build(from: flow.messages, echoes: flow.echoes)
+    }
+
+    private var liveProcess: (group: ProcessGroup?, visibleText: String) {
+        var result = ConversationTimeline.liveProcessGroup(from: flow.live, isWorking: working.phase == .working)
+        // Out of reach, nothing is under way: the steps are shown as they stood, without the breath.
+        if !hostIsReachable { result.group = result.group?.asItStood() }
+        return result
+    }
+
+    private var searchMatches: [ConversationSearch.Match] {
+        ConversationSearch.matches(query: query, in: timeline)
+    }
+
+    /// The host is reachable while the stream stands open; a personal Mac that is asleep or out of
+    /// reach is not, whatever the stream last said.
+    private var hostIsReachable: Bool {
+        if flow.isPersonalMac, model.personal.isAsleepOrAway { return false }
+        return flow.streamConnected
+    }
+
+    private var hostIsSleeping: Bool {
+        flow.isPersonalMac && model.personal.isAsleep
+    }
+
     var body: some View {
         ScrollViewReader { proxy in
-            List {
-                if flow.hasOlder {
-                    Section {
-                        Button("Load earlier messages") { Task { await flow.loadOlder() } }
-                    }
-                }
-                ForEach(flow.messages) { message in
-                    MessageView(message: message, flow: flow)
-                }
-                ForEach(flow.echoes) { echo in
-                    MessageView(message: echo, flow: flow)
-                }
-                ForEach(flow.pending) { pending in
-                    PendingView(pending: pending, flow: flow) { restore(pending) }
-                }
-                if flow.live.running || !flow.live.text.isEmpty || !flow.live.steps.isEmpty {
-                    LiveView(live: flow.live)
-                }
-                Color.clear.frame(height: 1).id("bottom")
+            // The list's own height, against which the bottom sentinel is measured.
+            GeometryReader { viewport in
+                timelineList(proxy, viewportHeight: viewport.size.height)
             }
-            .onChange(of: flow.messages.last?.id) { _, _ in scrollToBottom(proxy) }
-            .onChange(of: flow.echoes.last?.id) { _, _ in scrollToBottom(proxy) }
-            .onChange(of: flow.pending.last?.id) { _, _ in scrollToBottom(proxy) }
-            .onChange(of: flow.live.text) { _, _ in scrollToBottom(proxy) }
+            .onAppear { scrollProxy = proxy }
         }
+        .overlay(alignment: .bottom) { jumpToBottom }
         .overlay {
             if flow.phase == .loading {
                 ProgressView()
@@ -164,24 +196,44 @@ struct ConversationScreen: View {
                 }
             }
         }
+        .safeAreaInset(edge: .top, spacing: 0) { statusBanner }
         .safeAreaInset(edge: .bottom) { composer }
         .navigationTitle(list.conversations.first { $0.id == flow.conversationId }?.title ?? String(localized: "Conversation"))
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
-            if !flow.canWrite {
-                ToolbarItem(placement: .topBarTrailing) {
+            ToolbarItemGroup(placement: .topBarTrailing) {
+                if !flow.canWrite {
                     Image(systemName: "lock")
                         .accessibilityLabel("Read only")
                 }
+                Button {
+                    searching.toggle()
+                    if !searching {
+                        query = ""
+                        searchIndex = nil
+                    }
+                } label: {
+                    Image(systemName: "magnifyingglass")
+                }
+                .accessibilityLabel("Search this conversation")
             }
         }
         .task {
+            ChatHaptics.prepare()
+            // What the record already holds is not news; only what comes after it is.
+            lastKnownMessageID = flow.messages.last?.id
             await flow.start()
             list.markRead(flow.conversationId)
+            updateWorking()
         }
         .onDisappear {
             voice.cancel()
+            working.stop()
             flow.stop()
+        }
+        .onChange(of: scenePhase) { _, phase in
+            // Away from the front, the indicator has nothing true to say.
+            if phase != .active { working.stop() } else { updateWorking() }
         }
         .onChange(of: photos) { _, items in
             photos = []
@@ -192,8 +244,239 @@ struct ConversationScreen: View {
         }
     }
 
-    private func scrollToBottom(_ proxy: ScrollViewProxy) {
-        proxy.scrollTo("bottom", anchor: .bottom)
+    /// The list's coordinate space, in which the bottom sentinel is measured.
+    private static let timelineSpace = "timeline"
+
+    private func timelineList(_ proxy: ScrollViewProxy, viewportHeight: CGFloat) -> some View {
+        List {
+            if flow.hasOlder {
+                Section {
+                    Button("Load earlier messages") { Task { await flow.loadOlder() } }
+                }
+            }
+            ForEach(timeline) { item in
+                switch item {
+                case .message(let message):
+                    MessageView(message: message, flow: flow)
+                        .id(item.id)
+                case .processGroup(let group):
+                    ProcessCapsule(group: group, expandedGroups: $expandedGroups)
+                        .id(item.id)
+                }
+            }
+            if let group = liveProcess.group {
+                ProcessCapsule(group: group, expandedGroups: $expandedGroups)
+                    .id("proc:live")
+            }
+            if !liveProcess.visibleText.isEmpty {
+                AgentWordsView(text: liveProcess.visibleText, files: nil, from: nil)
+                    .id("live:text")
+            }
+            ForEach(flow.pending) { pending in
+                PendingView(pending: pending, flow: flow) { restore(pending) }
+                    .id("pending:" + pending.id)
+            }
+            // Whether the list stands at its bottom: the sentinel sits under the last row, so it
+            // is in the list's viewport only while the person reads the newest words.
+            GeometryReader { geometry in
+                Color.clear.preference(
+                    key: ConversationBottomPreferenceKey.self,
+                    value: geometry.frame(in: .named(Self.timelineSpace)).maxY <= viewportHeight + 24
+                )
+            }
+            .frame(height: 1)
+            .id("bottom")
+        }
+        .coordinateSpace(.named(Self.timelineSpace))
+        .onChange(of: flow.messages.last?.id) { _, _ in
+            feelNewQuestions()
+            follow(proxy)
+        }
+        .onChange(of: flow.echoes.count) { _, _ in follow(proxy) }
+        .onChange(of: flow.pending.map(\.id)) { old, new in
+            // One's own words just queued bring the person back to the bottom; one that the server
+            // took and removed does not pull them away from what they are reading.
+            if new.count > old.count { anchor.userSentMessage() }
+            follow(proxy)
+        }
+        .onChange(of: flow.live.text) { old, new in
+            if old.isEmpty, !new.isEmpty, !feltFirstWord {
+                feltFirstWord = true
+                ChatHaptics.firstWord()
+            }
+            follow(proxy)
+        }
+        .onChange(of: flow.live.running) { _, running in
+            if !running { feltFirstWord = false }
+            updateWorking()
+        }
+        .onChange(of: flow.streamConnected) { _, _ in updateWorking() }
+        .onChange(of: model.personal.phase) { _, _ in updateWorking() }
+        // The person scrolled: at the bottom again, or up in earlier words.
+        .onPreferenceChange(ConversationBottomPreferenceKey.self) { atBottom in
+            // Handed to the main actor: the change arrives on a sendable closure.
+            Task { @MainActor in
+                if atBottom {
+                    anchor.userReachedBottom()
+                } else {
+                    anchor.userScrolledAwayFromBottom()
+                }
+            }
+        }
+    }
+
+    /// The capsule that counts what is new while the person reads earlier words.
+    @ViewBuilder
+    private var jumpToBottom: some View {
+        if anchor.showsJumpToBottom {
+            Button {
+                ChatHaptics.tap()
+                anchor.jumpToBottom()
+                scrollProxy?.scrollTo("bottom", anchor: .bottom)
+            } label: {
+                Text(L10n.format("Back to bottom · %lld new", anchor.unreadUpdateCount))
+                    .font(.caption.weight(.medium))
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 7)
+                    .background(.regularMaterial, in: Capsule())
+            }
+            .buttonStyle(.plain)
+            .padding(.bottom, 8)
+            .transition(.opacity.combined(with: .move(edge: .bottom)))
+            .accessibilityLabel("Back to bottom")
+        }
+    }
+
+    /// Whether the host can be reached, whether the agent is in a turn, and what that says.
+    private func updateWorking() {
+        working.update(
+            isHostReachable: hostIsReachable,
+            isHostSleeping: hostIsSleeping,
+            isTurnRunning: flow.live.running
+        )
+    }
+
+    /// New words follow the person only when they are at the bottom; up in earlier words, what is
+    /// new is counted for the capsule instead, and the scroll is never taken from them.
+    private func follow(_ proxy: ScrollViewProxy) {
+        if anchor.recordIncomingUpdate() {
+            proxy.scrollTo("bottom", anchor: .bottom)
+        }
+    }
+
+    /// A question or a card that arrives while the screen is on taps the wrist. What the record
+    /// already held when it was first read, and what reading earlier messages brings, is not news:
+    /// only what comes after the message that was last in the record is.
+    private func feelNewQuestions() {
+        let messages = flow.messages
+        let known = lastKnownMessageID.flatMap { id in messages.lastIndex { $0.id == id } }
+        if let known {
+            for message in messages[(known + 1)...] where isWaitingOnPerson(message) {
+                if feltQuestionIDs.insert(message.id).inserted { ChatHaptics.needsYou() }
+            }
+        } else {
+            feltQuestionIDs.formUnion(messages.filter { isWaitingOnPerson($0) }.map(\.id))
+        }
+        lastKnownMessageID = messages.last?.id
+    }
+
+    private func isWaitingOnPerson(_ message: Message) -> Bool {
+        message.kind == .known(.question) || message.kind == .known(.card)
+    }
+
+    /// The honest word on the connection: offline or asleep at once, working while a turn really
+    /// runs, and a smooth 2.5s hold after it ends. The search shows whatever the connection says:
+    /// what is already read can be searched without the host.
+    private var statusBanner: some View {
+        VStack(spacing: 0) {
+            if searching {
+                searchBanner
+            }
+            if working.isOfflineBannerVisible {
+                if hostIsSleeping {
+                    offlineBanner("The Mac is asleep. Nothing moves until it is back.", systemImage: "moon.zzz")
+                } else {
+                    offlineBanner("Not connected. Nothing moves until the line is back.", systemImage: "wifi.slash")
+                }
+            } else if working.phase == .working {
+                HStack(spacing: 6) {
+                    BreathingDot()
+                    Text("Working on it")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+                .frame(maxWidth: .infinity)
+                .padding(.vertical, 4)
+                .transition(.opacity)
+            }
+        }
+        .animation(.easeInOut(duration: 0.25), value: working.phase)
+        .animation(.easeInOut(duration: 0.25), value: searching)
+    }
+
+    /// The one line that says the host cannot be reached, and why.
+    private func offlineBanner(_ titleKey: LocalizedStringKey, systemImage: String) -> some View {
+        Label(titleKey, systemImage: systemImage)
+            .font(.caption)
+            .foregroundStyle(.secondary)
+            .frame(maxWidth: .infinity)
+            .padding(.vertical, 6)
+            .background(.bar)
+    }
+
+    private var searchBanner: some View {
+        HStack(spacing: 8) {
+            Image(systemName: "magnifyingglass")
+                .foregroundStyle(.secondary)
+            TextField("Search this conversation", text: $query)
+                .textFieldStyle(.roundedBorder)
+                .autocorrectionDisabled()
+                .onChange(of: query) { _, _ in searchIndex = nil }
+            // Which match is current, of how many: figures only, the same in every language.
+            Text(searchCount)
+                .font(.caption.monospacedDigit())
+                .foregroundStyle(.secondary)
+            Button {
+                step(-1)
+            } label: {
+                Image(systemName: "chevron.up")
+            }
+            .disabled(searchMatches.isEmpty)
+            .accessibilityLabel("Previous match")
+            Button {
+                step(1)
+            } label: {
+                Image(systemName: "chevron.down")
+            }
+            .disabled(searchMatches.isEmpty)
+            .accessibilityLabel("Next match")
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 6)
+        .background(.bar)
+    }
+
+    private var searchCount: String {
+        let current = searchIndex.map { $0 + 1 } ?? 0
+        return String(current) + "/" + String(searchMatches.count)
+    }
+
+    /// To the match before or after the current one, wrapping around; a match inside a collapsed
+    /// capsule opens the capsule first.
+    private func step(_ direction: Int) {
+        let count = searchMatches.count
+        guard count > 0 else { return }
+        let next = direction > 0
+            ? ConversationSearch.nextIndex(current: searchIndex, count: count)
+            : ConversationSearch.previousIndex(current: searchIndex, count: count)
+        guard let next else { return }
+        searchIndex = next
+        let match = searchMatches[next]
+        if let groupID = match.processGroupID {
+            expandedGroups.insert(groupID)
+        }
+        ChatHaptics.tap()
+        scrollProxy?.scrollTo(match.itemID, anchor: .center)
     }
 
     // MARK: - The composer
@@ -445,6 +728,16 @@ final class VoiceMemo {
 
 // MARK: - Messages
 
+/// Whether the list's bottom sentinel is in the list's viewport, so the person is reading the
+/// newest words. `false` is the identity of the OR it is reduced with: a sentinel out of view, or
+/// none in view at all, says "not at the bottom"; where the person starts out is the anchor's.
+struct ConversationBottomPreferenceKey: PreferenceKey {
+    static let defaultValue: Bool = false
+    static func reduce(value: inout Bool, nextValue: () -> Bool) {
+        value = value || nextValue()
+    }
+}
+
 /// One message of the record, by its kind.
 struct MessageView: View {
     let message: Message
@@ -457,20 +750,7 @@ struct MessageView: View {
                 .frame(maxWidth: .infinity, alignment: .trailing)
                 .foregroundStyle(.secondary)
         case .known(.agent), .known(.teammate):
-            VStack(alignment: .leading, spacing: 4) {
-                if let from = message.from {
-                    Text(from)
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                }
-                WordsView(text: message.text ?? "")
-                ForEach(message.files ?? [], id: \.self) { file in
-                    Label(file, systemImage: "paperclip")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                }
-            }
-            .frame(maxWidth: .infinity, alignment: .leading)
+            AgentWordsView(text: message.text ?? "", files: message.files ?? [], from: message.from)
         case .known(.notice):
             Label(message.label ?? String(localized: "A turn started"), systemImage: "bolt")
                 .font(.caption)
@@ -480,6 +760,7 @@ struct MessageView: View {
                 .font(.caption)
                 .foregroundStyle(.secondary)
         case .known(.steps):
+            // Folded into a process capsule by `ConversationTimeline`; a lone one still shows.
             DisclosureGroup("Steps") {
                 ForEach(message.steps ?? [], id: \.self) { step in
                     Text(step)
@@ -503,8 +784,76 @@ struct MessageView: View {
     }
 }
 
-/// The agent's words with fenced code in them: prose with its inline marks, and each block
-/// monospaced, scrolled sideways.
+/// The agent's words as blocks — prose, highlighted code with a copy button, pipe tables — with the
+/// files it sent as cards of a fixed aspect ratio, so nothing shifts under the person's eyes
+/// while a turn streams (`INV-2281`).
+struct AgentWordsView: View {
+    let text: String
+    let files: [String]?
+    let from: String?
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            if let from, !from.isEmpty {
+                Text(from)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+            if !text.isEmpty {
+                ConversationMarkdownView(text: text)
+            }
+            ForEach(files ?? [], id: \.self) { file in
+                AttachmentCard(name: file)
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+}
+
+/// A file the agent sent, as a card of a fixed shape whatever its name's length.
+struct AttachmentCard: View {
+    let name: String
+
+    private var ext: String {
+        (name as NSString).pathExtension.uppercased()
+    }
+
+    private var icon: String {
+        switch ext.lowercased() {
+        case "png", "jpg", "jpeg", "gif", "webp", "heic": "photo"
+        case "pdf": "doc.richtext"
+        case "zip", "tar", "gz": "doc.zipper"
+        case "md", "txt": "doc.text"
+        default: "doc"
+        }
+    }
+
+    var body: some View {
+        HStack(spacing: 10) {
+            Image(systemName: icon)
+                .font(.title3)
+                .foregroundStyle(.secondary)
+                .frame(width: 34, height: 34)
+            VStack(alignment: .leading, spacing: 2) {
+                Text((name as NSString).lastPathComponent)
+                    .font(.callout.weight(.medium))
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+                Text(ext.isEmpty ? String(localized: "File") : ext)
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
+            }
+            Spacer(minLength: 0)
+        }
+        .padding(.horizontal, 10)
+        .padding(.vertical, 8)
+        .background(.fill.quaternary, in: RoundedRectangle(cornerRadius: 10))
+        .accessibilityElement(children: .combine)
+    }
+}
+
+/// The person's own words: prose with its inline marks, and any fenced code in them monospaced
+/// and scrolled sideways. A pipe table shows as the lines the person typed.
 struct WordsView: View {
     private enum Part {
         case prose(String)
@@ -514,26 +863,18 @@ struct WordsView: View {
     let text: String
     private var parts: [Part] {
         var parts: [Part] = []
-        var prose = ""
-        var code: String?
-        for line in text.split(separator: "\n", omittingEmptySubsequences: false) {
-            if line.hasPrefix("```") {
-                if let open = code {
-                    parts.append(.code(open))
-                    code = nil
-                } else {
-                    if !prose.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { parts.append(.prose(prose)) }
-                    prose = ""
-                    code = ""
-                }
-            } else if code != nil {
-                code! += line + "\n"
-            } else {
-                prose += line + "\n"
+        for block in MarkdownBlockParser.parse(text) {
+            switch block {
+            case .prose(let prose):
+                parts.append(.prose(prose))
+            case .code(_, let code):
+                parts.append(.code(code))
+            case .table(let headers, let rows):
+                var lines = [headers.joined(separator: " | ")]
+                lines.append(contentsOf: rows.map { $0.joined(separator: " | ") })
+                parts.append(.prose(lines.joined(separator: "\n")))
             }
         }
-        if let open = code { parts.append(.code(open)) }
-        if !prose.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { parts.append(.prose(prose)) }
         return parts
     }
 
@@ -587,6 +928,8 @@ struct CardView: View {
                     Task {
                         await flow.act(surfaceId: card.surfaceId, action: button.action, contextJson: button.contextJson)
                         problem = flow.lastProblem
+                        // The button's event went, or did not (`INV-2281`).
+                        if problem == nil { ChatHaptics.success() } else { ChatHaptics.failure() }
                     }
                 } label: {
                     Text(button.label)
@@ -620,6 +963,8 @@ struct QuestionView: View {
                     Task {
                         let failure = await flow.send(option)
                         problem = failure
+                        // The answer went, or did not (`INV-2281`).
+                        if failure == nil { ChatHaptics.success() } else { ChatHaptics.failure() }
                     }
                 } label: {
                     Text(option)
@@ -636,40 +981,6 @@ struct QuestionView: View {
         }
         .padding(12)
         .background(.fill.quaternary, in: RoundedRectangle(cornerRadius: 12))
-    }
-}
-
-/// The turn under way: the agent's words as they come, and the steps it says it is taking.
-struct LiveView: View {
-    let live: ConversationFlow.Live
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            if !live.steps.isEmpty {
-                DisclosureGroup("Steps") {
-                    ForEach(Array(live.steps.enumerated()), id: \.offset) { _, step in
-                        HStack(spacing: 6) {
-                            if step.ended {
-                                Image(systemName: step.ok == false ? "xmark" : "checkmark")
-                                    .foregroundStyle(step.ok == false ? .red : .secondary)
-                            } else {
-                                ProgressView()
-                                    .controlSize(.small)
-                            }
-                            Text(step.phrase)
-                                .font(.callout)
-                        }
-                    }
-                }
-            }
-            if !live.text.isEmpty {
-                WordsView(text: live.text)
-            } else if live.running {
-                Text("Thinking…")
-                    .foregroundStyle(.secondary)
-            }
-        }
-        .frame(maxWidth: .infinity, alignment: .leading)
     }
 }
 
