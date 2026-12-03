@@ -1200,24 +1200,38 @@ struct ConversationFlowTests {
         #expect(world.server.reads(listPath).map(\.path).allSatisfy { $0 == listPath })
     }
 
-    @Test("A conversation that has sunk behind the list's newest page is found on the page behind it")
+    @Test("A conversation that has sunk behind the list's newest page is found on the pages behind it")
     func aConversationBehindTheNewestPage() async throws {
         let world = try makeWorld()
         defer { try? FileManager.default.removeItem(at: world.root) }
         let flow = makeFlow(world)
-        // The newest page holds newer conversations, and says there is one behind it.
+        // Two pages of newer conversations, and the conversation's is on the third.
         world.server.conversations = [conversation(id: "c-9")]
         world.server.conversationCursor = "page-2"
-        let held = ChatGate()
-        world.server.holdNextListRead = held
-        let reading = Task { await flow.refreshQueued() }
-        await held.waitUntilArrived()
-        // The page behind it is the conversation's.
-        world.server.conversations = [conversation(id: "c-1", unreadSentIds: ["v1-a"])]
-        await held.release()
-        await reading.value
+        world.server.conversationsByCursor["page-2"] = ([conversation(id: "c-8")], "page-3")
+        world.server.conversationsByCursor["page-3"] = ([conversation(id: "c-1", unreadSentIds: ["v1-a"])], nil)
+
+        await flow.refreshQueued()
         #expect(flow.unreadSentIds == ["v1-a"])
-        #expect(world.server.reads(listPath).map(\.path) == [listPath, listPath + "&cursor=page-2"])
+        #expect(world.server.reads(listPath).map(\.path) == [listPath, listPath + "&cursor=page-2", listPath + "&cursor=page-3"])
+    }
+
+    @Test("Past a thousand conversations it is not looked for: ten pages are read, and no more")
+    func notLookedForPastAThousand() async throws {
+        let world = try makeWorld()
+        defer { try? FileManager.default.removeItem(at: world.root) }
+        let flow = makeFlow(world)
+        world.server.conversations = [conversation(id: "c-9")]
+        world.server.conversationCursor = "page-2"
+        for page in 2...12 {
+            world.server.conversationsByCursor["page-\(page)"] = ([conversation(id: "c-\(page)")], "page-\(page + 1)")
+        }
+
+        await flow.refreshQueued()
+        #expect(flow.unreadSentIds.isEmpty)
+        let paths = world.server.reads(listPath).map(\.path)
+        #expect(paths.count == 10, "\(paths)")
+        #expect(paths.first == listPath && paths.last == listPath + "&cursor=page-10")
     }
 
     @Test("A reading of the list begun before another says nothing once that other has landed")

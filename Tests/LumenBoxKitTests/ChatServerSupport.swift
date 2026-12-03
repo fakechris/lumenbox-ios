@@ -103,6 +103,9 @@ final class ChatServer: StreamingTransport, @unchecked Sendable {
 
     var conversations: [Conversation] = []
     var conversationCursor: String?
+    /// The page behind a cursor of `/conversations`, by cursor: more than one page behind the first.
+    /// A cursor not named here gets the list again, as the last page.
+    var conversationsByCursor: [String: (items: [Conversation], nextCursor: String?)] = [:]
     /// What `GET /api/v1/inbox` answers: the newest page, and the page behind its cursor.
     var inbox: [InboxItem] = []
     var moreInbox: [InboxItem] = []
@@ -250,8 +253,13 @@ final class ChatServer: StreamingTransport, @unchecked Sendable {
         let path = request.path
         let page: Encodable
         if path.hasPrefix("/api/v1/conversations?") {
-            // The page behind the cursor is the last one, whatever the list's own cursor says.
-            page = ConversationPage(items: conversations, nextCursor: path.contains("cursor=") ? nil : conversationCursor)
+            if let cursor = Self.value(of: "cursor", in: String(path.dropFirst("/api/v1/conversations?".count))),
+               let behind = conversationsByCursor[cursor] {
+                page = ConversationPage(items: behind.items, nextCursor: behind.nextCursor)
+            } else {
+                // The page behind the cursor is the last one, whatever the list's own cursor says.
+                page = ConversationPage(items: conversations, nextCursor: path.contains("cursor=") ? nil : conversationCursor)
+            }
         } else if path.hasPrefix("/api/v1/changes?") {
             lock.lock()
             defer { lock.unlock() }

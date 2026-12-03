@@ -306,7 +306,8 @@ public final class ConversationFlow {
     /// Reads what the agent has not taken in yet as the server says of it now: the list of
     /// conversations, where this one is while it is being written to (`GET /conversations`: a
     /// conversation is not read alone) — its newest page, of the most the server gives at once,
-    /// and the page behind it for a conversation that is held behind many newer ones. Said for at
+    /// and up to nine pages behind it (a thousand conversations) for one that is held behind many
+    /// newer ones; past those it is not looked for, and the list screen's own word stands. Said for at
     /// a turn's start and end, at a step's end while anything is marked (a turn takes in what is
     /// queued at a step's end, and "send now" interrupts the step for it) and whenever the stream
     /// opens, and after a "send now". A reading that fails changes nothing, but access removed
@@ -320,7 +321,7 @@ public final class ConversationFlow {
         let reading = queuedReadSeq
         do {
             var path = "/api/v1/conversations?limit=100"
-            for _ in 0..<2 {
+            for _ in 0..<10 {
                 let page = try JSONDecoder().decode(ConversationPage.self, from: try await get(path, over: transport))
                 if let row = page.items.first(where: { $0.id == conversationId }) {
                     guard reading > appliedQueuedReadSeq else { return }
