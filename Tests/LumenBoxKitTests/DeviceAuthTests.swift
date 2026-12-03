@@ -843,6 +843,39 @@ struct DeviceAuthTests {
         #expect(world.entries(of: world.namespace)[Keys.dbKey] != nil)
     }
 
+    @Test("A new sign-in generation does not restore the previous generation's credentials")
+    func newSignInGenerationDoesNotRestorePreviousCredentials() async throws {
+        let world = try World.make()
+        defer { world.cleanup() }
+
+        let original = world.session()
+        _ = try await world.signIn(through: original)
+        let previousToken = try #require(world.entry(Keys.refreshToken))
+        let replacement = InstallationConnection(
+            id: World.installation.id,
+            connId: World.installation.connId,
+            kind: World.installation.kind,
+            displayName: World.installation.displayName,
+            serverOriginOrRelayURL: World.installation.serverOriginOrRelayURL
+        )
+        let replacementSession = DeviceSession(
+            connectionId: replacement.id,
+            transport: world.server,
+            keychain: world.keychain,
+            store: world.store,
+            lockFileURL: world.lockURL,
+            installation: replacement
+        )
+
+        #expect(!(await replacementSession.restore()))
+        #expect(await replacementSession.state == .signedOut)
+        #expect(world.entry(Keys.refreshToken) == previousToken)
+        _ = try await world.signIn(through: replacementSession)
+
+        #expect(try world.store.currentConnection(byId: replacement.id)?.installationSessionID == replacement.installationSessionID)
+        #expect(await replacementSession.state != .signedOut)
+    }
+
     @Test("A refresh token that ran out asks for a sign-in and keeps the cache")
     func deadRefreshToken() async throws {
         let world = try World.make()

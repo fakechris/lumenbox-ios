@@ -165,6 +165,11 @@ public actor DeviceSession {
     @discardableResult
     public func restore() -> Bool {
         guard ended == nil else { return false }
+        guard store.isCurrentInstallation(installation) else {
+            heldToken = nil
+            state = .signedOut
+            return false
+        }
         let deviceId = (try? readString(Keys.deviceId)) ?? nil
         let hasRefreshToken = ((try? readString(Keys.refreshToken)) ?? nil) != nil
         guard let deviceId, hasRefreshToken else {
