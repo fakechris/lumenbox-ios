@@ -236,3 +236,56 @@ extension ReadOnlyDesktopViewerCopy {
         )
     }
 }
+
+extension DesktopClipboardCopy {
+    /// Localised copy backed by `App/Localizable.xcstrings` (`INV-2668`).
+    static var localized: DesktopClipboardCopy {
+        DesktopClipboardCopy(
+            pasteButton: String(localized: "Paste to desktop"),
+            copyButton: String(localized: "Copy from desktop"),
+            working: String(localized: "Using the desktop clipboard…"),
+            needsDriveRole: String(localized: "Using the desktop clipboard takes a driver or an Admin."),
+            needsScope: String(localized: "This sign-in does not include the desktop clipboard. Ask your admin to update the server, then sign in or pair again."),
+            outcome: { outcome in
+                switch outcome {
+                case .pasted:
+                    String(localized: "Pasted into the desktop.")
+                case .copiedToDesktop:
+                    String(localized: "Text is on the desktop's clipboard. Update the box there for it to paste directly.")
+                case .desktopClipboardEmpty:
+                    String(localized: "The desktop clipboard is empty.")
+                case .copiedToPhone:
+                    String(localized: "Copied to this phone.")
+                }
+            },
+            problem: { problem in
+                switch problem {
+                case .emptyClipboard:
+                    String(localized: "The phone's clipboard is empty. Copy text first.")
+                case .scopeNeeded:
+                    String(localized: "This sign-in does not include the desktop clipboard. Ask your admin to update the server, then sign in or pair again.")
+                case .driveRoleRequired:
+                    String(localized: "Using the desktop clipboard takes a driver or an Admin.")
+                case .desktopUnavailable:
+                    String(localized: "The desktop is unavailable. Start the box or reconnect, then try again.")
+                case .serverTooOld:
+                    String(localized: "Update the LumenBox server to use the desktop clipboard.")
+                case .desktopNotFound:
+                    String(localized: "This desktop can no longer be reached. Choose another, or ask your admin for access.")
+                case .desktopFailed:
+                    String(localized: "The desktop clipboard could not be used. Check the connection and try again.")
+                case .accessRemoved:
+                    String(localized: "This device no longer has access to the organisation.")
+                case .notSignedIn:
+                    String(localized: "Sign in again to use the desktop clipboard.")
+                case .offline:
+                    String(localized: "Could not reach the server. Check your connection and try again.")
+                case .disconnected:
+                    String(localized: "The Mac is not connected right now. Wait for it to reconnect, then try again.")
+                case .unexpected:
+                    String(localized: "The desktop clipboard could not be used. Try again.")
+                }
+            }
+        )
+    }
+}

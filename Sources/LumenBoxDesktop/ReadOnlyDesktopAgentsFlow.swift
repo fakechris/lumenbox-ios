@@ -32,6 +32,11 @@ public final class ReadOnlyDesktopAgentsFlow {
     public var desktopAgents: [ReadOnlyDesktopAgent] { agents.filter(\.hasDesktop) }
     public let client: ReadOnlyDesktopClient
 
+    /// The desktop clipboard over the same way in as the rest of the installation (`INV-2668`).
+    public var clipboard: DesktopClipboardClient {
+        DesktopClipboardClient(transportProvider: transportProvider)
+    }
+
     private let transportProvider: @Sendable () async throws -> any APITransport
     private let classifyError: @Sendable (Error) -> Problem?
     private let pageLimit: Int

@@ -1,4 +1,5 @@
 import Foundation
+import LumenBoxDesktop
 import Testing
 @testable import LumenBoxAuth
 @testable import LumenBoxContract
@@ -180,6 +181,38 @@ struct PersonalRelaySessionTests {
     private func json(_ data: Data?) throws -> [String: Any] {
         let data = try #require(data)
         return try #require(try JSONSerialization.jsonObject(with: data) as? [String: Any])
+    }
+
+    @Test("The desktop clipboard goes over the session like any request: with the bearer and a fresh key each way (INV-2668)")
+    func desktopClipboardOverTheRelay() async throws {
+        let world = try await makeWorld()
+        defer { Task { await self.tearDown(world) } }
+        let (session, _) = try await paired(world)
+        world.frame.script(
+            "POST", "/api/v1/desktops/agent-1/clipboard", status: 200,
+            body: Data(#"{"text":"from the desktop","pasted":true}"#.utf8)
+        )
+        world.frame.script("GET", "/api/v1/me", status: 200, body: Data(#"""
+            {"id":"p_dee","name":"Dee","role":"driver","credential":{"id":"c_1","kind":"device","label":"Loopback iPhone","scopes":["agents:read","work:decide","desktop:clipboard"],"createdAt":"2026-12-01T00:00:00Z","expiresAt":"2027-12-01T00:00:00Z"}}
+            """#.utf8))
+        let transport = PersonalSessionTransport(session: session)
+        let clipboard = DesktopClipboardClient(transportProvider: { transport })
+
+        let permission = try await clipboard.permission()
+        #expect(permission.isAllowed)
+        let pasted = try await clipboard.write("hello", paste: true, agentID: "agent-1")
+        #expect(pasted == DesktopClipboardResult(text: "from the desktop", pasted: true))
+        _ = try await clipboard.read(agentID: "agent-1")
+
+        // What the Mac's frame read off the relay: two posts, each with its own key and the bearer.
+        let posts = world.frame.allRequests.filter { $0.path == "/api/v1/desktops/agent-1/clipboard" }
+        #expect(posts.count == 2)
+        let first = try #require(posts.first)
+        #expect(authorization(first.headers) == "Bearer lbxd_1")
+        #expect(NSDictionary(dictionary: try json(first.body)) == ["text": "hello", "paste": true])
+        #expect(try json(#require(posts.last).body).isEmpty)
+        let keys = posts.compactMap { header("idempotency-key", $0.headers) }
+        #expect(keys.count == 2 && Set(keys).count == 2)
     }
 
     @Test("The pairing is the sign-in: the answer's token pair is kept, the step-up key registered, and requests carry the bearer")

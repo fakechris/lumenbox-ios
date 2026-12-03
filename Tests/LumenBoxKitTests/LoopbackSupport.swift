@@ -684,6 +684,13 @@ final class LoopbackClientApiFrame: @unchecked Sendable {
     private var answeredAttempts: [String: (token: String, pair: [String: Any])] = [:]
     private var accessExpired = false
     private var deviceRemoved = false
+    /// Answers for other operations, by `METHOD path`: what a test scripts for them.
+    private var scriptedAnswers: [String: (status: Int, body: Data)] = [:]
+
+    /// What an operation other than the frame's own is answered, once read by `answer(_:)`.
+    func script(_ method: String, _ path: String, status: Int, body: Data) {
+        lock.withLock { scriptedAnswers["\(method) \(path)"] = (status, body) }
+    }
 
     /// Whether the pairing answer says `"tokens": null`, as a Mac with nothing to show would.
     var nullTokens = false
@@ -838,6 +845,7 @@ final class LoopbackClientApiFrame: @unchecked Sendable {
         guard signsIn else { return (200, Data(#"{"ok":true}"#.utf8)) }
         if deviceRemoved { return (401, errorBody("access-removed")) }
         if let refusal = admit(request.headers) { return refusal }
+        if let scripted = scriptedAnswers["\(request.method) \(request.path)"] { return scripted }
         // `GET /api/v1/inbox`: the contract's own `listInbox` answer, shortened to two items.
         if request.path == "/api/v1/inbox" { return (200, inboxPage) }
         return (200, Data(#"{"ok":true,"deviceId":"dev_1"}"#.utf8))

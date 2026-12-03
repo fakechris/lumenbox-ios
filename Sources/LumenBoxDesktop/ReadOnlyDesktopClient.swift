@@ -93,7 +93,8 @@ public struct ReadOnlyDesktopClient: Sendable {
         return ReadOnlyDesktopSession(stream: stream)
     }
 
-    private static func pathSegment(_ value: String) throws -> String {
+    /// An agent's id as one path segment, the same for its tickets and its clipboard.
+    static func pathSegment(_ value: String) throws -> String {
         let allowed = CharacterSet(charactersIn: "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-_.~")
         guard !value.isEmpty, value != ".", value != "..", value.rangeOfCharacter(from: allowed.inverted) == nil else {
             throw ReadOnlyRFBError("invalid_agent_id", "Agent ID is not a valid path segment")
