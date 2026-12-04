@@ -136,7 +136,9 @@ struct TasksScreen: View {
 
     let flow: BoardFlow
     let conversations: ConversationsFlow
-    @State private var shown: Shown = .list
+    /// The list or the board: the person's choice, kept while the tabs stand — and where a tapped
+    /// banner about a work that ended asks to land (`INV-2687`).
+    @Binding var shown: Shown
     @State private var scope: TaskList.Scope = .owesMe
     /// Nil for every agent.
     @State private var agent: String?

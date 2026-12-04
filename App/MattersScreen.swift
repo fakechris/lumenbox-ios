@@ -14,6 +14,8 @@ struct MattersScreen: View {
     @Binding var locating: NeedsYouLocate?
     /// A task opened by its id, as a tapped banner names one (`INV-2687`): pushed onto this stack.
     @Binding var openingTask: TaskRoute?
+    /// Whether the tasks are the list or the board.
+    @Binding var tasksShown: TasksScreen.Shown
     /// A row of what waits was tapped for an item settled in a conversation (`INV-2700`): the tabs
     /// take the person there, and the conversation's dock finds the item.
     let openConversation: (_ installationId: String, _ conversationId: String, _ itemId: String) -> Void
@@ -50,7 +52,8 @@ struct MattersScreen: View {
                 if let installation = model.currentInstallation {
                     TasksScreen(
                         flow: model.board(for: installation),
-                        conversations: model.conversations(for: installation)
+                        conversations: model.conversations(for: installation),
+                        shown: $tasksShown
                     )
                 }
             }
