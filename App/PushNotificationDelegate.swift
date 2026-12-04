@@ -16,7 +16,7 @@ struct PushNotificationTap: Sendable {
 
     init?(_ response: UNNotificationResponse) {
         guard let reference = WakeNotificationReference(userInfo: response.notification.request.content.userInfo) else {
-            return
+            return nil
         }
         self.reference = reference
         deliveredAt = response.notification.date

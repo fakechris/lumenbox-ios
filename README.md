@@ -73,6 +73,15 @@ xcodebuild -project LumenBox.xcodeproj -scheme LumenBox -destination 'generic/pl
 
 `LumenBox.xcodeproj`, `App/Info.plist` and the entitlements files are made by `xcodegen generate`; they are not tracked, so delete them afterwards.
 
+Without XcodeGen, what a build adds over the type-check can be had by compiling each target's module whole, to an object file and in the language mode `project.yml` gives the targets (Swift 5). The checks a build makes and a type-check does not run there — a bare `return` from a failable initialiser of a structure, which is not `return nil`, went through the type-check and failed the build (`INV-2687`):
+
+```bash
+xcrun swiftc -wmo -emit-object -sdk "$SDK" -target arm64-apple-ios17.0-simulator -swift-version 5 \
+  -I .build/arm64-apple-ios-simulator/debug/Modules -o /tmp/lumenbox-app.o App/*.swift
+xcrun swiftc -wmo -emit-object -sdk "$SDK" -target arm64-apple-ios17.0-simulator -swift-version 5 \
+  -I .build/arm64-apple-ios-simulator/debug/Modules -o /tmp/lumenbox-service.o Extensions/NotificationService/*.swift
+```
+
 ## License
 
 Licensed under the **PolyForm Shield License 1.0.0** — see [LICENSE](LICENSE) and [NOTICE](NOTICE).

@@ -58,6 +58,8 @@ struct NeedsYouScreen: View {
     @State private var problemShown = false
     @State private var readingMore = false
     @State private var queuedFelt = 0
+    /// When the mark goes. A later target of the mark cancels the time set for the one before.
+    @State private var markTimer: Task<Void, Never>?
 
     private var flows: [InboxFlow] { sources.map(\.flow) }
     /// One installation's inbox: what waits there is said without naming where.
@@ -311,10 +313,12 @@ struct NeedsYouScreen: View {
     }
 
     /// The item that was named stays marked for a moment, then is only a row again. That it is
-    /// gone is said a little longer.
+    /// gone is said a little longer — for its own whole time, though a target it replaced was
+    /// still being marked.
     private func keepTheMark() {
+        markTimer?.cancel()
         guard let target = locating else { return }
-        Task {
+        markTimer = Task {
             try? await Task.sleep(for: target.gone ? .seconds(8) : .seconds(3))
             if !Task.isCancelled { locating = nil }
         }

@@ -80,6 +80,9 @@ struct MainTabsView: View {
     /// The tab was turned to 事 for a tapped banner to land: its own rule — what waits, when it is
     /// turned to — does not apply to that turn.
     @State private var tabTurnedForARoute = false
+    /// The last banner tapped. A tap whose item takes a reading is still under way when a later
+    /// one lands; where the app ends up is the latest tap's to say.
+    @State private var latestTap = 0
     @State private var signInSheet: SignInSheet?
     @State private var pairingMac = false
     /// A sign-in's callback arrived with no sign-in under way (`INV-2666`).
@@ -304,6 +307,8 @@ struct MainTabsView: View {
         // Removed, or signed in again since the banner was delivered: nothing opens, and nothing
         // is asked of the installation.
         guard pushDelegate.sessions.isOfCurrentSession(connection, deliveredAt: tap.deliveredAt) else { return }
+        latestTap += 1
+        let generation = latestTap
         // A work that ended goes to the board, and a fallback banner — naming no item — to what
         // waits: neither is decided by a reading.
         if tap.reference.isWork || tap.reference.itemId == nil {
@@ -315,10 +320,15 @@ struct MainTabsView: View {
         // opened meanwhile — it says itself what went wrong — and the tap is followed from there.
         let meanwhile = Task { @MainActor in
             _ = try? await Task.sleep(for: .seconds(2))
-            if !Task.isCancelled { land(.needsYou(installationId: connection.id, itemId: nil, gone: false)) }
+            if !Task.isCancelled, generation == latestTap {
+                land(.needsYou(installationId: connection.id, itemId: nil, gone: false))
+            }
         }
-        land(await read.value)
+        let destination = await read.value
         meanwhile.cancel()
+        // A later tap came while this one was being read: where the app lands is that one's to say.
+        guard generation == latestTap else { return }
+        land(destination)
     }
 
     /// The tap's route: the installation's inbox read now, and its conversations when the item's
@@ -352,6 +362,8 @@ struct MainTabsView: View {
     }
 
     private func land(_ route: PushNotificationRoute) {
+        // A task an earlier tap opened is not left on top of where this one goes.
+        taskOpening = nil
         switch route {
         case .nowhere:
             break
