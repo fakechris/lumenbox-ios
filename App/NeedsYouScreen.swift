@@ -15,11 +15,15 @@ struct NeedsYouSource: Identifiable {
 }
 
 /// What the list is to find and mark when it opens: an item that waits, in the installation it
-/// waits in — one no conversation here can hold (`RosterScreen.open`); a notification's, until
-/// its route is wired (`INV-2687`).
+/// waits in — one no conversation here can hold (`RosterScreen.open`), or one a tapped banner
+/// named (`INV-2687`).
 struct NeedsYouLocate: Equatable {
     let installationId: String
-    let itemId: String
+    /// Nil when the item is known not to be among what waits.
+    let itemId: String?
+    /// The list was read and the item is no longer in it: said above the list, as something that
+    /// no longer needs the person — not as a failure.
+    var gone: Bool = false
 }
 
 import LumenBoxAuth
@@ -54,6 +58,8 @@ struct NeedsYouScreen: View {
     @State private var problemShown = false
     @State private var readingMore = false
     @State private var queuedFelt = 0
+    /// When the mark goes. A later target of the mark cancels the time set for the one before.
+    @State private var markTimer: Task<Void, Never>?
 
     private var flows: [InboxFlow] { sources.map(\.flow) }
     /// One installation's inbox: what waits there is said without naming where.
@@ -74,6 +80,7 @@ struct NeedsYouScreen: View {
 
     var body: some View {
         list
+            .safeAreaInset(edge: .top, spacing: 0) { gone }
             .navigationTitle("Needs you")
             .navigationBarTitleDisplayMode(.inline)
             .task {
@@ -193,6 +200,20 @@ struct NeedsYouScreen: View {
         }
     }
 
+    /// What a tapped banner named is no longer waiting: said above the list — also over an
+    /// empty one — and let go.
+    @ViewBuilder
+    private var gone: some View {
+        if locating?.gone == true {
+            Label("This no longer needs you.", systemImage: "checkmark.circle")
+                .font(.footnote)
+                .foregroundStyle(.secondary)
+                .frame(maxWidth: .infinity)
+                .padding(.vertical, 8)
+                .background(.bar)
+        }
+    }
+
     /// A personal Mac asleep or away: what it had is this phone's copy, and nothing is asked of it.
     @ViewBuilder
     private var asleep: some View {
@@ -291,11 +312,14 @@ struct NeedsYouScreen: View {
         sources.first { $0.installation.id == entry.installationId }
     }
 
-    /// The item that was named stays marked for a moment, then is only a row again.
+    /// The item that was named stays marked for a moment, then is only a row again. That it is
+    /// gone is said a little longer — for its own whole time, though a target it replaced was
+    /// still being marked.
     private func keepTheMark() {
-        guard locating != nil else { return }
-        Task {
-            try? await Task.sleep(for: .seconds(3))
+        markTimer?.cancel()
+        guard let target = locating else { return }
+        markTimer = Task {
+            try? await Task.sleep(for: target.gone ? .seconds(8) : .seconds(3))
             if !Task.isCancelled { locating = nil }
         }
     }
