@@ -84,6 +84,17 @@ public final class ConversationsFlow {
     private var inboxRead = 0
     /// The reading of the inbox under way, while one is.
     private var inboxRefresh: Task<Void, Never>?
+    /// The roster kept current with these changes, while there is one to keep.
+    private weak var roster: RosterFlow?
+    private var rosterRefreshDelay: TimeInterval = 0.3
+    /// Rises with every `work` and `agent` change and every ledger reset; the roster is behind
+    /// while `rosterRead` is lower than it.
+    private var rosterChanges = 0
+    private var rosterRead = 0
+    /// The reading of the roster under way, while one is.
+    private var rosterRefresh: Task<Void, Never>?
+    /// When each conversation was last opened here, as its `updatedAt` stood then (`hasNews`).
+    public private(set) var openedAt: [String: String] = [:]
     /// Counts ledger resets so a list read that overlaps a reset never clears `mustReload`.
     private var resetCount = 0
     /// Whether persisted `durableSeq` and `changed` markers have been restored for this flow.
@@ -253,6 +264,36 @@ public final class ConversationsFlow {
         if case .known(.inbox) = change.type {
             inboxChanged()
         }
+        switch change.type {
+        case .known(.work), .known(.agent):
+            rosterChanged()
+        default:
+            break
+        }
+    }
+
+    /// Has the installation's roster read again as its changes come (`INV-2697`) — once for a run
+    /// of them, `refreshDelay` after the first: work that started or ended, or an agent that
+    /// changed. The reading is the roster's own (`RosterFlow.load()`).
+    public func keepRosterCurrent(_ roster: RosterFlow, refreshDelay: TimeInterval = 0.3) {
+        self.roster = roster
+        rosterRefreshDelay = refreshDelay
+    }
+
+    private func rosterChanged() {
+        rosterChanges += 1
+        guard roster != nil, rosterRead < rosterChanges, rosterRefresh == nil else { return }
+        rosterRefresh = Task { await self.refreshRoster() }
+    }
+
+    private func refreshRoster() async {
+        let delay = rosterRefreshDelay
+        if delay > 0 { try? await Task.sleep(for: .seconds(delay)) }
+        defer { rosterRefresh = nil }
+        while let roster, rosterRead < rosterChanges {
+            rosterRead = rosterChanges
+            await roster.load()
+        }
     }
 
     private func inboxChanged() {
@@ -282,6 +323,8 @@ public final class ConversationsFlow {
                 gone.insert(change.id)
                 conversations.removeAll { $0.id == change.id }
                 changedUpdated = changed.remove(change.id) != nil
+                openedAt[change.id] = nil
+                keepOpened()
                 remember()
             } else {
                 gone.remove(change.id)
@@ -308,6 +351,7 @@ public final class ConversationsFlow {
         changed = Set(conversations.map(\.id))
         keepChanged()
         inboxChanged()
+        rosterChanged()
     }
 
     /// Whether the conversation has something new since it was last read.
@@ -514,6 +558,38 @@ public final class ConversationsFlow {
         }
     }
 
+    // MARK: - What is new
+
+    /// Whether something was written in the conversation since it was last opened here (`INV-2697`).
+    /// The contract has no unread for a person — `unreadSentIds` is the other way round, what the
+    /// person sent that the agent has not taken in — so this phone keeps it itself: when the
+    /// conversation was last opened, as its `updatedAt` stood then, and anything later is news. One
+    /// never opened counts from when this phone first listed it, so a new phone does not find every
+    /// conversation new. It is this phone's own knowledge: another device does not change it.
+    public func hasNews(_ conversation: Conversation) -> Bool {
+        readPosition()
+        return Self.isLater(conversation.updatedAt, than: openedAt[conversation.id])
+    }
+
+    /// The conversation was opened, or left: what it holds now is read, and only what is written
+    /// after is news.
+    public func markOpened(_ conversation: Conversation) {
+        readPosition()
+        guard openedAt[conversation.id] != conversation.updatedAt else { return }
+        openedAt[conversation.id] = conversation.updatedAt
+        keepOpened()
+    }
+
+    /// Whether `updatedAt` is later than a time kept before. Times that cannot be read are compared
+    /// as written: the same text is the same moment, and different text is news.
+    nonisolated static func isLater(_ updatedAt: String?, than kept: String?) -> Bool {
+        guard let updatedAt, !updatedAt.isEmpty, let kept else { return false }
+        if let written = APITime.parse(updatedAt), let before = APITime.parse(kept) {
+            return written > before
+        }
+        return updatedAt != kept
+    }
+
     /// The conversation's own flow: its messages and the person's words in it.
     public func conversation(_ id: String) -> ConversationFlow {
         if let flow = children[id] { return flow }
@@ -544,8 +620,16 @@ public final class ConversationsFlow {
     }
 
     private func remember() {
+        readPosition()
         guard let offline = try? store.offlineStore(forConnectionId: connectionId) else { return }
         try? offline.put(conversations, table: "conversations", key: "list")
+        // A conversation this phone has no record of counts from where it stands now.
+        var counted = false
+        for conversation in conversations where conversation.updatedAt != nil && openedAt[conversation.id] == nil {
+            openedAt[conversation.id] = conversation.updatedAt
+            counted = true
+        }
+        if counted { try? offline.put(openedAt, table: "conversations", key: "opened") }
     }
 
     private func readPosition() {
@@ -558,6 +642,14 @@ public final class ConversationsFlow {
         if let savedChanged = try? offline.value([String].self, table: "conversations", key: "changed") {
             changed.formUnion(savedChanged)
         }
+        if let savedOpened = try? offline.value([String: String].self, table: "conversations", key: "opened") {
+            openedAt = savedOpened
+        }
+    }
+
+    private func keepOpened() {
+        guard let offline = try? store.offlineStore(forConnectionId: connectionId) else { return }
+        try? offline.put(openedAt, table: "conversations", key: "opened")
     }
 
     private func keepPosition() {

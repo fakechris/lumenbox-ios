@@ -1,0 +1,460 @@
+import LumenBoxAuth
+import LumenBoxContract
+import LumenBoxStorage
+import SwiftUI
+
+/// The first screen (`INV-2697`): the Mac's sidebar stood up. On top, what waits across every
+/// installation on this phone — counted together, its tightest three shown; then, of the
+/// installation named at the top, its agents one to a line, each saying how it stands. A line is
+/// an agent, never a conversation: a tap opens the agent's own conversation, and its others are a
+/// tap away from there.
+struct RosterScreen: View {
+    /// The box was tapped: 事 opens on what waits, finding the item when one was named.
+    let openMatters: (NeedsYouBox.Entry?) -> Void
+
+    @Environment(AppModel.self) private var model
+    @Environment(\.scenePhase) private var scenePhase
+    /// The team the roster is narrowed to; empty for every team.
+    @SceneStorage("roster.team") private var team = ""
+    /// The installation whose changes are being read, while it is the one shown and the app is
+    /// in front (`ConversationsFlow.watch()`).
+    @State private var watching: String?
+
+    private var installation: InstallationConnection? { model.currentInstallation }
+    private var manyInstallations: Bool { model.installations.count > 1 }
+
+    var body: some View {
+        List {
+            if let installation {
+                needsYou
+                macAsleep
+                agents(installation)
+            }
+        }
+        .navigationTitle("LumenBox")
+        .navigationBarTitleDisplayMode(.inline)
+        .toolbar {
+            ToolbarItem(placement: .principal) { switcher }
+        }
+        .task(id: ScreenReading(installation: installation?.id, installations: model.installations.map(\.id))) {
+            await model.refreshFirstScreen()
+        }
+        .task(id: ScreenWatching(installation: installation?.id, inFront: scenePhase == .active)) {
+            await followChanges()
+        }
+        .refreshable { await model.refreshFirstScreen() }
+        // Back from the background: read again, and caught up from the ledger first.
+        .onChange(of: scenePhase) { _, phase in
+            if phase == .active { Task { await model.refreshFirstScreen() } }
+        }
+    }
+
+    // MARK: - The installation shown
+
+    /// The installation the tabs show (`INV-2697`): its name and how it stands, and the others on
+    /// this phone to change to. A notification names its own, so the person never has to choose
+    /// first (`INV-2687`).
+    private var switcher: some View {
+        Menu {
+            ForEach(model.installations) { installation in
+                Button {
+                    model.selectInstallation(installation.id)
+                } label: {
+                    HStack {
+                        Text(installation.displayName)
+                        Spacer()
+                        if installation.needsYouCount > 0 {
+                            Text(installation.needsYouCount.formatted()).monospacedDigit()
+                        }
+                    }
+                }
+            }
+        } label: {
+            HStack(spacing: 6) {
+                Circle()
+                    .fill(installation.map { standingColour($0) } ?? Color.secondary)
+                    .frame(width: 8, height: 8)
+                Text(installation?.displayName ?? "")
+                    .font(.headline)
+                    .lineLimit(1)
+                if manyInstallations {
+                    Image(systemName: "chevron.up.chevron.down")
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                }
+            }
+            .foregroundStyle(.primary)
+            .accessibilityIdentifier("roster.installation")
+        }
+    }
+
+    /// How the installation stands, as the dot beside its name says it. A personal Mac says it
+    /// itself; an organisation is as good as its last reading went.
+    private func standingColour(_ installation: InstallationConnection) -> Color {
+        if installation.kind == .personalMac {
+            switch model.personal.phase {
+            case .online:
+                return .green
+            case .sleeping:
+                return Color.secondary.opacity(0.6)
+            case .reconnecting:
+                return .orange
+            case .scanning, .confirming, .pairing:
+                return .secondary
+            }
+        }
+        if case .failed = model.inbox(for: installation).phase { return .red }
+        return .green
+    }
+
+    /// The installation's changes are read while it is the one shown and the app is in front:
+    /// what waits, the conversations and the roster stay current (`INV-2664`). The one before is
+    /// let go.
+    private func followChanges() async {
+        let shown = scenePhase == .active ? installation : nil
+        guard shown?.id != watching else { return }
+        if let watching { model.unwatchChanges(installationId: watching) }
+        watching = shown?.id
+        if let shown { await model.watchChanges(for: shown) }
+    }
+
+    // MARK: - What waits
+
+    /// The box (`INV-2697`, `RosterNeedsYouBox`): what waits across every installation.
+    private var needsYou: some View {
+        RosterNeedsYouBox(
+            box: model.needsYouBox,
+            namesInstallations: manyInstallations,
+            openMatters: openMatters
+        )
+    }
+
+    /// A personal Mac asleep or out of reach (`docs/110 §3.3`): said here, and asked for now.
+    @ViewBuilder
+    private var macAsleep: some View {
+        if installation?.kind == .personalMac, model.personal.isAsleepOrAway {
+            Section {
+                HStack(spacing: 10) {
+                    Image(systemName: "moon.zzz")
+                        .foregroundStyle(.secondary)
+                    VStack(alignment: .leading, spacing: 2) {
+                        switch model.personal.phase {
+                        case .sleeping:
+                            Text("The Mac is asleep")
+                        case .reconnecting:
+                            Text("Reaching the Mac…")
+                        default:
+                            EmptyView()
+                        }
+                        if let lastSeenAt = lastSeen {
+                            Text(L10n.format("last seen %@", relative(lastSeenAt)))
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        }
+                    }
+                    Spacer()
+                    Button("Reconnect") { Task { await model.personal.reconnectNow() } }
+                        .disabled(model.personal.reachingNow)
+                }
+            }
+        }
+    }
+
+    private var lastSeen: String? {
+        switch model.personal.phase {
+        case .sleeping(let lastSeenAt, _): lastSeenAt
+        case .reconnecting(let lastSeenAt): lastSeenAt
+        default: nil
+        }
+    }
+
+    // MARK: - The roster
+
+    private func agents(_ installation: InstallationConnection) -> some View {
+        let roster = model.roster(for: installation)
+        let every = rosterRows(roster, of: installation)
+        let rows = team.isEmpty ? every : every.filter { $0.agent.teams.contains(team) }
+        return Section {
+            switch roster.phase {
+            case .failed(let problem):
+                problem.message
+                Button("Try again") { Task { await roster.load() } }
+            case .idle, .loading:
+                if rows.isEmpty { ProgressView() } else { ForEach(rows) { agentRow($0) } }
+            case .ready:
+                if every.isEmpty {
+                    Text("There are no agents in this installation yet. Create one on the Mac.")
+                        .foregroundStyle(.secondary)
+                } else if rows.isEmpty {
+                    Text("No agents on this team")
+                        .foregroundStyle(.secondary)
+                } else {
+                    ForEach(rows) { agentRow($0) }
+                }
+            }
+        } header: {
+            teamFilter(of: every)
+        }
+    }
+
+    /// The roster as it is laid out (`RosterPresentation`), from the installation's agents, its
+    /// conversations, what waits in it and what is new.
+    private func rosterRows(_ roster: RosterFlow, of installation: InstallationConnection) -> [RosterRow] {
+        let list = model.conversations(for: installation)
+        return RosterPresentation.rows(
+            agents: roster.agents,
+            conversations: list.conversations,
+            inbox: model.inbox(for: installation).items,
+            doing: roster.doing,
+            news: Set(list.conversations.filter { list.hasNews($0) }.map(\.id))
+        )
+    }
+
+    /// The teams on the roster (`INV-2697`), each a choice; the first is every team. With a team
+    /// chosen it stays, though the roster has none to show for it: a choice can always be put back.
+    @ViewBuilder
+    private func teamFilter(of rows: [RosterRow]) -> some View {
+        let teams = RosterPresentation.teams(of: rows)
+        if !teams.isEmpty || !team.isEmpty {
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 8) {
+                    teamChip("", String(localized: "All teams"))
+                    ForEach(teams, id: \.self) { name in
+                        teamChip(name, name)
+                    }
+                }
+            }
+            .textCase(nil)
+        }
+    }
+
+    private func teamChip(_ value: String, _ title: String) -> some View {
+        Button {
+            withAnimation { team = value }
+        } label: {
+            Text(title)
+                .font(.caption)
+                .padding(.horizontal, 10)
+                .padding(.vertical, 5)
+                .background(team == value ? Color.accentColor.opacity(0.22) : Color(.secondarySystemBackground), in: Capsule())
+                .foregroundStyle(team == value ? Color.primary : Color.secondary)
+        }
+        .buttonStyle(.plain)
+    }
+
+    /// One agent: how it stands, its name and role, when its conversation was last written, a
+    /// screen when there is one to watch — and, under that, a line saying how it stands rather
+    /// than the last thing said.
+    private func agentRow(_ row: RosterRow) -> some View {
+        let content = HStack(alignment: .top, spacing: 10) {
+            Circle()
+                .fill(colour(of: row.presence))
+                .frame(width: 8, height: 8)
+                .padding(.top, 6)
+                .accessibilityHidden(true)
+            VStack(alignment: .leading, spacing: 2) {
+                HStack(spacing: 6) {
+                    Text(row.agent.name)
+                        .font(.body.weight(.semibold))
+                    if let title = row.agent.title, !title.isEmpty {
+                        Text(title)
+                            .font(.subheadline)
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1)
+                    }
+                    Spacer(minLength: 0)
+                    if row.agent.hasDesktop == true {
+                        Image(systemName: "desktopcomputer")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                            .accessibilityLabel("Has a desktop to watch")
+                    }
+                    if let updated = row.mainConversation?.updatedAt, let date = APITime.parse(updated) {
+                        Text(when(date))
+                            .font(.caption)
+                            .monospacedDigit()
+                            .foregroundStyle(.secondary)
+                    }
+                }
+                Text(RosterStatusLine.text(row))
+                    .font(.caption)
+                    .foregroundStyle(row.presence == .waiting ? Color.primary : Color.secondary)
+            }
+        }
+        .accessibilityElement(children: .combine)
+        .accessibilityValue(RosterStatusLine.text(row))
+        return Group {
+            if let conversation = row.mainConversation, let installation {
+                NavigationLink {
+                    AgentConversationScreen(conversation: conversation, list: model.conversations(for: installation))
+                } label: {
+                    content
+                }
+                .accessibilityIdentifier("roster.agent." + row.agent.id)
+            } else {
+                content
+            }
+        }
+    }
+
+    /// The status dot: what the agent is to the person, the most demanding the warmest.
+    private func colour(of presence: RosterRow.Presence) -> Color {
+        switch presence {
+        case .waiting: .orange
+        case .working: Color.accentColor
+        case .news: .green
+        case .idle: .secondary.opacity(0.5)
+        }
+    }
+
+    private func when(_ date: Date) -> String {
+        if abs(Date().timeIntervalSince(date)) < 24 * 60 * 60 {
+            return date.formatted(date: .omitted, time: .shortened)
+        }
+        return date.formatted(.dateTime.month().day())
+    }
+
+    private func relative(_ iso: String) -> String {
+        guard let date = APITime.parse(iso) else { return iso }
+        return date.formatted(.relative(presentation: .named))
+    }
+
+    private struct ScreenReading: Equatable {
+        let installation: String?
+        let installations: [String]
+    }
+
+    private struct ScreenWatching: Equatable {
+        let installation: String?
+        let inFront: Bool
+    }
+}
+
+/// The box on the first screen (`INV-2697`): what waits on the person across every installation
+/// on this phone, its tightest three in the one order of what waits, and how many more there are
+/// behind them. Nothing waits: one line says so. An installation that could not be asked is not
+/// in the count, and says so under the box, by name.
+struct RosterNeedsYouBox: View {
+    let box: NeedsYouBox
+    /// More than one installation on this phone: each line says where it waits.
+    let namesInstallations: Bool
+    /// The box was tapped: 事 opens on what waits, finding the item when one was named.
+    let openMatters: (NeedsYouBox.Entry?) -> Void
+
+    var body: some View {
+        Section {
+            if box.isWaiting {
+                ForEach(box.tightest) { entry in
+                    Button {
+                        openMatters(entry)
+                    } label: {
+                        row(entry)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityIdentifier("roster.needs-you." + entry.item.id)
+                }
+                if box.overflow > 0 {
+                    Button {
+                        openMatters(nil)
+                    } label: {
+                        Text(L10n.format("And %lld more", box.overflow))
+                            .font(.subheadline)
+                            .foregroundStyle(.secondary)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityIdentifier("roster.needs-you.more")
+                }
+            } else {
+                Text("Nothing waits on you")
+                    .foregroundStyle(.secondary)
+            }
+            ForEach(box.unreachable, id: \.self) { name in
+                Text(L10n.format("%@ cannot be reached, so what waits there is not counted.", name))
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+            }
+        } header: {
+            // A page still behind what was read: the count is at least this, and says so.
+            Text(box.isWhole
+                ? L10n.format("Needs you · %lld", box.count)
+                : L10n.format("Needs you · %lld+", box.count))
+        }
+    }
+
+    /// One of the tightest: what is asked of the person, what it is about, whose it is, and where
+    /// it waits when that is more than one place.
+    private func row(_ entry: NeedsYouBox.Entry) -> some View {
+        VStack(alignment: .leading, spacing: 3) {
+            HStack(alignment: .firstTextBaseline, spacing: 6) {
+                Text(NeedsYouVerb.of(entry.item))
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(.tint)
+                Text(entry.item.title)
+                    .font(.subheadline)
+                    .lineLimit(1)
+                Spacer(minLength: 0)
+                if let deadline = entry.item.deadline, let date = APITime.parse(deadline) {
+                    Text(date, style: .relative)
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                }
+            }
+            HStack(spacing: 5) {
+                if let agent = entry.item.agentName {
+                    Text(agent)
+                }
+                if namesInstallations {
+                    Text(entry.installationName)
+                }
+            }
+            .font(.caption)
+            .foregroundStyle(.secondary)
+            .lineLimit(1)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .accessibilityElement(children: .combine)
+    }
+}
+
+/// What the first of a line says it asks of the person, by the item's kind (`INV-2697`).
+enum NeedsYouVerb {
+    static func of(_ item: InboxItem) -> String {
+        switch item.kind {
+        case .known(.approval): String(localized: "Please confirm")
+        case .known(.outbox): String(localized: "Please confirm sending")
+        case .known(.question): String(localized: "Please answer")
+        case .known(.secret): String(localized: "Please provide")
+        case .known(.closeProposal): String(localized: "Please decide")
+        case .known(.review): String(localized: "Please review")
+        default: String(localized: "Please look")
+        }
+    }
+}
+
+/// The line under an agent's name (`INV-2697`): how it stands, in the person's language — from
+/// its tightest item, the work it is doing, what is new in its conversation, or nothing.
+enum RosterStatusLine {
+    static func text(_ row: RosterRow) -> String {
+        switch row.standing {
+        case .waiting(let kind):
+            switch kind {
+            case .known(.approval): String(localized: "Waiting for your confirmation")
+            case .known(.outbox): String(localized: "Waiting for you to confirm sending")
+            case .known(.question): String(localized: "Waiting for your answer")
+            case .known(.secret): String(localized: "Waiting for you to provide")
+            case .known(.closeProposal): String(localized: "Waiting for your decision")
+            case .known(.review): String(localized: "Waiting for your review")
+            default: String(localized: "Waiting for you")
+            }
+        case .working(let count):
+            count > 0 ? L10n.format("Working on %lld things", count) : String(localized: "Working")
+        case .news:
+            String(localized: "Something new")
+        case .idle:
+            row.mainConversation == nil ? String(localized: "No conversation yet") : String(localized: "Idle")
+        }
+    }
+}

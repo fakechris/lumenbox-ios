@@ -45,7 +45,8 @@ struct XcodeGenProjectTests {
     @Test func installationListKeepsExplicitTrailingRemovalAfterAddingLeadingAction() throws {
         let root = URL(fileURLWithPath: #filePath)
             .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
-        let app = try String(contentsOf: root.appendingPathComponent("App/LumenBoxApp.swift"), encoding: .utf8)
+        // The list of installations is the 我 tab's (`INV-2697`).
+        let app = try String(contentsOf: root.appendingPathComponent("App/MeScreen.swift"), encoding: .utf8)
 
         #expect(app.contains(".swipeActions(edge: .leading, allowsFullSwipe: false)"))
         #expect(app.contains(".swipeActions(edge: .trailing, allowsFullSwipe: false)"))

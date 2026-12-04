@@ -1,27 +1,75 @@
 import LumenBoxAuth
 import LumenBoxContract
+import LumenBoxStorage
 import SwiftUI
 
-/// What waits on the person in one installation, and their answers (`docs/106 §4.2`, `docs/110 §1`,
-/// `§4`): each item as a card with what may be done with it from a phone. Everything it shows is
-/// the flow's; what it says is `App/Localizable.xcstrings`.
-struct NeedsYouScreen: View {
-    @Bindable var flow: InboxFlow
-    @Environment(AppModel.self) private var model
+/// One installation's inbox as the `Needs you` list shows it.
+struct NeedsYouSource: Identifiable {
+    let installation: InstallationConnection
+    let flow: InboxFlow
+    /// Nothing can be asked of the installation now — a personal Mac asleep or away: what it had
+    /// is shown from this phone's copy, and nothing is answered from here.
+    let readOnly: Bool
 
-    /// An editor, and the item it is for.
+    var id: String { installation.id }
+}
+
+/// What the list is to find and mark when it opens: an item that waits, in the installation it
+/// waits in. Until the conversation has its own dock, the box on the first screen leads here.
+struct NeedsYouLocate: Equatable {
+    let installationId: String
+    let itemId: String
+}
+
+import LumenBoxAuth
+import LumenBoxContract
+import SwiftUI
+
+/// What waits on the person, and their answers (`docs/106 §4.2`, `docs/110 §1`, `§4`): each item
+/// as a card with what may be done with it from a phone. One installation's inbox, or every
+/// installation's counted together (`INV-2697`) — each item then says where it waits. The order is
+/// the one every list of what waits reads (`NeedsYouOrdering`), the box on the first screen
+/// included. Everything shown here is a flow's; what it says is `App/Localizable.xcstrings`.
+struct NeedsYouScreen: View {
+    /// One per installation when there are several; one otherwise.
+    let sources: [NeedsYouSource]
+    /// The item to find and mark, when one was named; let go once it has been marked.
+    @Binding var locating: NeedsYouLocate?
+
+    /// An editor, and the item and the inbox it is for.
     struct Editing: Identifiable {
         let editor: Editor
         let item: InboxItem
+        let flow: InboxFlow
         var id: String { editor.rawValue }
     }
 
     enum Editor: String { case denyReason, reject, edit, answer, save, work }
 
     @State private var editing: Editing?
+    /// The answer that did not go through, when the list's own buttons made it; an open editor
+    /// says what went wrong itself.
+    @State private var failure: InboxFlow.AnswerProblem?
     @State private var problemShown = false
     @State private var readingMore = false
     @State private var queuedFelt = 0
+
+    private var flows: [InboxFlow] { sources.map(\.flow) }
+    /// One installation's inbox: what waits there is said without naming where.
+    private var one: NeedsYouSource? { sources.count == 1 ? sources.first : nil }
+    private var box: NeedsYouBox {
+        NeedsYouBox(shares: sources.map {
+            $0.flow.share(installationId: $0.installation.id, installationName: $0.installation.displayName)
+        })
+    }
+    private var behind: [InboxFlow] { flows.filter { $0.nextCursor != nil && $0.phase == .ready } }
+
+    /// The item that was named, as its row is named.
+    private var located: String? {
+        locating.flatMap { target in
+            box.entries.first { $0.item.id == target.itemId && $0.installationId == target.installationId }?.id
+        }
+    }
 
     var body: some View {
         list
@@ -30,98 +78,65 @@ struct NeedsYouScreen: View {
             .task {
                 ChatHaptics.prepare()
                 // What was queued before is not news.
-                queuedFelt = flow.queued
-                await flow.load()
+                queuedFelt = flows.reduce(0) { $0 + $1.queued }
+                await load()
+                keepTheMark()
             }
-            .refreshable { await flow.load() }
+            .refreshable { await load() }
+            .onChange(of: locating) { _, _ in keepTheMark() }
             // A decision taken (`INV-2281`): a thump when the server took it, a warning one when it
             // was refused, a light tap when it waits on this phone to go with the next chance.
-            .onChange(of: flow.lastOutcome) { _, outcome in
-                if outcome != nil { ChatHaptics.success() }
+            .onChange(of: flows.map(\.lastOutcome)) { before, after in
+                if zip(before, after).contains(where: { $0 != $1 && $1 != nil }) { ChatHaptics.success() }
             }
-            .onChange(of: flow.lastAnswerProblem) { _, failure in
-                if failure != nil { ChatHaptics.failure() }
+            .onChange(of: flows.map(\.lastAnswerProblem)) { before, after in
+                // A flow keeps its last failure until it is answered again, so what is shown and
+                // felt is the one that just happened, not the last installation's that was kept.
+                let fresh = zip(before, after).filter { $0 != $1 && $1 != nil }.map(\.1).compactMap { $0 }
+                if let last = fresh.last {
+                    failure = last
+                    problemShown = true
+                    ChatHaptics.failure()
+                }
             }
-            .onChange(of: flow.queued) { _, queued in
-                if queued > queuedFelt { ChatHaptics.tap() }
-                queuedFelt = queued
+            .onChange(of: flows.map(\.queued)) { _, queued in
+                let total = queued.reduce(0, +)
+                if total > queuedFelt { ChatHaptics.tap() }
+                queuedFelt = total
+            }
+            .sheet(item: $editing, onDismiss: { problemShown = false }) { editing in
+                editor(editing)
+            }
+            // An open editor says what went wrong itself; the alert is for the list's buttons.
+            .alert(
+                "Not done",
+                isPresented: Binding(
+                    get: { problemShown && editing == nil && failure != nil },
+                    set: { if !$0 { problemShown = false } }
+                ),
+                presenting: failure
+            ) { _ in
+                Button("OK", role: .cancel) {}
+            } message: { failure in
+                failure.problem.message
             }
     }
 
-    private var list: some View {
-        List {
-            if flow.queued > 0 {
-                Section {
-                    Label(L10n.format("%lld answers wait to be sent", flow.queued), systemImage: "tray.and.arrow.up")
-                        .foregroundStyle(.secondary)
-                }
-            }
-            ForEach(flow.items) { item in
-                InboxItemCard(item: item, flow: flow, open: open)
-            }
-            if flow.nextCursor != nil, case .ready = flow.phase {
-                Section {
-                    Button {
-                        Task {
-                            readingMore = true
-                            await flow.loadMore()
-                            readingMore = false
-                        }
-                    } label: {
-                        HStack {
-                            Text("Load more")
-                            Spacer()
-                            if readingMore { ProgressView() }
-                        }
-                    }
-                    .disabled(readingMore || flow.answering != nil)
-                } footer: {
-                    Text("What came before is on the next page.")
-                }
-            }
-        }
-        .overlay {
-            if flow.phase == .loading {
-                ProgressView()
-            } else if flow.phase == .ready, flow.items.isEmpty {
-                ContentUnavailableView("Nothing is waiting", systemImage: "checkmark.circle", description: Text("You are caught up."))
-            } else if case .failed(let problem) = flow.phase {
-                ContentUnavailableView {
-                    Label("Could not read what waits", systemImage: "exclamationmark.bubble")
-                } description: {
-                    problem.message
-                } actions: {
-                    Button("Try again") { Task { await flow.load() } }
-                        .buttonStyle(.borderedProminent)
-                }
-            }
-        }
-        .sheet(item: $editing, onDismiss: { problemShown = false }) { editing in
-            editor(editing)
-        }
-        // An open editor says what went wrong itself; the alert is for the list's buttons.
-        .alert(
-            "Not done",
-            isPresented: Binding(get: { flow.lastAnswerProblem != nil && problemShown && editing == nil }, set: { if !$0 { problemShown = false } }),
-            presenting: flow.lastAnswerProblem
-        ) { _ in
-            Button("OK", role: .cancel) {}
-        } message: { failure in
-            failure.problem.message
-        }
-        .onChange(of: flow.lastAnswerProblem) { _, failure in
-            if failure != nil { problemShown = true }
+    private func load() async {
+        for flow in flows {
+            await flow.load()
         }
     }
 
-    private func open(_ editor: Editor, _ item: InboxItem) {
-        editing = Editing(editor: editor, item: item)
+    private func open(_ editor: Editor, _ item: InboxItem, _ flow: InboxFlow) {
+        editing = Editing(editor: editor, item: item, flow: flow)
     }
 
     /// What the open editor is: a reason, words of one's own, a secret, or a decision about work.
     @ViewBuilder
     private func editor(_ editing: Editing) -> some View {
         let item = editing.item
+        let flow = editing.flow
         switch editing.editor {
         case .denyReason:
             ReasonEditor(title: "Refuse this action", prompt: "What the agent is told (optional)", confirm: "Refuse") { reason in
@@ -147,13 +162,161 @@ struct NeedsYouScreen: View {
             WorkDecisionEditor(item: item, flow: flow)
         }
     }
+
+    private var list: some View {
+        ScrollViewReader { proxy in
+            List {
+                asleep
+                queued
+                cards
+                failures
+                more
+            }
+            .overlay {
+                if box.entries.isEmpty {
+                    if one?.readOnly == true {
+                        ContentUnavailableView("Nothing was waiting when the Mac was last seen.", systemImage: "moon.zzz")
+                    } else if one != nil, sources.allSatisfy({ $0.flow.phase == .loading }) {
+                        ProgressView()
+                    } else if let failure = sources.compactMap(\.flow.phase.failure).first, one != nil {
+                        unreadable(failure)
+                    } else if sources.allSatisfy({ $0.flow.phase == .ready }) {
+                        ContentUnavailableView("Nothing is waiting", systemImage: "checkmark.circle", description: Text("You are caught up."))
+                    }
+                }
+            }
+            .onChange(of: located, initial: true) { _, target in
+                guard let target else { return }
+                proxy.scrollTo(target, anchor: .center)
+            }
+        }
+    }
+
+    /// A personal Mac asleep or away: what it had is this phone's copy, and nothing is asked of it.
+    @ViewBuilder
+    private var asleep: some View {
+        ForEach(sources.filter(\.readOnly)) { _ in
+            Section {
+                Text("What was waiting when the Mac was last seen, from this phone's own encrypted copy.")
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+            }
+        }
+    }
+
+    /// Answers made on this phone that the server has not taken yet, per installation.
+    @ViewBuilder
+    private var queued: some View {
+        ForEach(sources.filter { $0.flow.queued > 0 }) { source in
+            Section {
+                Label(L10n.format("%lld answers wait to be sent", source.flow.queued), systemImage: "tray.and.arrow.up")
+                    .foregroundStyle(.secondary)
+            } header: {
+                if one == nil { Text(source.installation.displayName) }
+            }
+        }
+    }
+
+    @ViewBuilder
+    private var cards: some View {
+        ForEach(box.entries) { entry in
+            if let source = source(of: entry) {
+                InboxItemCard(
+                    item: entry.item,
+                    flow: source.flow,
+                    open: open,
+                    installationName: one == nil ? entry.installationName : nil,
+                    readOnly: source.readOnly
+                )
+                .id(entry.id)
+                .listRowBackground(located == entry.id ? Color.accentColor.opacity(0.14) : nil)
+            }
+        }
+    }
+
+    /// An installation that could not be asked says so where its items would be; the others still
+    /// show. One installation alone is said over the whole list instead.
+    @ViewBuilder
+    private var failures: some View {
+        if one == nil {
+            ForEach(sources.filter { $0.flow.phase.failure != nil }) { source in
+                Section(source.installation.displayName) {
+                    if let failure = source.flow.phase.failure {
+                        failure.message
+                        Button("Try again") { Task { await source.flow.load() } }
+                    }
+                }
+            }
+        }
+    }
+
+    @ViewBuilder
+    private var more: some View {
+        if !behind.isEmpty {
+            Section {
+                Button {
+                    Task {
+                        readingMore = true
+                        for flow in behind { await flow.loadMore() }
+                        readingMore = false
+                    }
+                } label: {
+                    HStack {
+                        Text("Load more")
+                        Spacer()
+                        if readingMore { ProgressView() }
+                    }
+                }
+                .disabled(readingMore || flows.contains { $0.answering != nil })
+            } footer: {
+                Text("What came before is on the next page.")
+            }
+        }
+    }
+
+    /// The list alone, with nothing to read: said over the whole list.
+    private func unreadable(_ problem: InstallationProblem) -> some View {
+        ContentUnavailableView {
+            Label("Could not read what waits", systemImage: "exclamationmark.bubble")
+        } description: {
+            problem.message
+        } actions: {
+            Button("Try again") { Task { await load() } }
+                .buttonStyle(.borderedProminent)
+        }
+    }
+
+    private func source(of entry: NeedsYouBox.Entry) -> NeedsYouSource? {
+        sources.first { $0.installation.id == entry.installationId }
+    }
+
+    /// The item that was named stays marked for a moment, then is only a row again.
+    private func keepTheMark() {
+        guard locating != nil else { return }
+        Task {
+            try? await Task.sleep(for: .seconds(3))
+            if !Task.isCancelled { locating = nil }
+        }
+    }
+}
+
+extension InboxFlow.Phase {
+    /// Why the last reading did not go through.
+    var failure: InstallationProblem? {
+        if case .failed(let problem) = self { return problem }
+        return nil
+    }
 }
 
 /// One item: what it is, and what may be done with it from here.
 struct InboxItemCard: View {
     let item: InboxItem
     let flow: InboxFlow
-    let open: (NeedsYouScreen.Editor, InboxItem) -> Void
+    let open: (NeedsYouScreen.Editor, InboxItem, InboxFlow) -> Void
+    /// Where it waits, when more than one installation's items are in the list.
+    var installationName: String? = nil
+    /// Nothing can be asked of the installation now: shown as it stands, with nothing to answer.
+    var readOnly = false
 
     /// While any answer is under way: one at a time, so no other takes over its place.
     private var busy: Bool { flow.answering != nil }
@@ -168,7 +331,7 @@ struct InboxItemCard: View {
                 body_
                 if busy { ProgressView().padding(.top, 4) }
             }
-            actions
+            if !readOnly { actions }
         }
     }
 
@@ -179,6 +342,11 @@ struct InboxItemCard: View {
         Text(item.detail)
         if let agent = item.agentName {
             Text(L10n.format("Agent: %@", agent))
+                .font(.caption)
+                .foregroundStyle(.secondary)
+        }
+        if let installationName {
+            Text(installationName)
                 .font(.caption)
                 .foregroundStyle(.secondary)
         }
@@ -239,14 +407,14 @@ struct InboxItemCard: View {
     private var actions: some View {
         approvalButtons
         if item.allows(.deny) {
-            Button("Refuse…", role: .destructive) { open(.denyReason, item) }
+            Button("Refuse…", role: .destructive) { open(.denyReason, item, flow) }
                 .disabled(busy)
         }
         answerButtons
         draftButtons
         secretButtons
         ForEach(workDecisions, id: \.self) { decision in
-            Button(Self.title(of: decision)) { open(.work, item) }
+            Button(Self.title(of: decision)) { open(.work, item, flow) }
                 .disabled(busy)
         }
         guidance
@@ -284,7 +452,7 @@ struct InboxItemCard: View {
                 }
                 .disabled(busy)
             }
-            Button("Answer…") { open(.answer, item) }
+            Button("Answer…") { open(.answer, item, flow) }
                 .disabled(busy)
         }
     }
@@ -300,11 +468,11 @@ struct InboxItemCard: View {
             .disabled(busy)
         }
         if item.allows(.edit) {
-            Button("Edit…") { open(.edit, item) }
+            Button("Edit…") { open(.edit, item, flow) }
                 .disabled(busy)
         }
         if item.allows(.reject) {
-            Button("Reject…", role: .destructive) { open(.reject, item) }
+            Button("Reject…", role: .destructive) { open(.reject, item, flow) }
                 .disabled(busy)
         }
     }
@@ -313,7 +481,7 @@ struct InboxItemCard: View {
     private var secretButtons: some View {
         if item.allows(.save) {
             Button {
-                open(.save, item)
+                open(.save, item, flow)
             } label: {
                 Label("Provide…", systemImage: "faceid")
             }

@@ -3,69 +3,152 @@ import LumenBoxContract
 import LumenBoxStorage
 import SwiftUI
 
-/// One installation on this phone (`docs/110 §0.2`): what waits there, its devices, and leaving it.
+/// One installation on this phone, as 我 shows it (`docs/110 §0.2`, `INV-2697`): how it stands, its
+/// devices, its notifications, and leaving it. What waits in it, its conversations and its work
+/// are the other tabs' own.
 struct InstallationScreen: View {
     let installation: InstallationConnection
     let pushDelegate: PushNotificationDelegate
     @Environment(AppModel.self) private var model
     @Environment(\.dismiss) private var dismiss
+    @State private var confirmingForget = false
+
+    private var isPersonalMac: Bool { installation.kind == .personalMac }
+    private var flow: PersonalMacFlow { model.personal }
+    /// The Mac's name as it is shown, when it is paired; the app's words otherwise.
+    private var macName: String { flow.displayName ?? String(localized: "Personal Mac") }
 
     var body: some View {
         List {
+            if isPersonalMac {
+                Section { standing }
+            }
             Section {
-                NavigationLink {
-                    NeedsYouScreen(flow: model.inbox(for: installation))
-                } label: {
-                    HStack {
-                        Text("Needs you")
-                        Spacer()
-                        if installation.needsYouCount > 0 {
-                            Text(installation.needsYouCount.formatted())
-                                .font(.caption.weight(.semibold))
-                                .monospacedDigit()
-                                .padding(.horizontal, 8)
-                                .padding(.vertical, 3)
-                                .background(.fill.tertiary, in: Capsule())
-                                .accessibilityLabel(L10n.format("%lld waiting", installation.needsYouCount))
+                NavigationLink("Notifications") {
+                    PushPreferencesScreen(connection: installation, store: model.store, pushDelegate: pushDelegate)
+                }
+                if !isPersonalMac {
+                    NavigationLink("My devices") {
+                        MyDevicesScreen(installation: installation, pushDelegate: pushDelegate)
+                    }
+                }
+                NavigationLink("Read-only desktop") {
+                    DesktopScreen(
+                        flow: isPersonalMac ? model.makePersonalDesktopsFlow() : model.makeDesktopsFlow(for: installation),
+                        installationId: installation.id
+                    )
+                }
+                .disabled(isPersonalMac && flow.isAsleepOrAway)
+            } footer: {
+                if isPersonalMac {
+                    Text(flow.isAsleepOrAway
+                        ? "Read-only desktop is available while the Mac is connected."
+                        : "Watch an agent's desktop in read-only mode without sending clicks or keystrokes.")
+                } else {
+                    Text(installation.serverOriginOrRelayURL)
+                }
+            }
+            Section {
+                if isPersonalMac {
+                    Button("Forget this Mac", role: .destructive) {
+                        confirmingForget = true
+                    }
+                } else {
+                    Button("Sign out", role: .destructive) {
+                        Task {
+                            await pushDelegate.prepareForRemoval(installation)
+                            model.signOut(installation)
                         }
                     }
                 }
-                NavigationLink("Conversations") {
-                    ConversationsScreen(flow: model.conversations(for: installation))
-                }
-                NavigationLink("Board") {
-                    BoardScreen(flow: model.board(for: installation), conversations: model.conversations(for: installation))
-                }
-                NavigationLink("Read-only desktop") {
-                    DesktopScreen(flow: model.makeDesktopsFlow(for: installation), installationId: installation.id)
-                }
-                NavigationLink("My devices") {
-                    MyDevicesScreen(installation: installation, pushDelegate: pushDelegate)
-                }
             } footer: {
-                Text(installation.serverOriginOrRelayURL)
-            }
-            Section {
-                Button("Sign out", role: .destructive) {
-                    Task {
-                        await pushDelegate.prepareForRemoval(installation)
-                        model.signOut(installation)
-                    }
-                }
-            } footer: {
-                Text("Signing out removes this installation and its data from this phone.")
+                Text(isPersonalMac
+                    ? "The Mac stays as it is; this phone pairs again to reach it."
+                    : "Signing out removes this installation and its data from this phone.")
             }
         }
         .navigationTitle(installation.displayName)
         .navigationBarTitleDisplayMode(.inline)
-        // What waits is kept current from the installation's changes from here on, whichever screen
-        // is shown — the list above follows its count (`INV-2664`).
-        .task { await model.watchChanges(for: installation) }
-        .onDisappear { model.unwatchChanges(for: installation) }
+        .task { if isPersonalMac { await flow.refresh() } }
+        .refreshable { if isPersonalMac { await flow.refresh() } }
         .onChange(of: model.installations, initial: false) { _, installations in
-            // `401 access-removed`, the device removed from elsewhere, signed out: back to the list.
+            // `401 access-removed`, the device removed, signed out, the Mac forgotten: back out.
             if !installations.contains(where: { $0.id == installation.id }) { dismiss() }
         }
+        // Names the Mac, and says what goes (`INV-2666`).
+        .confirmationDialog(
+            L10n.format("Forget %@?", macName),
+            isPresented: Binding(get: { confirmingForget }, set: { if !$0 { confirmingForget = false } }),
+            titleVisibility: .visible
+        ) {
+            Button("Forget", role: .destructive) {
+                Task {
+                    if let connection = model.installations.first(where: { $0.kind == .personalMac }) {
+                        await pushDelegate.prepareForRemoval(connection)
+                    }
+                    await model.forgetPersonalMac()
+                }
+            }
+            Button("Cancel", role: .cancel) { confirmingForget = false }
+        } message: {
+            Text(RemovalCopy.personalMac(named: macName))
+        }
+    }
+
+    /// The personal Mac's banner (`docs/110 §3.3`): asleep since it was last seen, reaching it
+    /// again, or connected.
+    @ViewBuilder
+    private var standing: some View {
+        switch flow.phase {
+        case .sleeping(let lastSeenAt, _):
+            Label {
+                LabeledContent("The Mac is asleep") {
+                    Text(L10n.format("last seen %@", Self.when(lastSeenAt)))
+                }
+            } icon: {
+                Image(systemName: "moon.zzz")
+            }
+            reconnect
+        case .reconnecting(let lastSeenAt):
+            Label {
+                LabeledContent("Reaching the Mac…") {
+                    if let lastSeenAt {
+                        Text(L10n.format("last seen %@", Self.when(lastSeenAt)))
+                    }
+                }
+            } icon: {
+                Image(systemName: "arrow.triangle.2.circlepath")
+            }
+            reconnect
+        case .online(let path):
+            Label {
+                LabeledContent("Connected") {
+                    Text(path == .direct ? "on its network" : "through the relay")
+                }
+            } icon: {
+                Image(systemName: "checkmark.circle")
+            }
+        case .scanning(let problem):
+            Label(problem?.message ?? "Not paired", systemImage: "questionmark.circle")
+        case .confirming:
+            Label("Not paired", systemImage: "questionmark.circle")
+        case .pairing:
+            Label("Pairing…", systemImage: "person.crop.rectangle.badge.plus")
+        }
+    }
+
+    /// Asks for the Mac now, not when the backoff says (`PersonalMacFlow.reconnectNow`,
+    /// `INV-2666`), while it is out of reach or asleep.
+    private var reconnect: some View {
+        Button("Reconnect") { Task { await flow.reconnectNow() } }
+            // Held only while the ask is still reaching, so a second one cannot cut across the
+            // first's handshake; not through a backoff, which this is here to bypass.
+            .disabled(flow.reachingNow)
+    }
+
+    private static func when(_ iso: String) -> String {
+        guard let date = APITime.parse(iso) else { return iso }
+        return date.formatted(.relative(presentation: .named))
     }
 }
 

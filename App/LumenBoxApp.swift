@@ -32,14 +32,14 @@ struct LumenBoxApp: App {
             } else if ProcessInfo.processInfo.arguments.contains(Self.organizationQrFixtureArgument) {
                 OrganisationQrConfirmationFixture()
             } else if let model {
-                InstallationsRootView(pushDelegate: pushDelegate)
+                MainTabsView(pushDelegate: pushDelegate)
                     .environment(model)
             } else {
                 unavailableStorage
             }
             #else
             if let model {
-                InstallationsRootView(pushDelegate: pushDelegate)
+                MainTabsView(pushDelegate: pushDelegate)
                     .environment(model)
             } else {
                 unavailableStorage
@@ -57,228 +57,222 @@ struct LumenBoxApp: App {
     }
 }
 
-/// The installations on this phone (`docs/110 §0.2`, `docs/95 §4`): at most one personal Mac and
-/// any number of organisations, each with its own credential and cache.
-struct InstallationsRootView: View {
+/// The three tabs (`INV-2697`): conversations — the first screen, the roster of the installation
+/// shown —, matters (what waits on the person across every installation, and the installation's
+/// tasks), and me (the installations on this phone, `docs/110 §0.2`, `docs/95 §4`). What is
+/// presented from wherever the person is — signing in, pairing a Mac, a link the app was opened
+/// with, the badge — is this view's.
+struct MainTabsView: View {
     let pushDelegate: PushNotificationDelegate
 
     @Environment(AppModel.self) private var model
+    @Environment(\.scenePhase) private var scenePhase
+    @State private var tab: Tab = .conversations
+    @State private var matters: MattersScreen.Segment = .needsYou
+    /// What the matters tab is to find when it opens: an item the box on the first screen named.
+    @State private var locating: NeedsYouLocate?
     @State private var signInSheet: SignInSheet?
     @State private var pairingMac = false
-    @State private var removing: InstallationConnection?
     /// A sign-in's callback arrived with no sign-in under way (`INV-2666`).
     @State private var staleSignIn = false
-    @State private var pushPreferencesFor: InstallationConnection?
     @State private var linkGate = OrganisationLinkConfirmationGate()
     @State private var confirmingLink: LinkSheet?
     /// The link the person continued: sign-in opens with it once the confirmation sheet has gone.
     @State private var handedOff: OrganisationLink?
+
+    enum Tab: Hashable {
+        case conversations
+        case matters
+        case me
+    }
 
     private struct LinkSheet: Identifiable {
         let id = UUID()
         let link: OrganisationLink
     }
 
-    private var hasPersonalMac: Bool {
-        model.installations.contains { $0.kind == .personalMac }
-    }
-
     var body: some View {
-        NavigationStack {
-            List {
-                Section {
-                    ForEach(model.installations) { installation in
-                        NavigationLink(value: installation) {
-                            row(installation)
-                        }
-                        .swipeActions(edge: .leading, allowsFullSwipe: false) {
-                            Button {
-                                pushPreferencesFor = installation
-                            } label: {
-                                Label(String(localized: "pref_title", table: "PushPreferences"), systemImage: "bell.badge")
-                            }
-                            .tint(.blue)
-                        }
-                        .swipeActions(edge: .trailing, allowsFullSwipe: false) {
-                            Button(role: .destructive) {
-                                removing = installation
-                            } label: {
-                                Label("Remove", systemImage: "trash")
-                            }
-                        }
-                    }
-                    .onDelete { offsets in
-                        removing = offsets.first.map { model.installations[$0] }
-                    }
-                } footer: {
-                    Text("The number is what waits on you there; swipe left to remove an installation.")
-                }
-                Section {
-                    if !hasPersonalMac {
-                        Button {
-                            pairingMac = true
-                        } label: {
-                            Label("Pair a personal Mac", systemImage: "desktopcomputer")
-                        }
-                    }
+        Group {
+            if model.installations.isEmpty {
+                ContentUnavailableView {
+                    Label("Connect an Installation", systemImage: "qrcode.viewfinder")
+                } description: {
+                    Text("Sign in to an organisation's server, or scan a personal Mac's pairing QR code.")
+                } actions: {
                     Button {
-                        signInSheet = SignInSheet(flow: model.makeFlow())
+                        pairingMac = true
                     } label: {
+                        Label("Pair a personal Mac", systemImage: "desktopcomputer")
+                    }
+                    Button(action: signIn) {
                         Label("Sign in to an organisation", systemImage: "building")
                     }
-                } footer: {
-                    Text("A personal Mac is added by scanning the QR code it shows.")
                 }
-            }
-            .overlay {
-                if model.installations.isEmpty {
-                    ContentUnavailableView(
-                        "Connect an Installation",
-                        systemImage: "qrcode.viewfinder",
-                        description: Text("Sign in to an organisation's server, or scan a personal Mac's pairing QR code.")
-                    )
-                }
-            }
-            .navigationTitle("LumenBox")
-            .navigationDestination(for: InstallationConnection.self) { installation in
-                switch installation.kind {
-                case .personalMac:
-                    PersonalMacScreen(pushDelegate: pushDelegate)
-                case .organisation:
-                    InstallationScreen(installation: installation, pushDelegate: pushDelegate)
-                }
-            }
-            .sheet(isPresented: $pairingMac) {
-                NavigationStack {
-                    PersonalMacPairingScreen(flow: model.personal) {
-                        model.reload()
-                    }
-                }
-                .onDisappear { model.reload() }
-            }
-            .sheet(item: $signInSheet) { sheet in
-                NavigationStack {
-                    OrganisationSignInScreen(flow: sheet.flow, pairing: sheet.pairing) {
-                        model.reload()
-                    }
-                }
-                // A sheet's own: an alert of the view under a sheet is not shown while it is up,
-                // and a stale callback can arrive while the sign-in is still on its address step.
-                .staleSignInAlert($staleSignIn)
-            }
-            .sheet(item: $pushPreferencesFor) { connection in
-                NavigationStack {
-                    PushPreferencesScreen(connection: connection, store: model.store, pushDelegate: pushDelegate)
-                }
-            }
-            .sheet(item: $confirmingLink, onDismiss: {
-                if let link = handedOff {
-                    handedOff = nil
-                    signInSheet = opening(link)
-                }
-            }) { sheet in
-                NavigationStack {
-                    OrganisationLinkConfirmSheet(
-                        link: sheet.link,
-                        onCancel: {
-                            linkGate.cancel(sheet.link)
-                            confirmingLink = nil
-                        },
-                        onContinue: {
-                            if let confirmed = linkGate.continueToSignIn(sheet.link) {
-                                handedOff = confirmed
-                            }
-                            confirmingLink = nil
-                        }
-                    )
-                    .onDisappear {
-                        if handedOff == nil {
-                            linkGate.cancel(sheet.link)
-                        }
-                    }
-                }
-            }
-            .confirmationDialog(
-                removing.map { L10n.format("Remove %@?", $0.displayName) } ?? "",
-                isPresented: Binding(get: { removing != nil }, set: { if !$0 { removing = nil } }),
-                titleVisibility: .visible
-            ) {
-                Button("Remove", role: .destructive) {
-                    if let installation = removing {
-                        Task {
-                            await pushDelegate.prepareForRemoval(installation)
-                            model.signOut(installation)
-                        }
-                    }
-                }
-                Button("Cancel", role: .cancel) { removing = nil }
-            } message: {
-                // What goes, named, by what the installation is (`INV-2666`): a Mac is forgotten
-                // here and stays as it is; an organisation is signed out of.
-                Text(removing.map(RemovalCopy.message(for:)) ?? "")
-            }
-            .onAppear {
-                model.reload()
-            }
-            // The Mac is paired, gone, or what waits on it was read: the list follows.
-            .onChange(of: model.installations) { oldValue, newValue in
-                for removed in oldValue where !newValue.contains(where: {
-                    $0.id == removed.id && $0.connId == removed.connId
-                }) {
-                    Task { await pushDelegate.clearNotifications(connectionID: removed.connId) }
-                }
-            }
-            .onChange(of: model.personal.phase) { _, _ in
-                model.reload()
-                Task { await updatePushConnections() }
-            }
-            .onChange(of: model.personal.needsYouCount) { _, _ in
-                model.reload()
-            }
-            // With no sign-in sheet up, it is said from here.
-            .staleSignInAlert(Binding(
-                get: { staleSignIn && signInSheet == nil },
-                set: { if !$0 { staleSignIn = false } }
-            ))
-            .onOpenURL { url in
-                // `lumenbox://pair#server=…&code=…` and `lumenbox://org#server=…` are confirmed
-                // once before sign-in opens with that server; `lumenbox://pair#hostPub=…` opens
-                // personal Mac pairing, which asks on its own.
-                // The sign-in's own address while no sign-in waits for its browser is what is left
-                // of one that was given up: said, not ignored (`INV-2666`). While one waits, it is the
-                // sign-in's own to take — and a sheet still open on the address step, or after a
-                // failure, is not one waiting.
-                let waiting = signInSheet?.flow.phase.waitsForCallback == true
-                if SignInCallbackParser.arrival(of: url, signingIn: waiting) == .stale {
-                    staleSignIn = true
-                }
-                switch model.open(url) {
-                case .organisation(let link):
-                    handedOff = nil
-                    linkGate.offer(link)
-                    confirmingLink = LinkSheet(link: link)
-                case .personalMac(let link):
-                    pairingMac = true
-                    Task { await model.personal.scan(link) }
-                case nil:
-                    break
-                }
-            }
-            .task(id: model.installations.map { PushConnectionSyncIdentity($0) }) {
-                await updatePushConnections()
-            }
-            .alert(
-                String(localized: "push_cleanup_title", table: "PushPreferences"),
-                isPresented: Binding(
-                    get: { pushDelegate.cleanupWarningConnection != nil },
-                    set: { if !$0 { pushDelegate.cleanupWarningConnection = nil } }
-                )
-            ) {
-                Button("OK", role: .cancel) { pushDelegate.cleanupWarningConnection = nil }
-            } message: {
-                Text(String(localized: "push_cleanup_message", table: "PushPreferences"))
+            } else {
+                tabs
             }
         }
+        .sheet(isPresented: $pairingMac) {
+            NavigationStack {
+                PersonalMacPairingScreen(flow: model.personal) {
+                    model.reload()
+                }
+            }
+            .onDisappear { model.reload() }
+        }
+        .sheet(item: $signInSheet) { sheet in
+            NavigationStack {
+                OrganisationSignInScreen(flow: sheet.flow, pairing: sheet.pairing) {
+                    model.reload()
+                }
+            }
+            // A sheet's own: an alert of the view under a sheet is not shown while it is up,
+            // and a stale callback can arrive while the sign-in is still on its address step.
+            .staleSignInAlert($staleSignIn)
+        }
+        .sheet(item: $confirmingLink, onDismiss: {
+            if let link = handedOff {
+                handedOff = nil
+                signInSheet = opening(link)
+            }
+        }) { sheet in
+            NavigationStack {
+                OrganisationLinkConfirmSheet(
+                    link: sheet.link,
+                    onCancel: {
+                        linkGate.cancel(sheet.link)
+                        confirmingLink = nil
+                    },
+                    onContinue: {
+                        if let confirmed = linkGate.continueToSignIn(sheet.link) {
+                            handedOff = confirmed
+                        }
+                        confirmingLink = nil
+                    }
+                )
+                .onDisappear {
+                    if handedOff == nil {
+                        linkGate.cancel(sheet.link)
+                    }
+                }
+            }
+        }
+        .onAppear {
+            model.reload()
+        }
+        // The Mac is paired, gone, or what waits on it was read: the tabs follow.
+        .onChange(of: model.installations) { oldValue, newValue in
+            for removed in oldValue where !newValue.contains(where: {
+                $0.id == removed.id && $0.connId == removed.connId
+            }) {
+                Task { await pushDelegate.clearNotifications(connectionID: removed.connId) }
+            }
+        }
+        .onChange(of: model.personal.phase) { _, _ in
+            model.reload()
+            Task { await updatePushConnections() }
+        }
+        .onChange(of: model.personal.needsYouCount) { _, _ in
+            model.reload()
+        }
+        // With no sign-in sheet up, it is said from here.
+        .staleSignInAlert(Binding(
+            get: { staleSignIn && signInSheet == nil },
+            set: { if !$0 { staleSignIn = false } }
+        ))
+        .onOpenURL { url in
+            // `lumenbox://pair#server=…&code=…` and `lumenbox://org#server=…` are confirmed
+            // once before sign-in opens with that server; `lumenbox://pair#hostPub=…` opens
+            // personal Mac pairing, which asks on its own.
+            // The sign-in's own address while no sign-in waits for its browser is what is left
+            // of one that was given up: said, not ignored (`INV-2666`). While one waits, it is the
+            // sign-in's own to take — and a sheet still open on the address step, or after a
+            // failure, is not one waiting.
+            let waiting = signInSheet?.flow.phase.waitsForCallback == true
+            if SignInCallbackParser.arrival(of: url, signingIn: waiting) == .stale {
+                staleSignIn = true
+            }
+            switch model.open(url) {
+            case .organisation(let link):
+                handedOff = nil
+                linkGate.offer(link)
+                confirmingLink = LinkSheet(link: link)
+            case .personalMac(let link):
+                pairingMac = true
+                Task { await model.personal.scan(link) }
+            case nil:
+                break
+            }
+        }
+        .task(id: model.installations.map { PushConnectionSyncIdentity($0) }) {
+            await updatePushConnections()
+        }
+        // The badge is what waits across every installation, while the app is open (`INV-2697`);
+        // a push in the meantime could say only its own installation's share.
+        .task(id: model.needsYouBox.count) { await model.syncBadge() }
+        .onChange(of: scenePhase) { _, phase in
+            if phase == .active { Task { await model.syncBadge() } }
+        }
+        .alert(
+            String(localized: "push_cleanup_title", table: "PushPreferences"),
+            isPresented: Binding(
+                get: { pushDelegate.cleanupWarningConnection != nil },
+                set: { if !$0 { pushDelegate.cleanupWarningConnection = nil } }
+            )
+        ) {
+            Button("OK", role: .cancel) { pushDelegate.cleanupWarningConnection = nil }
+        } message: {
+            Text(String(localized: "push_cleanup_message", table: "PushPreferences"))
+        }
+    }
+
+    private var tabs: some View {
+        TabView(selection: $tab) {
+            NavigationStack {
+                RosterScreen { entry in
+                    openMatters(on: entry)
+                }
+            }
+            .tabItem {
+                Label("Conversations", systemImage: "bubble.left.and.bubble.right")
+            }
+            .tag(Tab.conversations)
+
+            NavigationStack {
+                MattersScreen(segment: $matters, locating: $locating, pushDelegate: pushDelegate)
+            }
+            .tabItem {
+                Label("Matters", systemImage: "tray.2")
+            }
+            .tag(Tab.matters)
+
+            NavigationStack {
+                MeScreen(pushDelegate: pushDelegate, pairingMac: $pairingMac, signIn: signIn)
+            }
+            .tabItem {
+                Label("Me", systemImage: "person.crop.circle")
+            }
+            .tag(Tab.me)
+        }
+        .onChange(of: tab) { _, tab in
+            // Something waits: the tab opens on it, as on the Mac it is one step away.
+            if tab == .matters, model.needsYouBox.isWaiting { matters = .needsYou }
+        }
+    }
+
+    /// The box on the first screen was tapped: 事 opens on what waits, finding the item when one
+    /// was named — in the installation it waits in, which becomes the one shown.
+    private func openMatters(on entry: NeedsYouBox.Entry?) {
+        if let entry {
+            model.selectInstallation(entry.installationId)
+            locating = NeedsYouLocate(installationId: entry.installationId, itemId: entry.item.id)
+        }
+        matters = .needsYou
+        tab = .matters
+    }
+
+    private func signIn() {
+        signInSheet = SignInSheet(flow: model.makeFlow())
     }
 
     private func updatePushConnections() async {
@@ -302,53 +296,6 @@ struct InstallationsRootView: View {
         var sheet = SignInSheet(flow: model.makeFlow(initialAddress: link.serverOrigin.absoluteString))
         if case .pairing(let offer) = link { sheet.pairing = offer }
         return sheet
-    }
-
-    /// An installation as the list shows it (`docs/95 §4`, `docs/110 §0.2`): its name, how it is
-    /// reached, and only the number of what waits there — never what.
-    private func row(_ installation: InstallationConnection) -> some View {
-        HStack(spacing: 10) {
-            VStack(alignment: .leading, spacing: 2) {
-                Text(installation.displayName)
-                Text(status(installation))
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-            }
-            Spacer(minLength: 0)
-            if installation.needsYouCount > 0 {
-                Text(installation.needsYouCount.formatted())
-                    .font(.caption.weight(.semibold))
-                    .monospacedDigit()
-                    .padding(.horizontal, 8)
-                    .padding(.vertical, 3)
-                    .background(.fill.tertiary, in: Capsule())
-                    .accessibilityLabel(L10n.format("%lld waiting", installation.needsYouCount))
-            }
-        }
-    }
-
-    private func status(_ installation: InstallationConnection) -> String {
-        if installation.kind == .organisation {
-            return installation.serverOriginOrRelayURL
-        }
-        switch model.personal.phase {
-        case .online(let path):
-            return path == .direct
-                ? String(localized: "Personal Mac · connected on its network")
-                : String(localized: "Personal Mac · connected through the relay")
-        case .sleeping(let lastSeenAt, _):
-            return L10n.format("Personal Mac · asleep, last seen %@", relative(lastSeenAt))
-        case .reconnecting(let lastSeenAt):
-            return lastSeenAt.map { L10n.format("Personal Mac · reaching it again, last seen %@", relative($0)) }
-                ?? String(localized: "Personal Mac · reaching it again")
-        case .scanning, .confirming, .pairing:
-            return "Personal Mac"
-        }
-    }
-
-    private func relative(_ iso: String) -> String {
-        guard let date = APITime.parse(iso) else { return iso }
-        return date.formatted(.relative(presentation: .named))
     }
 }
 

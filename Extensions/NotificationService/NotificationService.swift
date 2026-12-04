@@ -168,6 +168,11 @@ private final class NotificationServiceCompletion: @unchecked Sendable {
         let content = (fallback.mutableCopy() as? UNMutableNotificationContent) ?? UNMutableNotificationContent()
         content.title = resolved.title
         content.body = resolved.body
+        // That one installation's share of what waits; the app counts every installation while it
+        // is open (`INV-2697`).
+        if let badge = resolved.badge {
+            content.badge = NSNumber(value: badge)
+        }
         return content
     }
 

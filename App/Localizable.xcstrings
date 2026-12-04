@@ -12,6 +12,17 @@
         }
       }
     },
+    "%@ cannot be reached, so what waits there is not counted.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "连不上「%@」，它的事没算进来。"
+          }
+        }
+      }
+    },
     "%@ · %lld×%lld": {
       "localizations": {
         "zh-Hans": {
@@ -40,17 +51,6 @@
           "stringUnit": {
             "state": "translated",
             "value": "此列还有 %lld 项"
-          }
-        }
-      }
-    },
-    "%lld not read yet": {
-      "extractionState": "manual",
-      "localizations": {
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "%lld 条还没读到"
           }
         }
       }
@@ -126,7 +126,18 @@
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "Agent：%@"
+            "value": "智能体：%@"
+          }
+        }
+      }
+    },
+    "All teams": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "全部团队"
           }
         }
       }
@@ -186,6 +197,17 @@
         }
       }
     },
+    "And %lld more": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "还有 %lld 条"
+          }
+        }
+      }
+    },
     "Another answer is still on its way. Wait for it, then try again.": {
       "extractionState": "manual",
       "localizations": {
@@ -215,17 +237,6 @@
           "stringUnit": {
             "state": "translated",
             "value": "回答…"
-          }
-        }
-      }
-    },
-    "Approve, answer and decide from here; a high-risk answer asks for Face ID first.": {
-      "extractionState": "manual",
-      "localizations": {
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "在这里批准、回答和决定；高风险的回答会先要求面容 ID 验证。"
           }
         }
       }
@@ -618,17 +629,6 @@
         }
       }
     },
-    "Could not read the conversations": {
-      "extractionState": "manual",
-      "localizations": {
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "无法读取对话列表"
-          }
-        }
-      }
-    },
     "Could not read the desktop stream. Select Watch to reconnect.": {
       "localizations": {
         "zh-Hans": {
@@ -920,6 +920,17 @@
         }
       }
     },
+    "Has a desktop to watch": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "有可观看的桌面"
+          }
+        }
+      }
+    },
     "Hide the steps": {
       "extractionState": "manual",
       "localizations": {
@@ -931,6 +942,17 @@
         }
       }
     },
+    "Idle": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "空闲"
+          }
+        }
+      }
+    },
     "Images can be at most %@. Choose a smaller one.": {
       "extractionState": "manual",
       "localizations": {
@@ -938,6 +960,17 @@
           "stringUnit": {
             "state": "translated",
             "value": "图片最大 %@，请换一张小一点的。"
+          }
+        }
+      }
+    },
+    "Installations": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "安装"
           }
         }
       }
@@ -1029,6 +1062,28 @@
         }
       }
     },
+    "Matters": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "事"
+          }
+        }
+      }
+    },
+    "Me": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "我"
+          }
+        }
+      }
+    },
     "Message": {
       "extractionState": "manual",
       "localizations": {
@@ -1079,18 +1134,18 @@
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "待你处理 · %lld"
+            "value": "需要你 · %lld"
           }
         }
       }
     },
-    "Needs your decision": {
+    "Needs you · %lld+": {
       "extractionState": "manual",
       "localizations": {
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "需要你决定"
+            "value": "需要你 · %lld+"
           }
         }
       }
@@ -1112,6 +1167,17 @@
           "stringUnit": {
             "state": "translated",
             "value": "暂无可用智能体"
+          }
+        }
+      }
+    },
+    "No agents on this team": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "这个团队里没有智能体"
           }
         }
       }
@@ -1138,7 +1204,7 @@
         }
       }
     },
-    "No conversations yet": {
+    "No conversation yet": {
       "extractionState": "manual",
       "localizations": {
         "zh-Hans": {
@@ -1277,17 +1343,6 @@
         }
       }
     },
-    "Nothing is waiting.": {
-      "extractionState": "manual",
-      "localizations": {
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "没有待处理的事项。"
-          }
-        }
-      }
-    },
     "Nothing on the board": {
       "extractionState": "manual",
       "localizations": {
@@ -1295,6 +1350,17 @@
           "stringUnit": {
             "state": "translated",
             "value": "看板上还没有内容"
+          }
+        }
+      }
+    },
+    "Nothing waits on you": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "没有事等你"
           }
         }
       }
@@ -1317,6 +1383,17 @@
           "stringUnit": {
             "state": "translated",
             "value": "还没有。"
+          }
+        }
+      }
+    },
+    "Notifications": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "通知"
           }
         }
       }
@@ -1548,6 +1625,83 @@
           "stringUnit": {
             "state": "translated",
             "value": "照片"
+          }
+        }
+      }
+    },
+    "Please answer": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "请回答"
+          }
+        }
+      }
+    },
+    "Please confirm": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "请确认"
+          }
+        }
+      }
+    },
+    "Please confirm sending": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "请确认发送"
+          }
+        }
+      }
+    },
+    "Please decide": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "请决定"
+          }
+        }
+      }
+    },
+    "Please look": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "请看一下"
+          }
+        }
+      }
+    },
+    "Please provide": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "请提供"
+          }
+        }
+      }
+    },
+    "Please review": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "请验收"
           }
         }
       }
@@ -2087,7 +2241,7 @@
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "有新内容"
+            "value": "有新动态"
           }
         }
       }
@@ -2132,6 +2286,17 @@
           "stringUnit": {
             "state": "translated",
             "value": "停止并附加"
+          }
+        }
+      }
+    },
+    "Tasks": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "任务"
           }
         }
       }
@@ -2520,6 +2685,17 @@
         }
       }
     },
+    "There are no agents in this installation yet. Create one on the Mac.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "这个安装里还没有智能体。在 Mac 上建一个。"
+          }
+        }
+      }
+    },
     "Thinking…": {
       "extractionState": "manual",
       "localizations": {
@@ -2806,17 +2982,6 @@
         }
       }
     },
-    "To know": {
-      "extractionState": "manual",
-      "localizations": {
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "供你了解"
-          }
-        }
-      }
-    },
     "To: %@": {
       "extractionState": "manual",
       "localizations": {
@@ -2960,6 +3125,83 @@
         }
       }
     },
+    "Waiting for you": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "等你处理"
+          }
+        }
+      }
+    },
+    "Waiting for you to confirm sending": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "等你确认发送"
+          }
+        }
+      }
+    },
+    "Waiting for you to provide": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "等你提供"
+          }
+        }
+      }
+    },
+    "Waiting for your answer": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "等你回答"
+          }
+        }
+      }
+    },
+    "Waiting for your confirmation": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "等你确认"
+          }
+        }
+      }
+    },
+    "Waiting for your decision": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "等你决定"
+          }
+        }
+      }
+    },
+    "Waiting for your review": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "等你验收"
+          }
+        }
+      }
+    },
     "Waits on you": {
       "extractionState": "manual",
       "localizations": {
@@ -3012,24 +3254,13 @@
         }
       }
     },
-    "What is said to the agent on the Mac or the page shows here.": {
-      "extractionState": "manual",
-      "localizations": {
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "在 Mac 或网页上对智能体说的话会显示在这里。"
-          }
-        }
-      }
-    },
     "What the agent is told (optional)": {
       "extractionState": "manual",
       "localizations": {
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "告诉 Agent 的话（可选）"
+            "value": "告诉智能体的话（可选）"
           }
         }
       }
@@ -3096,6 +3327,28 @@
           "stringUnit": {
             "state": "translated",
             "value": "交给智能体的工作会显示在这里。"
+          }
+        }
+      }
+    },
+    "Working": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "正在干活"
+          }
+        }
+      }
+    },
+    "Working on %lld things": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "正在做 %lld 件事"
           }
         }
       }
