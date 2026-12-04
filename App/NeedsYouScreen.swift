@@ -44,6 +44,9 @@ struct NeedsYouScreen: View {
     /// An installation's conversations, as this phone holds them: where an item's answer goes
     /// decides where its row goes (`NeedsYouOpening`).
     let conversations: (NeedsYouSource) -> [Conversation]
+    /// The same, read first when they are not at hand. The list is every installation's, and only
+    /// the installation shown has its conversations read by the first screen.
+    let ensureConversations: (NeedsYouSource) async -> Void
     /// A row was tapped for an item settled in a conversation: the person is taken there, and the
     /// conversation's dock finds the item.
     let openConversation: (_ installationId: String, _ conversationId: String, _ itemId: String) -> Void
@@ -102,6 +105,12 @@ struct NeedsYouScreen: View {
                 queuedFelt = flows.reduce(0) { $0 + $1.queued }
                 await load()
                 keepTheMark()
+                // Where a row goes depends on it; nothing is waited on for the list itself.
+                await withTaskGroup(of: Void.self) { group in
+                    for source in sources {
+                        group.addTask { await ensureConversations(source) }
+                    }
+                }
             }
             .refreshable { await load() }
             .onChange(of: locating) { _, _ in keepTheMark() }
@@ -298,8 +307,16 @@ struct NeedsYouScreen: View {
     }
 
     /// A row was tapped: it goes where its item is settled (`NeedsYouOpening`), or opens where it
-    /// lies when it is settled nowhere else.
+    /// lies when it is settled nowhere else. Where it is settled is asked once the installation's
+    /// conversations are at hand — an item is not opened in its row for their not having been read.
     private func tap(_ entry: NeedsYouBox.Entry, in source: NeedsYouSource) {
+        Task {
+            await ensureConversations(source)
+            open(entry, in: source)
+        }
+    }
+
+    private func open(_ entry: NeedsYouBox.Entry, in source: NeedsYouSource) {
         switch NeedsYouOpening.of(entry.item, in: conversations(source)) {
         case .conversation(let conversationId):
             openConversation(entry.installationId, conversationId, entry.item.id)

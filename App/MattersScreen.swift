@@ -34,6 +34,13 @@ struct MattersScreen: View {
                     sources: model.needsYouSources,
                     locating: $locating,
                     conversations: { model.conversations(for: $0.installation).conversations },
+                    ensureConversations: { source in
+                        let list = model.conversations(for: source.installation)
+                        // Only where something waits whose way on depends on it.
+                        guard list.phase != .ready,
+                              source.flow.items.contains(where: { $0.agentId != nil || $0.conversationId != nil }) else { return }
+                        await list.load()
+                    },
                     openConversation: openConversation,
                     openTask: { installationId, workId in
                         openingTask = TaskRoute(installationId: installationId, workId: workId)
