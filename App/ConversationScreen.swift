@@ -114,9 +114,11 @@ struct ConversationScreen: View {
     @State private var toLocate: String?
     /// The card just found is marked for a moment, then is only a card again.
     @State private var dockMarked = false
-    /// Whether the composer has the keyboard. With it up, the words have the room: the dock is
-    /// one line and the bar of the agent's work is put away (`NeedDockLayout`).
+    /// Whether the composer has the keyboard, and whether the search field has it. With either
+    /// up, the words have the room: the dock is one line and the bar of the agent's work is put
+    /// away (`NeedDockLayout`).
     @FocusState private var composing: Bool
+    @FocusState private var searchFocused: Bool
     /// The height on show, as an open card is measured against it (`NeedDockLayout.openAtMost`).
     @State private var pageHeight: CGFloat = 0
     /// A task named in the words was tapped: its page opens here.
@@ -191,9 +193,12 @@ struct ConversationScreen: View {
         agentId.map { NeedDock.entries(for: $0, of: inbox?.items ?? []) } ?? []
     }
 
+    /// The keyboard is on screen: the composer's or the search field's.
+    private var keyboardUp: Bool { composing || searchFocused }
+
     /// How the dock, the bar at the top and the composer stand (`NeedDockLayout`).
     private var dockLayout: NeedDockLayout.Layout {
-        NeedDockLayout.resolve(waiting: dockEntries.count, opened: dock.isOpen, keyboardUp: composing)
+        NeedDockLayout.resolve(waiting: dockEntries.count, opened: dock.isOpen, keyboardUp: keyboardUp)
     }
 
     /// Nothing can be asked of the installation now: a personal Mac asleep or away, or a
@@ -584,6 +589,7 @@ struct ConversationScreen: View {
                 .foregroundStyle(.secondary)
             TextField("Search this conversation", text: $query)
                 .textFieldStyle(.roundedBorder)
+                .focused($searchFocused)
                 .autocorrectionDisabled()
                 .onChange(of: query) { _, _ in searchIndex = nil }
             // Which match is current, of how many: figures only, the same in every language.
@@ -642,7 +648,7 @@ struct ConversationScreen: View {
             entries: dockEntries,
             state: dock,
             inbox: inbox,
-            keyboardUp: composing,
+            keyboardUp: keyboardUp,
             openAtMost: NeedDockLayout.openAtMost(visibleHeight: pageHeight),
             readOnly: dockReadOnly,
             toLocate: $toLocate,
@@ -682,10 +688,12 @@ struct ConversationScreen: View {
     // MARK: - The composer
 
     private var composer: some View {
-        // An open card has the room: the composer is one line while it is (`NeedDockLayout`).
+        // An open card has the room: the composer's field is one line while it is
+        // (`NeedDockLayout`). What the composer holds stays where the person can see it — the
+        // files Send will send, a recording under way — and can be taken back from there.
         let oneLine = dockLayout.composerOneLine
         return VStack(alignment: .leading, spacing: 6) {
-            if !oneLine, !attachments.isEmpty {
+            if !attachments.isEmpty {
                 ScrollView(.horizontal, showsIndicators: false) {
                     HStack {
                         ForEach(attachments) { upload in
@@ -707,20 +715,20 @@ struct ConversationScreen: View {
                     }
                 }
             }
-            if !oneLine, uploadingCount > 0 {
+            if uploadingCount > 0 {
                 ProgressView("Uploading…")
             }
-            if !oneLine, let uploadProblem {
+            if let uploadProblem {
                 uploadProblemText(uploadProblem)
                     .font(.caption)
                     .foregroundStyle(.red)
             }
-            if !oneLine, let problem {
+            if let problem {
                 problem.message
                     .font(.caption)
                     .foregroundStyle(.red)
             }
-            if !oneLine, voice.recording {
+            if voice.recording {
                 HStack {
                     Label("Recording…", systemImage: "mic.fill")
                         .foregroundStyle(.red)
@@ -1190,8 +1198,9 @@ struct ComposerLines: ViewModifier {
 
 extension View {
     /// What a conversation page opens onto (`INV-2698`): a task named in the words goes to its
-    /// page — the address is this app's own, and is never handed to the system; the bar at the top
-    /// opens the agent's unfinished work; a file the agent sent opens whole in the system's preview.
+    /// page — the address is this app's own, and is never handed to the system: a task the agent's
+    /// work has opens here, one it does not have goes nowhere; the bar at the top opens the agent's
+    /// unfinished work; a file the agent sent opens whole in the system's preview.
     func conversationOpenings(
         work: [Work],
         board: BoardFlow?,
@@ -1202,11 +1211,14 @@ extension View {
         previewProblem: Binding<InstallationProblem?>
     ) -> some View {
         environment(\.openURL, OpenURLAction { url in
-            guard let id = AgentWork.workId(at: url), work.contains(where: { $0.id == id }) else {
-                return .systemAction
+            if AgentWork.isTaskAddress(url) {
+                if let id = AgentWork.workId(at: url), work.contains(where: { $0.id == id }) {
+                    openedWork.wrappedValue = WorkRoute(id: id)
+                }
+                return .handled
             }
-            openedWork.wrappedValue = WorkRoute(id: id)
-            return .handled
+            // The agent's own links go where they wrote.
+            return .systemAction
         })
         .navigationDestination(item: openedWork) { route in
             if let work = work.first(where: { $0.id == route.id }), let board {
@@ -1256,7 +1268,11 @@ struct AttachmentCard: View {
 
     var body: some View {
         if let deliverable, let load, AgentWork.showsInline(name: name, sizeBytes: deliverable.sizeBytes) {
+            // The card is the deliverable's, not the name's: a newer deliverable handed over under
+            // the same name is another card, with its own image — never one file's image opening
+            // another's.
             InlineImageCard(deliverable: deliverable, load: load, open: open)
+                .id(deliverable.id)
         } else if let deliverable {
             Button(action: open) {
                 AttachmentCardShape(name: name, sizeBytes: deliverable.sizeBytes)

@@ -30,6 +30,9 @@ public final class RosterFlow {
     public private(set) var agentWork: [String: [Work]] = [:]
     /// The agent whose work is read again with the roster: the one whose conversation is on screen.
     private var followed: String?
+    /// Which reading of an agent's work stands (`loadWork`), by agent: one asked for by an earlier
+    /// call is dropped, so a slower older reading never writes over a newer one.
+    private var workGenerations: [String: Int] = [:]
     /// Which reading stands (`load()`): a page asked for by an earlier one is dropped.
     private var generation = 0
 
@@ -140,22 +143,28 @@ public final class RosterFlow {
 
     /// One agent's work across its pages, every state, most recently changed first, kept for next
     /// time. With nothing to reach, or a reading that did not go through, what was read before
-    /// stands; an installation gone takes it along.
+    /// stands; an installation gone takes it along. Two readings of one agent's work may be under
+    /// way at once (the conversation's and one the roster's changes asked for): only the latest
+    /// asked for is kept, whichever answers first.
     public func loadWork(agentId: String) async {
         if agentWork[agentId] == nil {
             agentWork[agentId] = cachedWork(agentId: agentId)
         }
+        workGenerations[agentId, default: 0] += 1
+        let asked = workGenerations[agentId]
         guard let transport = try? await transportProvider() else { return }
         do {
             let read = try await everyPage(of: transport, list: "/api/v1/work", filter: "agentId=\(InboxFlow.component(agentId))") { page in
                 let work = try JSONDecoder().decode(WorkPage.self, from: page)
                 return (work.items.map(\.id), work.items, work.nextCursor)
             }
+            guard workGenerations[agentId] == asked else { return }
             agentWork[agentId] = read
             if let offline = try? store.offlineStore(forConnectionId: connectionId) {
                 try? offline.put(read, table: "roster", key: "work:" + agentId)
             }
         } catch let problem as InstallationProblem where problem == .accessRemoved {
+            guard workGenerations[agentId] == asked else { return }
             agentWork[agentId] = nil
             if let offline = try? store.offlineStore(forConnectionId: connectionId) {
                 try? offline.put([Work](), table: "roster", key: "work:" + agentId)

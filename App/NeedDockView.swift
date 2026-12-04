@@ -125,7 +125,9 @@ struct NeedDockView: View {
             }
         }
         .animation(.easeInOut(duration: 0.2), value: layout.dock)
-        .onChange(of: entries.map(\.id), initial: true) { _, _ in
+        // Any change to the items, not only to which there are: an item whose `actions` or
+        // deadline changed is another card, and the one on is read again where it stands.
+        .onChange(of: entries, initial: true) { _, _ in
             takeYourPlace(entries)
         }
         .sheet(item: $editing) { editing in
@@ -304,10 +306,12 @@ struct NeedDockView: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: 10) {
                     factsRow(item)
-                    InboxItemBody(item: item)
-                    if !NeedDock.offers(of: item).isEmpty {
+                    // Always the one line a person can act on — all an item with nothing to do
+                    // from here has, and worth reading before one that has.
+                    if !item.detail.isEmpty {
                         Text(item.detail)
                     }
+                    InboxItemBody(item: item)
                     if let failure, failure.itemId == item.id {
                         failure.problem.message
                             .font(.footnote)
@@ -724,7 +728,8 @@ struct InlineImageCard: View {
                 image = known
                 return
             }
-            guard let file = try? await load(deliverable), let drawn = Self.thumbnail(file.data) else { return }
+            guard let file = try? await load(deliverable), !Task.isCancelled,
+                  let drawn = Self.thumbnail(file.data), !Task.isCancelled else { return }
             Self.drawn.setObject(drawn, forKey: deliverable.id as NSString)
             image = drawn
         }

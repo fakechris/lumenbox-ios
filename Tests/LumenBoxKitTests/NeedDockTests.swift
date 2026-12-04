@@ -21,6 +21,8 @@ struct NeedDockTests {
         var refused: Set<String> = []
         var work: [(items: [Work], next: String?)] = []
         var doing: [Work] = []
+        /// Holds the next first page of one agent's work until the test lets it go.
+        var holdNextWork: Gate?
 
         func send(_ request: TransportRequest) async throws -> TransportResponse {
             lock.withLock { asked.append(request.method + " " + request.path) }
@@ -36,8 +38,12 @@ struct NeedDockTests {
                 let cursor = URLComponents(string: "https://box.example" + p)?.queryItems?.first { $0.name == "cursor" }?.value
                 // The cursor names what is behind the page that gave it.
                 let index = cursor.flatMap { named in work.firstIndex { $0.next == named } }.map { $0 + 1 } ?? 0
-                guard work.indices.contains(index) else { return try ok(WorkPage(items: [])) }
-                return try ok(WorkPage(items: work[index].items, nextCursor: work[index].next))
+                let page = WorkPage(items: work.indices.contains(index) ? work[index].items : [], nextCursor: work.indices.contains(index) ? work[index].next : nil)
+                // Answered from the work as it stood when it was asked, however long it is held.
+                if cursor == nil, let gate = lock.withLock({ let held = holdNextWork; holdNextWork = nil; return held }) {
+                    await gate.wait()
+                }
+                return try ok(page)
             case ("POST", let p) where p.hasPrefix("/api/v1/inbox/") && p.hasSuffix("/answer"):
                 let id = String(p.dropFirst("/api/v1/inbox/".count).dropLast("/answer".count))
                 if refused.contains(id) {
@@ -66,6 +72,23 @@ struct NeedDockTests {
         }
     }
 
+    /// Holds what reaches it until the test opens it.
+    private actor Gate {
+        private var held: [CheckedContinuation<Void, Never>] = []
+        private var open = false
+
+        func wait() async {
+            if open { return }
+            await withCheckedContinuation { held.append($0) }
+        }
+
+        func release() {
+            open = true
+            held.forEach { $0.resume() }
+            held = []
+        }
+    }
+
     private struct World {
         let server: Server
         let store: InstallationStore
@@ -73,6 +96,13 @@ struct NeedDockTests {
     }
 
     private let agent = "ada"
+
+    /// Lets the main actor turn for a while, until what is waited for has happened.
+    private func until(_ happened: () -> Bool) async {
+        for _ in 0..<300 where !happened() {
+            try? await Task.sleep(for: .milliseconds(10))
+        }
+    }
 
     private func makeWorld() throws -> World {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
@@ -477,6 +507,10 @@ struct NeedDockTests {
         #expect(AgentWork.workId(at: address!) == "task_9x")
         #expect(AgentWork.workId(at: URL(string: "task:///work/")!) == nil)
         #expect(AgentWork.workId(at: URL(string: "https://example.invalid/work/t1")!) == nil)
+        // This app's own scheme is known by itself, whatever it names — one an agent wrote too.
+        #expect(AgentWork.isTaskAddress(URL(string: "task:///work/t1")!))
+        #expect(AgentWork.isTaskAddress(URL(string: "task:///nowhere")!))
+        #expect(!AgentWork.isTaskAddress(URL(string: "https://example.invalid/work/t1")!))
     }
 
     @Test("One agent's work is read across its pages, every state, and kept for next time; the agent followed has it read again with the roster")
@@ -507,6 +541,45 @@ struct NeedDockTests {
     }
 
     /// Where the words link, in order.
+    @Test("Two readings of one agent's work under way at once: only the latest asked for is kept, and written down, whichever answers first")
+    func overlappingReadings() async throws {
+        let world = try makeWorld()
+        defer { remove(world) }
+        let server = world.server
+        let roster = makeRoster(world)
+        let gate = Gate()
+        server.holdNextWork = gate
+        server.work = [(items: [card("t-old", state: .doing)], next: nil)]
+        let older = Task { await roster.loadWork(agentId: agent) }
+        await until { server.paths.contains { $0.hasPrefix("GET /api/v1/work?agentId=") } }
+
+        // Asked for again before the first answered, with the work since ended.
+        server.work = [(items: [card("t-old", state: .done)], next: nil)]
+        await roster.loadWork(agentId: agent)
+        #expect(roster.agentWork[agent]?.map(\.state) == [.known(.done)])
+
+        // The older reading answers now: it is not this agent's work any more, and says nothing.
+        await gate.release()
+        await older.value
+        #expect(roster.agentWork[agent]?.map(\.state) == [.known(.done)])
+        #expect(makeRoster(world).cachedWork(agentId: agent).map(\.state) == [.known(.done)])
+    }
+
+    @Test("A record is later than another by the time the server wrote it; one whose time cannot be read is not later than one whose can")
+    func laterRecords() {
+        func record(_ id: String, at updatedAt: String) -> Work {
+            Work(id: id, title: id, state: .known(.open), topLevelId: id, agentId: agent, waitsOnMe: false, deliverableIds: [], createdAt: "", updatedAt: updatedAt)
+        }
+        let earlier = record("earlier", at: "2026-12-04T10:00:00Z")
+        #expect(AgentWork.isLater(record("later", at: "2026-12-04T10:00:01Z"), than: earlier))
+        #expect(!AgentWork.isLater(record("same", at: "2026-12-04T10:00:00Z"), than: earlier))
+        #expect(!AgentWork.isLater(record("earlier", at: "2026-12-04T10:00:00Z"), than: record("later", at: "2026-12-04T10:00:01Z")))
+        #expect(AgentWork.isLater(earlier, than: record("unreadable", at: "yesterday")))
+        #expect(!AgentWork.isLater(record("unreadable", at: "yesterday"), than: earlier))
+        #expect(AgentWork.isLater(record("unreadable", at: "today"), than: record("unreadable", at: "yesterday")))
+        #expect(!AgentWork.isLater(record("same", at: ""), than: record("same", at: "")))
+    }
+
     private func links(in words: AttributedString) -> [String] {
         words.runs.compactMap { $0.link?.absoluteString }
     }

@@ -110,6 +110,12 @@ public enum AgentWork {
         return URL(string: "task:///work/" + named)
     }
 
+    /// Whether an address is this app's own for a task — one `address(of:)` made, or one an agent
+    /// wrote in its words: either way it is never handed to the system.
+    public static func isTaskAddress(_ url: URL) -> Bool {
+        url.scheme == "task"
+    }
+
     /// The id an address of `address(of:)` names, when it is one.
     public static func workId(at url: URL) -> String? {
         guard url.scheme == "task" else { return nil }
@@ -117,6 +123,19 @@ public enum AgentWork {
         guard url.path.hasPrefix(prefix) else { return nil }
         let id = String(url.path.dropFirst(prefix.count))
         return id.isEmpty ? nil : id
+    }
+
+    /// Whether one record of a piece of work says a later moment than another: by `updatedAt`,
+    /// as the server writes them. A record whose time cannot be read is not later than one whose
+    /// can; where neither can, the same text is the same moment and different text is later.
+    public static func isLater(_ record: Work, than other: Work) -> Bool {
+        if let written = APITime.parse(record.updatedAt) {
+            guard let kept = APITime.parse(other.updatedAt) else { return true }
+            return written > kept
+        }
+        // This record's time cannot be read: it is not later than one whose can.
+        guard APITime.parse(other.updatedAt) == nil else { return false }
+        return record.updatedAt != other.updatedAt
     }
 
     /// The words with every task they name a link to it. Code is left as it is written, and a link

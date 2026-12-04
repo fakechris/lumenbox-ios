@@ -201,7 +201,12 @@ struct WorkScreen: View {
         }
         .navigationTitle(shown.title)
         .navigationBarTitleDisplayMode(.inline)
-        .task { current = await board.card(work.id) }
+        // Only a record that says a later moment than the one this page was opened with: the
+        // board's list may hold an older one than the roster gave (`AgentWork.isLater`).
+        .task {
+            guard let read = await board.card(work.id), AgentWork.isLater(read, than: work) else { return }
+            current = read
+        }
         .sheet(item: $preview) { file in
             QuickLookPreview(file: file)
                 .ignoresSafeArea()
