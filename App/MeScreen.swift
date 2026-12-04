@@ -136,7 +136,7 @@ struct MeScreen: View {
             return lastSeenAt.map { L10n.format("Personal Mac · reaching it again, last seen %@", relative($0)) }
                 ?? String(localized: "Personal Mac · reaching it again")
         case .scanning, .confirming, .pairing:
-            return "Personal Mac"
+            return String(localized: "Personal Mac")
         }
     }
 

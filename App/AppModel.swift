@@ -218,6 +218,8 @@ final class AppModel {
         // list was read (`INV-2664`).
         let connectionId = connection.id
         flow.onCountChange = { [weak self] count in self?.needsYouCountChanged(connectionId, count) }
+        // Every inbox made here is counted across installations (`needsYouBox`), so it is read whole.
+        flow.readsBehindFirstPage = true
         inboxes[key] = flow
         return flow
     }

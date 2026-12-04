@@ -69,6 +69,12 @@ public final class InboxFlow {
     /// installations shows it, whether the list was read from its own screen or kept current from
     /// the installation's changes (`ConversationsFlow.keepInboxCurrent`, `INV-2664`).
     public var onCountChange: (@MainActor (_ count: Int) -> Void)?
+    /// Whether a reading of the list goes on behind its first page (`load()`). What waits is
+    /// counted across installations (`NeedsYouBox`, `INV-2697`), and the badge on the icon with it;
+    /// a count of one page alone would be short. A list read this way holds every page it is given.
+    public var readsBehindFirstPage = false
+    /// The most pages one reading goes on behind the first: a list longer than this is left as read.
+    private static let pagesBehindFirst = 40
     /// The answers whose request is on its way (`act`), by `clientMessageId`: the queue already
     /// holds them, and `flushQueued` leaves them to the request that has them.
     private var inFlight: Set<String> = []
@@ -141,6 +147,7 @@ public final class InboxFlow {
             nextCursor = page.nextCursor
             phase = .ready
             remember()
+            if readsBehindFirstPage { await readBehindFirstPage(asked) }
         } catch let problem as Problem {
             guard asked == generation else { return }
             failedRead(problem)
@@ -167,6 +174,18 @@ public final class InboxFlow {
             items: NeedsYouOrdering.sorted(items),
             reach: reach
         )
+    }
+
+    /// The pages behind the first, in turn: until a page says there is no next, a cursor comes
+    /// round again, or another reading of the list began since. One that did not go through is left
+    /// for the next reading — what was read shows, and the cursor still names the page to ask for.
+    private func readBehindFirstPage(_ asked: Int) async {
+        var cursors = Set<String>()
+        var pages = 0
+        while asked == generation, let cursor = nextCursor, cursors.insert(cursor).inserted, pages < Self.pagesBehindFirst {
+            pages += 1
+            await loadMore()
+        }
     }
 
     /// The next page, when the last one said there is one. What cannot be read now can be asked

@@ -41,9 +41,8 @@ struct AgentConversationScreen: View {
         return list.conversations
             .filter { $0.agentId == agentId }
             .sorted { lhs, rhs in
-                if lhs.kind != rhs.kind {
-                    return lhs.kind == .known(.main)
-                }
+                let own = lhs.kind == .known(.main)
+                if own != (rhs.kind == .known(.main)) { return own }
                 return (lhs.updatedAt ?? "") > (rhs.updatedAt ?? "")
             }
     }

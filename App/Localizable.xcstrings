@@ -12,6 +12,17 @@
         }
       }
     },
+    "%@ cannot be reached, so what waits there is not counted.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "连不上「%@」，它的事没算进来。"
+          }
+        }
+      }
+    },
     "%@ · %lld×%lld": {
       "localizations": {
         "zh-Hans": {
@@ -40,17 +51,6 @@
           "stringUnit": {
             "state": "translated",
             "value": "此列还有 %lld 项"
-          }
-        }
-      }
-    },
-    "%lld more installations cannot be reached, so what waits there is not counted.": {
-      "extractionState": "manual",
-      "localizations": {
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "还有 %lld 个安装连不上，它们的事没算进来。"
           }
         }
       }
@@ -1405,17 +1405,6 @@
           "stringUnit": {
             "state": "translated",
             "value": "在 Mac 上打开“连接手机”，把二维码对准这里。配对码只能用一次，两分钟内有效。"
-          }
-        }
-      }
-    },
-    "One more installation cannot be reached, so what waits there is not counted.": {
-      "extractionState": "manual",
-      "localizations": {
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "还有 1 个安装连不上，它的事没算进来。"
           }
         }
       }

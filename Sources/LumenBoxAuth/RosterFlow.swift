@@ -119,8 +119,9 @@ public final class RosterFlow {
 
     // MARK: - Inside
 
-    /// One list across its pages, an item taken once, until a page says there is no next — or until
-    /// `maxPages` are read, which is not a whole list and so is not shown as one.
+    /// One list across its pages, an item taken once, until a page says there is no next. A page
+    /// that names a cursor read before, or more pages than `maxPages`, is not a whole list either,
+    /// and is not shown as one.
     ///
     /// - Parameters:
     ///   - filter: what the list is narrowed to, as the query already writes it (`state=doing`).
@@ -146,8 +147,8 @@ public final class RosterFlow {
                 loaded.append(item)
             }
             pages += 1
-            guard let next = page.next, !next.isEmpty, cursors.insert(next).inserted else { break }
-            guard pages < maxPages else { throw InstallationProblem.unexpected }
+            guard let next = page.next, !next.isEmpty else { break }
+            guard pages < maxPages, cursors.insert(next).inserted else { throw InstallationProblem.unexpected }
             cursor = next
         }
         return loaded

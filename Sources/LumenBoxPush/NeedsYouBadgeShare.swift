@@ -10,16 +10,21 @@ import LumenBoxStorage
 /// that one's share: the other installations' are not in it until the app is opened again. That is
 /// the discount the issue registers, not an oversight.
 public enum NeedsYouBadgeShare {
-    /// - Parameter arrived: the inbox item the push names, when it names one. A notification about
-    ///   ended work names a card of work, which is not something waiting.
-    public static func of(_ connection: InstallationConnection, in store: InstallationStore, arrived item: String? = nil) -> Int {
-        let waiting = waitingItems(of: connection, in: store)
+    /// - Parameters:
+    ///   - arrived: the inbox item the push names, when it names one. A notification about ended
+    ///     work names a card of work, which is not something waiting.
+    /// - Returns: nil when this phone's copy of what waits there cannot be read: that is not known
+    ///   to be nothing, and the badge is left as it is.
+    public static func of(_ connection: InstallationConnection, in store: InstallationStore, arrived item: String? = nil) -> Int? {
+        guard let waiting = waitingItems(of: connection, in: store) else { return nil }
         let named = item.map { id in waiting.contains { $0.id == id } ? 0 : 1 } ?? 0
         return waiting.count + named
     }
 
-    private static func waitingItems(of connection: InstallationConnection, in store: InstallationStore) -> [InboxItem] {
-        guard let offline = try? store.offlineStore(forConnectionId: connection.id) else { return [] }
-        return (try? InboxCache.items(in: offline)) ?? []
+    /// What this phone's copy holds — nothing, when nothing was ever read there; nil when the copy
+    /// cannot be read, which is not the same thing.
+    private static func waitingItems(of connection: InstallationConnection, in store: InstallationStore) -> [InboxItem]? {
+        guard let offline = try? store.offlineStore(forConnectionId: connection.id) else { return nil }
+        return try? InboxCache.items(in: offline)
     }
 }

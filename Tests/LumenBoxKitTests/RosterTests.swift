@@ -23,6 +23,8 @@ struct RosterTests {
         /// The ledger's answers, each to one reading.
         var changes: [Changes] = []
         var inbox: [InboxItem] = []
+        /// The inbox page by page, when it has more than one.
+        var inboxPages: [(items: [InboxItem], next: String?)] = []
         var agentsStatus = 200
         var workStatus = 200
         var down = false
@@ -41,6 +43,8 @@ struct RosterTests {
             } else if path.hasPrefix("/api/v1/conversations?") {
                 page = ConversationPage(items: conversations)
                 status = 200
+            } else if path.hasPrefix("/api/v1/inbox"), !inboxPages.isEmpty {
+                (page, status) = Self.paged(inboxPages, cursor: cursor, status: 200) { InboxPage(items: $0, nextCursor: $1) }
             } else if path.hasPrefix("/api/v1/inbox") {
                 page = InboxPage(items: inbox)
                 status = 200
@@ -83,6 +87,10 @@ struct RosterTests {
 
         var workReads: [String] {
             lock.withLock { asked.filter { $0.hasPrefix("/api/v1/work") } }
+        }
+
+        var inboxReads: [String] {
+            lock.withLock { asked.filter { $0.hasPrefix("/api/v1/inbox") } }
         }
     }
 
@@ -437,6 +445,20 @@ struct RosterTests {
         #expect(flow.phase == .failed(.unexpected))
     }
 
+    @Test("A page that names a cursor read before is not a whole list, and is not shown as one")
+    func rosterRepeatedCursor() async throws {
+        let world = try makeWorld()
+        defer { remove(world) }
+        world.server.agents = [
+            (["a-1", "a-2"].map { agent($0) }, next: "again"),
+            (["a-3"].map { agent($0) }, next: "again"),
+        ]
+        let flow = makeRoster(world, pageLimit: 2)
+        await flow.load()
+        #expect(flow.phase == .failed(.unexpected), "two pages were read and the third was the second again")
+        #expect(world.server.agentReads == ["/api/v1/agents?limit=2", "/api/v1/agents?limit=2&cursor=again"])
+    }
+
     @Test("Work that started or ended, or an agent that changed, has the roster read again — once for a run; other changes do not")
     func rosterFollowsChanges() async throws {
         let world = try makeWorld()
@@ -456,7 +478,8 @@ struct RosterTests {
             change(3, .message, id: "m-1", conversation: "c-1"),
         ], durableSeq: 3, hasMore: false, reset: false)]
         await list.catchUp()
-        await until { roster.phase == .ready }
+        // The agents make it ready; the work is asked for after, and the reading is not over before it.
+        await until { roster.phase == .ready && world.server.workReads.count >= 1 }
         #expect(roster.phase == .ready)
         #expect(world.server.agentReads.count == 1, "one reading for the run")
         #expect(world.server.workReads.count == 1)
@@ -545,6 +568,44 @@ struct RosterTests {
         #expect(fresh.share(installationId: "org-acme", installationName: "Acme").reach == .unknown)
     }
 
+    @Test("An inbox the first screen counts is read behind its first page: every page, until a cursor comes round again")
+    func inboxReadBehindTheFirstPage() async throws {
+        let world = try makeWorld()
+        defer { remove(world) }
+        world.server.inboxPages = [
+            ([item("i-1", .question)], next: "p2"),
+            ([item("i-2", .approval), item("i-3", .secret)], next: "p3"),
+            ([item("i-4", .review)], next: nil),
+        ]
+        let server = world.server
+        let flow = InboxFlow(
+            connectionId: "org-acme", store: world.store, transportProvider: { server },
+            deviceId: { nil }, signer: nil
+        )
+        await flow.load()
+        #expect(flow.items.map(\.id) == ["i-1"], "as before: the first page, with the rest behind a button")
+        #expect(flow.nextCursor == "p2")
+
+        flow.readsBehindFirstPage = true
+        await flow.load()
+        #expect(flow.items.map(\.id) == ["i-1", "i-2", "i-3", "i-4"])
+        #expect(flow.nextCursor == nil)
+        #expect(flow.share(installationId: "org-acme", installationName: "Acme").items.count == 4, "what the box and the badge count")
+        #expect(world.server.inboxReads == [
+            "/api/v1/inbox", "/api/v1/inbox", "/api/v1/inbox?cursor=p2", "/api/v1/inbox?cursor=p3",
+        ])
+
+        // A cursor that comes round again: what was read stands, and the page is still one to ask for.
+        world.server.inboxPages = [
+            ([item("i-1", .question)], next: "p2"),
+            ([item("i-2", .approval)], next: "p2"),
+        ]
+        await flow.load()
+        #expect(flow.items.map(\.id) == ["i-1", "i-2"])
+        #expect(flow.nextCursor == "p2")
+        #expect(world.server.inboxReads.suffix(2) == ["/api/v1/inbox", "/api/v1/inbox?cursor=p2"])
+    }
+
     @Test("An inbox whose reading did not go through, with nothing read before, is unreachable")
     func inboxUnreachable() async throws {
         let world = try makeWorld()
@@ -575,6 +636,11 @@ struct RosterTests {
         #expect(NeedsYouBadgeShare.of(acme, in: world.store, arrived: "i-3") == 3)
         #expect(NeedsYouBadgeShare.of(other, in: world.store) == 0, "nothing was ever read there")
         #expect(NeedsYouBadgeShare.of(other, in: world.store, arrived: "i-9") == 1)
+
+        // A copy that cannot be read is not known to be nothing.
+        try world.store.offlineStore(forConnectionId: "org-other").put(Data("not what was written".utf8), table: "inbox", key: "items")
+        #expect(NeedsYouBadgeShare.of(other, in: world.store) == nil)
+        #expect(NeedsYouBadgeShare.of(other, in: world.store, arrived: "i-9") == nil)
     }
 
     @Test("A banner that was fetched carries that installation's share; one that was not leaves the badge alone")
@@ -608,6 +674,19 @@ struct RosterTests {
         let hidden = await redacted.resolve(WakePayload(connId: "conn-acme", seq: 42))
         #expect(hidden.usedFallback == false && hidden.body == "later")
         #expect(hidden.badge == 2, "what the lock screen may not show does not change what is counted")
+
+        // This phone's copy of what waits there cannot be read: not known to be nothing.
+        try world.store.addConnection(InstallationConnection(
+            id: "org-other", connId: "conn-other", kind: .organisation,
+            displayName: "Other", serverOriginOrRelayURL: "https://other.example"
+        ))
+        try world.store.offlineStore(forConnectionId: "org-other").put(Data("not what was written".utf8), table: "inbox", key: "items")
+        let other = try #require(world.store.connection(byId: "org-other"))
+        let unreadable = WakeNotificationResolver(store: world.store, fallbackBody: "later") { _ in
+            TransportStub { _ in TransportResponse(statusCode: 200, body: ended) }
+        }
+        let kept = await unreadable.resolve(WakePayload(connId: other.connId, seq: 43))
+        #expect(kept.badge == nil, "the badge is not cleared on a guess")
 
         let offline = WakeNotificationResolver(store: world.store, fallbackBody: "later") { _ in nil }
         let fallback = await offline.resolve(WakePayload(connId: "conn-acme", seq: 44))

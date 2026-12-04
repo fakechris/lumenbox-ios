@@ -210,11 +210,12 @@ struct RosterScreen: View {
         )
     }
 
-    /// The teams on the roster (`INV-2697`), each a choice; the first is every team.
+    /// The teams on the roster (`INV-2697`), each a choice; the first is every team. With a team
+    /// chosen it stays, though the roster has none to show for it: a choice can always be put back.
     @ViewBuilder
     private func teamFilter(of rows: [RosterRow]) -> some View {
         let teams = RosterPresentation.teams(of: rows)
-        if !teams.isEmpty {
+        if !teams.isEmpty || !team.isEmpty {
             ScrollView(.horizontal, showsIndicators: false) {
                 HStack(spacing: 8) {
                     teamChip("", String(localized: "All teams"))
@@ -332,7 +333,7 @@ struct RosterScreen: View {
 /// The box on the first screen (`INV-2697`): what waits on the person across every installation
 /// on this phone, its tightest three in the one order of what waits, and how many more there are
 /// behind them. Nothing waits: one line says so. An installation that could not be asked is not
-/// in the count, and says so under the box.
+/// in the count, and says so under the box, by name.
 struct RosterNeedsYouBox: View {
     let box: NeedsYouBox
     /// More than one installation on this phone: each line says where it waits.
@@ -370,17 +371,10 @@ struct RosterNeedsYouBox: View {
                 Text("Nothing waits on you")
                     .foregroundStyle(.secondary)
             }
-            switch box.unreachable.count {
-            case 1:
-                Text("One more installation cannot be reached, so what waits there is not counted.")
+            ForEach(box.unreachable, id: \.self) { name in
+                Text(L10n.format("%@ cannot be reached, so what waits there is not counted.", name))
                     .font(.footnote)
                     .foregroundStyle(.secondary)
-            case 2...:
-                Text(L10n.format("%lld more installations cannot be reached, so what waits there is not counted.", box.unreachable.count))
-                    .font(.footnote)
-                    .foregroundStyle(.secondary)
-            default:
-                EmptyView()
             }
         } header: {
             Text(L10n.format("Needs you · %lld", box.count))

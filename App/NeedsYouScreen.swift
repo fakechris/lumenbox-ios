@@ -47,6 +47,9 @@ struct NeedsYouScreen: View {
     enum Editor: String { case denyReason, reject, edit, answer, save, work }
 
     @State private var editing: Editing?
+    /// The answer that did not go through, when the list's own buttons made it; an open editor
+    /// says what went wrong itself.
+    @State private var failure: InboxFlow.AnswerProblem?
     @State private var problemShown = false
     @State private var readingMore = false
     @State private var queuedFelt = 0
@@ -83,11 +86,18 @@ struct NeedsYouScreen: View {
             .onChange(of: locating) { _, _ in keepTheMark() }
             // A decision taken (`INV-2281`): a thump when the server took it, a warning one when it
             // was refused, a light tap when it waits on this phone to go with the next chance.
-            .onChange(of: flows.compactMap(\.lastOutcome)) { _, outcomes in
-                if !outcomes.isEmpty { ChatHaptics.success() }
+            .onChange(of: flows.map(\.lastOutcome)) { before, after in
+                if zip(before, after).contains(where: { $0 != $1 && $1 != nil }) { ChatHaptics.success() }
             }
-            .onChange(of: flows.compactMap(\.lastAnswerProblem)) { _, failures in
-                if !failures.isEmpty { ChatHaptics.failure() }
+            .onChange(of: flows.map(\.lastAnswerProblem)) { before, after in
+                // A flow keeps its last failure until it is answered again, so what is shown and
+                // felt is the one that just happened, not the last installation's that was kept.
+                let fresh = zip(before, after).filter { $0 != $1 && $1 != nil }.map(\.1).compactMap { $0 }
+                if let last = fresh.last {
+                    failure = last
+                    problemShown = true
+                    ChatHaptics.failure()
+                }
             }
             .onChange(of: flows.map(\.queued)) { _, queued in
                 let total = queued.reduce(0, +)
@@ -101,17 +111,14 @@ struct NeedsYouScreen: View {
             .alert(
                 "Not done",
                 isPresented: Binding(
-                    get: { problemShown && editing == nil && flows.contains { $0.lastAnswerProblem != nil } },
+                    get: { problemShown && editing == nil && failure != nil },
                     set: { if !$0 { problemShown = false } }
                 ),
-                presenting: flows.compactMap(\.lastAnswerProblem).last
+                presenting: failure
             ) { _ in
                 Button("OK", role: .cancel) {}
             } message: { failure in
                 failure.problem.message
-            }
-            .onChange(of: flows.compactMap(\.lastAnswerProblem)) { _, failures in
-                if !failures.isEmpty { problemShown = true }
             }
     }
 
