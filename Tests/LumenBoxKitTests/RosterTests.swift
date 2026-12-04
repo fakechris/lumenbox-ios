@@ -632,7 +632,10 @@ struct RosterTests {
 
         // The one confirmation in the inbox is on the hundred-and-first page: still the tightest.
         world.server.inboxPages = pages(101, last: item("confirm", .approval))
+        var askedBefore = world.server.inboxReads.count
         await flow.load()
+        #expect(world.server.inboxReads.count - askedBefore == 101, "each page once")
+        #expect(Set(world.server.inboxReads.suffix(101)).count == 101, "no page asked for twice")
         let whole = flow.share(installationId: "org-acme", installationName: "Acme")
         #expect(whole.items.count == 101)
         #expect(whole.isWhole)
@@ -641,7 +644,11 @@ struct RosterTests {
 
         // More pages than one reading goes on to: the first thousand stand, and the count is at least.
         world.server.inboxPages = pages(1_001, last: item("confirm", .approval))
+        askedBefore = world.server.inboxReads.count
         await flow.load()
+        #expect(world.server.inboxReads.count - askedBefore == 1_000, "each page once, and there it stops")
+        #expect(Set(world.server.inboxReads.suffix(1_000)).count == 1_000, "no page asked for twice")
+        #expect(world.server.inboxReads.last == "/api/v1/inbox?cursor=p999")
         #expect(flow.items.count == 1_000)
         #expect(flow.nextCursor == "p1000")
         let short = flow.share(installationId: "org-acme", installationName: "Acme")
