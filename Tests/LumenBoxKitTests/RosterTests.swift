@@ -606,6 +606,46 @@ struct RosterTests {
         #expect(world.server.inboxReads.suffix(2) == ["/api/v1/inbox", "/api/v1/inbox?cursor=p2"])
     }
 
+    @Test("Forty-two pages are read whole; past the hundredth the reading stops, and the count says at least")
+    func inboxFarBehindTheFirstPage() async throws {
+        let world = try makeWorld()
+        defer { remove(world) }
+        let server = world.server
+        let flow = InboxFlow(
+            connectionId: "org-acme", store: world.store, transportProvider: { server },
+            deviceId: { nil }, signer: nil
+        )
+        flow.readsBehindFirstPage = true
+
+        func pages(_ count: Int) -> [(items: [InboxItem], next: String?)] {
+            (0..<count).map { page in ([item("i-\(page)", .secret)], next: page < count - 1 ? "p\(page + 1)" : nil) }
+        }
+
+        world.server.inboxPages = pages(42)
+        await flow.load()
+        #expect(flow.items.count == 42)
+        #expect(flow.nextCursor == nil)
+        #expect(flow.share(installationId: "org-acme", installationName: "Acme").isWhole)
+        #expect(world.server.inboxReads.count == 42)
+
+        // More pages than one reading goes on to: the first hundred stand, and the count is at least.
+        world.server.inboxPages = pages(101)
+        await flow.load()
+        #expect(flow.items.count == 100)
+        #expect(flow.nextCursor == "p100")
+        let short = flow.share(installationId: "org-acme", installationName: "Acme")
+        #expect(short.items.count == 100)
+        #expect(!short.isWhole)
+        #expect(world.server.inboxReads.suffix(100).count == 100, "no page asked for twice")
+        #expect(!NeedsYouBox(shares: [short]).isWhole)
+        #expect(NeedsYouBox(shares: [short]).count == 100)
+
+        // The person asks for the rest: the page behind is read, and the count is whole again.
+        await flow.loadMore()
+        #expect(flow.items.count == 101)
+        #expect(flow.share(installationId: "org-acme", installationName: "Acme").isWhole)
+    }
+
     @Test("An inbox whose reading did not go through, with nothing read before, is unreachable")
     func inboxUnreachable() async throws {
         let world = try makeWorld()

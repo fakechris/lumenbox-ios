@@ -1139,6 +1139,17 @@
         }
       }
     },
+    "Needs you · %lld+": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "需要你 · %lld+"
+          }
+        }
+      }
+    },
     "Next match": {
       "extractionState": "manual",
       "localizations": {

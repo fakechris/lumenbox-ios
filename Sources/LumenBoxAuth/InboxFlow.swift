@@ -73,8 +73,10 @@ public final class InboxFlow {
     /// counted across installations (`NeedsYouBox`, `INV-2697`), and the badge on the icon with it;
     /// a count of one page alone would be short. A list read this way holds every page it is given.
     public var readsBehindFirstPage = false
-    /// The most pages one reading goes on behind the first: a list longer than this is left as read.
-    private static let pagesBehindFirst = 40
+    /// The most pages one reading reads, the first included — 5,000 items, past any inbox. A list
+    /// longer than this is left as read, and says a page is still behind (`share`); nothing more is
+    /// asked for until the person asks or the list changes.
+    private static let pagesAtMost = 100
     /// The answers whose request is on its way (`act`), by `clientMessageId`: the queue already
     /// holds them, and `flushQueued` leaves them to the request that has them.
     private var inFlight: Set<String> = []
@@ -160,7 +162,7 @@ public final class InboxFlow {
     /// What this inbox contributes across installations (`NeedsYouBox`, `INV-2697`): what waits
     /// here in the shared order, and whether it is anything to go by. Read now, or read before and
     /// still what was waiting, counts; a reading that did not go through is said; one still waited
-    /// for says nothing yet.
+    /// for says nothing yet. A page still behind what was read says the count is at least this.
     public func share(installationId: String, installationName: String) -> NeedsYouShare {
         let reach: NeedsYouShare.Reach
         switch phase {
@@ -172,7 +174,8 @@ public final class InboxFlow {
             installationId: installationId,
             installationName: installationName,
             items: NeedsYouOrdering.sorted(items),
-            reach: reach
+            reach: reach,
+            isWhole: nextCursor == nil
         )
     }
 
@@ -182,7 +185,7 @@ public final class InboxFlow {
     private func readBehindFirstPage(_ asked: Int) async {
         var cursors = Set<String>()
         var pages = 0
-        while asked == generation, let cursor = nextCursor, cursors.insert(cursor).inserted, pages < Self.pagesBehindFirst {
+        while asked == generation, let cursor = nextCursor, cursors.insert(cursor).inserted, pages + 1 < Self.pagesAtMost {
             pages += 1
             await loadMore()
         }

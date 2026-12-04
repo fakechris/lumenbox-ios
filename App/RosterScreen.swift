@@ -377,7 +377,10 @@ struct RosterNeedsYouBox: View {
                     .foregroundStyle(.secondary)
             }
         } header: {
-            Text(L10n.format("Needs you · %lld", box.count))
+            // A page still behind what was read: the count is at least this, and says so.
+            Text(box.isWhole
+                ? L10n.format("Needs you · %lld", box.count)
+                : L10n.format("Needs you · %lld+", box.count))
         }
     }
 

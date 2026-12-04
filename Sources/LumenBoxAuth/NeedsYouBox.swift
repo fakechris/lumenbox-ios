@@ -17,12 +17,16 @@ public struct NeedsYouShare: Equatable, Sendable {
     public let installationName: String
     public let items: [InboxItem]
     public let reach: Reach
+    /// Whether these are all that wait there. False while a page is still behind what was read: the
+    /// count is at least what is held, not what it is.
+    public let isWhole: Bool
 
-    public init(installationId: String, installationName: String, items: [InboxItem], reach: Reach) {
+    public init(installationId: String, installationName: String, items: [InboxItem], reach: Reach, isWhole: Bool = true) {
         self.installationId = installationId
         self.installationName = installationName
         self.items = items
         self.reach = reach
+        self.isWhole = isWhole
     }
 }
 
@@ -55,10 +59,14 @@ public struct NeedsYouBox: Equatable, Sendable {
     public let entries: [Entry]
     /// The installations that could not be asked, by name.
     public let unreachable: [String]
+    /// Whether nothing is left behind what was read. False while any installation counted still has
+    /// a page to read: the count says at least.
+    public let isWhole: Bool
 
     public init(shares: [NeedsYouShare]) {
         var placed: [(rank: NeedsYouOrdering.Rank, installation: Int, position: Int, entry: Entry)] = []
         var unreachable: [String] = []
+        var whole = true
         for (installation, share) in shares.enumerated() {
             switch share.reach {
             case .unknown:
@@ -66,6 +74,7 @@ public struct NeedsYouBox: Equatable, Sendable {
             case .unreachable:
                 unreachable.append(share.installationName)
             case .counted:
+                whole = whole && share.isWhole
                 for (position, item) in NeedsYouOrdering.sorted(share.items).enumerated() {
                     placed.append((
                         NeedsYouOrdering.rank(of: item),
@@ -82,6 +91,7 @@ public struct NeedsYouBox: Equatable, Sendable {
             return (lhs.installation, lhs.position) < (rhs.installation, rhs.position)
         }.map(\.entry)
         self.unreachable = unreachable
+        isWhole = whole
     }
 
     public var count: Int { entries.count }
