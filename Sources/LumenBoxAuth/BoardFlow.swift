@@ -35,6 +35,11 @@ public final class BoardFlow {
     public private(set) var lastProblem: InstallationProblem?
     /// Which reading of the work stands (`load()`): a page asked for by an earlier one is dropped.
     private var generation = 0
+    /// Counts each card read on its own (`reread`), and when: a list asked for before one of
+    /// those reads, and answered after it, says the state before — a decision may have been taken
+    /// while it was on its way — so the card read since is kept (`latest(_:since:)`).
+    private var clock = 0
+    private var rereadAt: [String: Int] = [:]
     /// Deliverables' bytes read in this visit, the oldest first. What was handed over does not
     /// change (`DeliverableRef`: copied when it was handed over), so bytes once checked against a
     /// record's digest are that deliverable's — an image drawn inline in a conversation is read
@@ -74,6 +79,7 @@ public final class BoardFlow {
     public func load() async {
         generation += 1
         let asked = generation
+        let before = clock
         if board == nil, work.isEmpty {
             board = cachedBoard()
             work = cachedWork()
@@ -84,7 +90,14 @@ public final class BoardFlow {
             transport = try await transportProvider()
             let fetchedBoard = try JSONDecoder().decode(Board.self, from: try await get("/api/v1/board?limit=200", over: transport))
             guard asked == generation else { return }
-            board = fetchedBoard
+            board = Board(columns: fetchedBoard.columns.map { column in
+                BoardColumn(
+                    id: column.id,
+                    title: column.title,
+                    total: column.total,
+                    cards: column.cards.map { latest($0, since: before) }
+                )
+            })
             phase = .ready
             lastProblem = nil
             remember()
@@ -99,7 +112,7 @@ public final class BoardFlow {
         do {
             let page = try JSONDecoder().decode(WorkPage.self, from: try await get("/api/v1/work?limit=100", over: transport))
             guard asked == generation else { return }
-            work = page.items
+            work = page.items.map { latest($0, since: before) }
             nextCursor = page.nextCursor
             remember()
         } catch {
@@ -119,12 +132,13 @@ public final class BoardFlow {
     public func loadMore() async {
         guard let cursor = nextCursor else { return }
         let asked = generation
+        let before = clock
         do {
             let transport = try await transportProvider()
             let page = try JSONDecoder().decode(WorkPage.self, from: try await get("/api/v1/work?limit=100&cursor=\(Self.query(cursor))", over: transport))
             guard asked == generation else { return }
             let known = Set(work.map(\.id))
-            work += page.items.filter { !known.contains($0.id) }
+            work += page.items.filter { !known.contains($0.id) }.map { latest($0, since: before) }
             nextCursor = page.nextCursor
             remember()
         } catch let problem as InstallationProblem {
@@ -148,6 +162,10 @@ public final class BoardFlow {
         return await reread(id)
     }
 
+    /// Why the last card read on its own did not go through (`refresh`): the decision it followed
+    /// may have been taken all the same.
+    public private(set) var lastRefreshProblem: InstallationProblem?
+
     /// One card read now (`GET /work/{id}`), in place of what was held — after a decision, when
     /// what was held says the state before it.
     public func refresh(_ id: String) async -> Work? {
@@ -160,14 +178,30 @@ public final class BoardFlow {
             let transport = try await transportProvider()
             let read = try JSONDecoder().decode(Work.self, from: try await get("/api/v1/work/\(Self.component(id))", over: transport))
             guard asked == generation else { return nil }
+            clock += 1
+            rereadAt[id] = clock
+            lastRefreshProblem = nil
             if let held = work.firstIndex(where: { $0.id == id }) {
                 work[held] = read
             } else {
                 work.append(read)
             }
+            // The card on the board is the same work: it says the later moment too, in the column
+            // it was read in — the board itself says where it stands now when read again.
+            board = board.map { held in
+                Board(columns: held.columns.map { column in
+                    BoardColumn(
+                        id: column.id,
+                        title: column.title,
+                        total: column.total,
+                        cards: column.cards.map { $0.id == read.id ? read : $0 }
+                    )
+                })
+            }
             remember()
             return read
         } catch {
+            lastRefreshProblem = InstallationProblem.of(error)
             guard asked == generation else { return nil }
             let problem = InstallationProblem.of(error)
             if case .accessRemoved = problem {
@@ -185,7 +219,9 @@ public final class BoardFlow {
     // MARK: - A task's page (`INV-2700`)
 
     /// What happened to a piece of work, oldest first, by its id (`GET /work/{id}/history`): who
-    /// moved it, to which state, and what they said.
+    /// moved it, to which state, and what they said. Every page — the newest changes are on the
+    /// last — within a bound of twenty, so a server with always another page does not keep the
+    /// phone reading.
     public private(set) var history: [String: [WorkChange]] = [:]
     /// Why the last reading of a piece's history did not go through, by its id.
     public private(set) var historyProblems: [String: InstallationProblem] = [:]
@@ -193,11 +229,18 @@ public final class BoardFlow {
     public func loadHistory(of workId: String) async {
         do {
             let transport = try await transportProvider()
-            let page = try JSONDecoder().decode(
-                WorkChangePage.self,
-                from: try await get("/api/v1/work/\(Self.component(workId))/history", over: transport)
-            )
-            history[workId] = page.items
+            var all: [WorkChange] = []
+            var cursor: String?
+            var pages = 0
+            repeat {
+                var path = "/api/v1/work/\(Self.component(workId))/history?limit=100"
+                if let cursor { path += "&cursor=\(Self.query(cursor))" }
+                let page = try JSONDecoder().decode(WorkChangePage.self, from: try await get(path, over: transport))
+                all += page.items
+                cursor = page.nextCursor
+                pages += 1
+            } while cursor != nil && pages < 20
+            history[workId] = all
             historyProblems[workId] = nil
         } catch {
             let problem = InstallationProblem.of(error)
@@ -282,6 +325,15 @@ public final class BoardFlow {
         }
         _ = await reread(work.id)
         return true
+    }
+
+    /// The record as read in a list asked for at `before`, unless that work's card was read on
+    /// its own since: that one says a later moment.
+    private func latest(_ read: Work, since before: Int) -> Work {
+        guard let at = rereadAt[read.id], at > before, let held = work.first(where: { $0.id == read.id }) else {
+            return read
+        }
+        return held
     }
 
     /// The device's access is gone: what was read is not the person's to see any more.

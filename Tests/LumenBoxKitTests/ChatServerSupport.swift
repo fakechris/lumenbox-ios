@@ -150,8 +150,12 @@ final class ChatServer: StreamingTransport, @unchecked Sendable {
     var board: Board?
     var work: [Work] = []
     var workCursor: String?
-    /// What `GET /api/v1/work/{id}/history` answers, by work id (`INV-2700`).
+    /// What `GET /api/v1/work/{id}/history` answers, by work id (`INV-2700`); with a page behind
+    /// it in `workHistoryBehind`, the first page says so with a cursor.
     var workHistory: [String: [WorkChange]] = [:]
+    var workHistoryBehind: [String: [WorkChange]] = [:]
+    /// A refusal for `GET /api/v1/work/{id}` — one card read on its own — while lists still work.
+    var cardStatus: (status: Int, code: String)?
     /// What `GET /api/v1/work?topLevelId=…` answers, by the top-level work's id.
     var workFamily: [String: [Work]] = [:]
     /// What `POST /api/v1/work/{id}/decisions` is refused with, by work id: the status and the
@@ -293,11 +297,19 @@ final class ChatServer: StreamingTransport, @unchecked Sendable {
         } else if path.hasPrefix("/api/v1/work?") {
             page = WorkPage(items: work, nextCursor: path.contains("cursor=") ? nil : workCursor)
         } else if let id = Self.workAction(path, action: "history") {
-            guard let scripted = workHistory[id] else {
-                return TransportResponse(statusCode: 404, body: Data(envelope("api-not-found").utf8))
+            let query = path.split(separator: "?", maxSplits: 1).last.map(String.init) ?? ""
+            if path.contains("?"), Self.value(of: "cursor", in: query) == "history-2" {
+                page = WorkChangePage(items: workHistoryBehind[id] ?? [], nextCursor: nil)
+            } else {
+                guard let scripted = workHistory[id] else {
+                    return TransportResponse(statusCode: 404, body: Data(envelope("api-not-found").utf8))
+                }
+                page = WorkChangePage(items: scripted, nextCursor: workHistoryBehind[id] == nil ? nil : "history-2")
             }
-            page = WorkChangePage(items: scripted, nextCursor: nil)
         } else if path.hasPrefix("/api/v1/work/") {
+            if let refused = cardStatus {
+                return TransportResponse(statusCode: refused.status, body: Data(envelope(refused.code).utf8))
+            }
             guard let found = work.first(where: { $0.id == String(path.dropFirst("/api/v1/work/".count)) }) else {
                 return TransportResponse(statusCode: 404, body: Data(envelope("api-not-found").utf8))
             }

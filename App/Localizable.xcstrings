@@ -1838,6 +1838,17 @@
         }
       }
     },
+    "Nothing on this page is shown. More may be on the next.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "这一页没有显示的，后面可能还有。"
+          }
+        }
+      }
+    },
     "Nothing waits on you": {
       "extractionState": "manual",
       "localizations": {
@@ -3242,6 +3253,17 @@
           "stringUnit": {
             "state": "translated",
             "value": "配对码将用于这次配对，请稍候。"
+          }
+        }
+      }
+    },
+    "The decision was taken. The task could not be read again.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "决定已经做了，但任务没能重新读取。"
           }
         }
       }

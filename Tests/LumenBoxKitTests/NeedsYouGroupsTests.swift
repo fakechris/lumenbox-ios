@@ -185,6 +185,19 @@ struct NeedsYouGroupsTests {
         #expect(tree.children[0].children[0].children.isEmpty)
     }
 
+    @Test func aRingThatDoesNotPassThroughTheRootStandsUnderItOnceEach() {
+        let root = Self.work("top", parent: nil, top: "top")
+        let family = [
+            Self.work("c-1", parent: "c-2", top: "top"),
+            Self.work("c-2", parent: "c-1", top: "top"),
+        ]
+        let tree = WorkTree.of(root: root, family: family)
+        // Neither can be reached from the root by record: the first stands under it, the ring from there.
+        #expect(tree.children.map(\.id) == ["c-1"])
+        #expect(tree.children[0].children.map(\.id) == ["c-2"])
+        #expect(tree.children[0].children[0].children.isEmpty)
+    }
+
     // MARK: -
 
     private static func item(

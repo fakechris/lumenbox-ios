@@ -139,8 +139,9 @@ public enum WorkTree {
 
     /// The tree a top-level piece of work made: each under the work it was made for (`parentId`),
     /// in the order read. One whose parent is not among them — or that has none, or names itself,
-    /// and is not the root — stands under the root. A ring of records, each the parent of the next,
-    /// is cut where it meets work already placed, so the tree ends.
+    /// and is not the root — stands under the root. So does a ring of records that does not pass
+    /// through the root: none of them can be reached from it, and each stands under it, in the
+    /// order read. The tree ends either way.
     public static func of(root: Work, family: [Work]) -> Node {
         var under: [String: [Work]] = [:]
         let placed = Set(family.map(\.id)).union([root.id])
@@ -149,7 +150,22 @@ public enum WorkTree {
             let parent = named.flatMap { placed.contains($0) ? $0 : nil } ?? root.id
             under[parent, default: []].append(work)
         }
+        var seen: Set<String> = []
+        reach(root, under: under, seen: &seen)
+        // What the root cannot reach: a ring among the rest. It stands under the root instead.
+        for work in family where work.id != root.id && !seen.contains(work.id) {
+            under[root.id, default: []].append(work)
+            // With it under the root, the rest of its ring is reachable: each stands once.
+            reach(root, under: under, seen: &seen)
+        }
         return node(root, under: under, seen: [root.id])
+    }
+
+    private static func reach(_ work: Work, under: [String: [Work]], seen: inout Set<String>) {
+        for child in under[work.id] ?? [] where !seen.contains(child.id) {
+            seen.insert(child.id)
+            reach(child, under: under, seen: &seen)
+        }
     }
 
     private static func node(_ work: Work, under: [String: [Work]], seen: Set<String>) -> Node {

@@ -58,6 +58,73 @@ struct BoardFlowTests {
         #expect(flow.history["w-1"] == [oldest, newest], "what was read of another stays")
     }
 
+    @Test("A task's history is read whole: the newest changes are on the last page")
+    func historyReadsEveryPage() async throws {
+        let world = try makeWorld()
+        defer { try? FileManager.default.removeItem(at: world.root) }
+        let oldest = WorkChange(at: "2026-12-04T09:00:00Z", byKind: .known(.person), byName: "Ada", state: .known(.open))
+        let newest = WorkChange(at: "2026-12-04T10:00:00Z", byKind: .known(.agent), byId: "ag-1", state: .known(.doing))
+        world.server.workHistory["w-1"] = [oldest]
+        world.server.workHistoryBehind["w-1"] = [newest]
+        let flow = makeFlow(world)
+
+        await flow.loadHistory(of: "w-1")
+
+        #expect(flow.history["w-1"] == [oldest, newest])
+        #expect(world.server.reads("/api/v1/work/w-1/history").map(\.path) == [
+            "/api/v1/work/w-1/history?limit=100",
+            "/api/v1/work/w-1/history?limit=100&cursor=history-2",
+        ])
+    }
+
+    @Test("A list asked for before a decision, and answered after the card was read again, does not undo it")
+    func staleListDoesNotUndoADecision() async throws {
+        let world = try makeWorld()
+        defer { try? FileManager.default.removeItem(at: world.root) }
+        let running = work("w-1", title: "Ship it", state: .doing)
+        world.server.board = Board(columns: [BoardColumn(id: .known(.doing), title: "In progress", total: 1, cards: [running])])
+        world.server.work = [running]
+        let gate = ChatGate()
+        world.server.holdNextWorkRead = gate
+        let flow = makeFlow(world)
+
+        // The list is on its way, saying the task as it ran.
+        let loading = Task { await flow.load() }
+        await gate.waitUntilArrived()
+        // The person stops it meanwhile, and the card is read again with that.
+        world.server.work = [work("w-1", title: "Ship it", state: .dropped)]
+        #expect(await flow.decide(running, .stop))
+        #expect(flow.work.map(\.state) == [.known(.dropped)])
+
+        // The list lands with what it read before.
+        await gate.release()
+        await loading.value
+        #expect(flow.work.map(\.state) == [.known(.dropped)], "the card read since says the later moment")
+        #expect(flow.board?.columns.first?.cards.map(\.state) == [.known(.dropped)])
+        #expect(flow.cachedWork().map(\.state) == [.known(.dropped)], "and that is what is written down")
+    }
+
+    @Test("A decision taken though its card could not be read again: said apart from the decision, and read again on its own")
+    func decisionTakenCardUnread() async throws {
+        let world = try makeWorld()
+        defer { try? FileManager.default.removeItem(at: world.root) }
+        world.server.work = [work("w-1", title: "Release notes", state: .review)]
+        world.server.cardStatus = (503, "api-internal")
+        let flow = makeFlow(world)
+        let piece = work("w-1", title: "Release notes", state: .review)
+
+        #expect(await flow.decide(piece, .done))
+        #expect(flow.lastDecision?.outcome == .known(.done), "the server took it")
+        #expect(flow.lastDecisionProblem == nil)
+        #expect(flow.lastRefreshProblem == .refused(code: "api-internal", message: "refused for the test", status: 503))
+        // Without sending the decision again.
+        world.server.cardStatus = nil
+        world.server.work = [work("w-1", title: "Release notes", state: .done)]
+        #expect(await flow.refresh("w-1")?.state == .known(.done))
+        #expect(flow.lastRefreshProblem == nil)
+        #expect(world.server.answers("POST", "/api/v1/work/w-1/decisions").count == 1)
+    }
+
     @Test("The work made for a task is read whole, with every page, in the order read")
     func family() async throws {
         let world = try makeWorld()

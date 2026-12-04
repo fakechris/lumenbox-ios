@@ -142,10 +142,18 @@ struct TasksScreen: View {
     @State private var scope: TaskList.Scope = .owesMe
     /// Nil for every agent.
     @State private var agent: String?
+    @State private var readingMore = false
 
     private var rows: [Work] { TaskList.shown(flow.work, scope: scope, agentId: agent) }
 
     /// The agents with work in the list, each once, in the order the work names them.
+    /// Why no task could be read, when none were: the reading failed, or the board was read and
+    /// the tasks were not.
+    private var workProblem: InstallationProblem? {
+        if case .failed(let problem) = flow.phase { return problem }
+        return flow.lastProblem
+    }
+
     private var agents: [(id: String, name: String)] {
         var seen: Set<String> = []
         return flow.work.compactMap { piece in
@@ -202,10 +210,36 @@ struct TasksScreen: View {
                     TaskRow(work: piece)
                 }
             }
+            // What came before is on the next page — also when nothing on this one is shown.
+            if flow.nextCursor != nil, flow.phase == .ready {
+                Section {
+                    Button {
+                        Task {
+                            readingMore = true
+                            await flow.loadMore()
+                            readingMore = false
+                        }
+                    } label: {
+                        HStack {
+                            Text("Load more")
+                            Spacer()
+                            if readingMore { ProgressView() }
+                        }
+                    }
+                    .disabled(readingMore)
+                } footer: {
+                    if rows.isEmpty {
+                        Text("Nothing on this page is shown. More may be on the next.")
+                    } else {
+                        Text("What came before is on the next page.")
+                    }
+                }
+            }
         }
         .overlay {
-            if rows.isEmpty {
-                if flow.work.isEmpty, case .failed(let problem) = flow.phase {
+            // Only once every page is in: nothing shown yet may be on the next.
+            if rows.isEmpty, flow.nextCursor == nil {
+                if flow.work.isEmpty, let problem = workProblem {
                     ContentUnavailableView {
                         Label("Could not read the tasks", systemImage: "exclamationmark.rectangle")
                     } description: {
@@ -357,8 +391,10 @@ struct WorkScreen: View {
     @State private var puttingOff = false
     @State private var until = Date().addingTimeInterval(24 * 60 * 60)
     @State private var confirmingStop = false
-    /// Why the last decision from here did not go through.
+    /// Why the last decision from here did not go through, and — taken all the same — why the
+    /// task could not be read again after it.
     @State private var decisionProblem: InstallationProblem?
+    @State private var refreshProblem: InstallationProblem?
     /// The work made for this task's, nil until read or when it could not be (`familyFailed`).
     @State private var family: [Work]?
     @State private var familyFailed = false
@@ -525,6 +561,16 @@ struct WorkScreen: View {
                     .font(.footnote)
                     .foregroundStyle(.red)
             }
+            if let refreshProblem {
+                Text("The decision was taken. The task could not be read again.")
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+                refreshProblem.message
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+                Button("Try again") { Task { await readAgain() } }
+                    .disabled(deciding)
+            }
         } footer: {
             Text("A decision is final: a stopped task is dropped, and nothing is taken back.")
         }
@@ -582,14 +628,24 @@ struct WorkScreen: View {
             note: note.isEmpty ? nil : note
         )
         decisionProblem = board.lastDecisionProblem
-        // What was held said the state before; the card was read again with the decision.
+        // What was held said the state before: the card was read again with the decision, and so
+        // is what happened to it — whether the decision went through or was refused.
         current = await board.card(work.id)
+        refreshProblem = board.lastRefreshProblem
+        await board.loadHistory(of: work.id)
         if went {
             puttingOff = false
             ChatHaptics.success()
         } else {
             ChatHaptics.failure()
         }
+    }
+
+    /// The card once more, without the decision again: it may have been taken though the card
+    /// could not be read after it.
+    private func readAgain() async {
+        current = await board.refresh(work.id)
+        refreshProblem = board.lastRefreshProblem
     }
 
     private func readFamily() async {
