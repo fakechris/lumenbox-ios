@@ -6,6 +6,25 @@ import Testing
 @testable import LumenBoxStorage
 @testable import LumenBoxTransport
 
+/// The scripted server, asked only once a gate lets the request through: what it answers is what
+/// holds when the request arrives, not when it was asked for.
+private final class AfterTheGate: APITransport, @unchecked Sendable {
+    private let server: any APITransport
+    private let gate: ChatGate
+    private let held: (TransportRequest) -> Bool
+
+    init(_ server: any APITransport, gate: ChatGate, held: @escaping (TransportRequest) -> Bool) {
+        self.server = server
+        self.gate = gate
+        self.held = held
+    }
+
+    func send(_ request: TransportRequest) async throws -> TransportResponse {
+        if held(request) { await gate.wait() }
+        return try await server.send(request)
+    }
+}
+
 /// The board and the work of an installation on the phone (`INV-2247`), over a scripted `/api/v1`:
 /// read and cached, a card read on demand, and a deliverable's bytes fetched through its link and
 /// checked against its digest. And a card the agent drew, as far as a phone reads it.
@@ -131,6 +150,79 @@ struct BoardFlowTests {
         #expect(flow.historyProblems.isEmpty)
     }
 
+    @Test("A history answered after a refresh began on the way is kept: only revoked access drops it")
+    func historyAnsweredAfterARefreshBegan() async throws {
+        let world = try makeWorld()
+        defer { try? FileManager.default.removeItem(at: world.root) }
+        let oldest = WorkChange(at: "2026-12-04T09:00:00Z", byKind: .known(.person), byName: "Ada", state: .known(.open))
+        world.server.workHistory["w-1"] = [oldest]
+        let gate = ChatGate()
+        world.server.holdNextHistoryRead = gate
+        let flow = makeFlow(world)
+
+        let reading = Task { await flow.loadHistory(of: "w-1") }
+        await gate.waitUntilArrived()
+        // A refresh begins meanwhile — the list and the board read again — and ends first.
+        world.server.board = Board(columns: [])
+        await flow.load()
+        #expect(flow.phase == .ready)
+
+        await gate.release()
+        await reading.value
+        #expect(flow.history["w-1"] == [oldest], "kept: nothing was revoked")
+        #expect(flow.historyProblems["w-1"] == nil)
+    }
+
+    @Test("A history whose own reading says the access is gone: everything goes, and nothing of it is kept")
+    func historySayingAccessRemoved() async throws {
+        let world = try makeWorld()
+        defer { try? FileManager.default.removeItem(at: world.root) }
+        let oldest = WorkChange(at: "2026-12-04T09:00:00Z", byKind: .known(.person), byName: "Ada", state: .known(.open))
+        world.server.workHistory["w-1"] = [oldest]
+        let flow = makeFlow(world)
+        await flow.loadHistory(of: "w-1")
+        #expect(flow.history["w-1"] == [oldest])
+
+        world.server.status = 401
+        world.server.refusal = "access-removed"
+        await flow.loadHistory(of: "w-1")
+
+        #expect(flow.phase == .failed(.accessRemoved), "said as a whole")
+        #expect(flow.history.isEmpty)
+        #expect(flow.historyCursor.isEmpty)
+        #expect(flow.historyProblems.isEmpty, "the reason is not kept beside what it emptied")
+    }
+
+    @Test("A history that says the access is gone only after a refresh began on the way still empties everything")
+    func historySayingAccessRemovedAfterARefreshBegan() async throws {
+        let world = try makeWorld()
+        defer { try? FileManager.default.removeItem(at: world.root) }
+        let oldest = WorkChange(at: "2026-12-04T09:00:00Z", byKind: .known(.person), byName: "Ada", state: .known(.open))
+        world.server.workHistory["w-1"] = [oldest]
+        let gate = ChatGate()
+        let server = world.server
+        let flow = BoardFlow(
+            connectionId: "org-acme", store: world.store,
+            transportProvider: {
+                AfterTheGate(server, gate: gate) { $0.path.hasPrefix("/api/v1/work/w-1/history") } as any APITransport
+            }
+        )
+
+        let reading = Task { await flow.loadHistory(of: "w-1") }
+        await gate.waitUntilArrived()
+        world.server.board = Board(columns: [])
+        await flow.load()
+        #expect(flow.phase == .ready)
+        world.server.status = 401
+        world.server.refusal = "access-removed"
+
+        await gate.release()
+        await reading.value
+        #expect(flow.phase == .failed(.accessRemoved), "the refusal is not dropped for the refresh's sake")
+        #expect(flow.history.isEmpty)
+        #expect(flow.historyProblems.isEmpty)
+    }
+
     @Test("A history answered after the device's access was removed on the way is dropped")
     func historyAnsweredAfterRemoval() async throws {
         let world = try makeWorld()
@@ -222,6 +314,37 @@ struct BoardFlowTests {
         world.server.down = true
         #expect(await flow.family(of: root) == nil)
         #expect(flow.lastProblem == .offline)
+    }
+
+    @Test("A breakdown whose own reading says the access is gone: everything goes, and nothing of it is kept")
+    func familySayingAccessRemoved() async throws {
+        let world = try makeWorld()
+        defer { try? FileManager.default.removeItem(at: world.root) }
+        let root = work("top", title: "Ship it", state: .open)
+        let child = Work(
+            id: "c-1", title: "Notes", state: .known(.doing), topLevelId: "top", parentId: "top", agentId: "ag-1",
+            waitsOnMe: true, waitKind: .known(.review), deliverableIds: [], createdAt: "2026-12-01T10:00:00Z", updatedAt: "2026-12-01T10:00:00Z"
+        )
+        world.server.board = Board(columns: [BoardColumn(id: .known(.open), title: "Open", total: 1, cards: [root])])
+        world.server.workFamily["top"] = [root, child]
+        let oldest = WorkChange(at: "2026-12-04T09:00:00Z", byKind: .known(.person), byName: "Ada", state: .known(.open))
+        world.server.workHistory["top"] = [oldest]
+        let flow = makeFlow(world)
+        await flow.load()
+        #expect(flow.phase == .ready)
+        #expect(flow.board?.columns.first?.cards.map(\.id) == ["top"])
+        await flow.loadHistory(of: "top")
+        #expect(flow.history["top"] == [oldest])
+
+        world.server.status = 401
+        world.server.refusal = "access-removed"
+        #expect(await flow.family(of: root) == nil)
+
+        #expect(flow.phase == .failed(.accessRemoved), "said as a whole")
+        #expect(flow.board == nil)
+        #expect(flow.work.isEmpty)
+        #expect(flow.history.isEmpty)
+        #expect(flow.lastProblem == nil, "the reason is not kept beside what it emptied")
     }
 
     @Test("A decision about a task goes through under a key, and the card is read again after it")

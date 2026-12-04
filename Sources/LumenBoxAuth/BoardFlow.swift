@@ -40,6 +40,10 @@ public final class BoardFlow {
     /// while it was on its way — so the card read since is kept (`latest(_:since:)`).
     private var clock = 0
     private var rereadAt: [String: Int] = [:]
+    /// Counts the times the device's access was removed (`emptied`), and nothing else: a history
+    /// or a family answered after one began is not the person's to see, while a reading that only
+    /// crossed a refresh on the way (`load()`, which moves `generation`) is kept.
+    private var revoked = 0
     /// Deliverables' bytes read in this visit, the oldest first. What was handed over does not
     /// change (`DeliverableRef`: copied when it was handed over), so bytes once checked against a
     /// record's digest are that deliverable's — an image drawn inline in a conversation is read
@@ -224,7 +228,7 @@ public final class BoardFlow {
     }
 
     private func readHistory(of workId: String, from after: String?) async {
-        let asked = generation
+        let asked = revoked
         do {
             let transport = try await transportProvider()
             var all: [WorkChange] = []
@@ -239,14 +243,19 @@ public final class BoardFlow {
                 pages += 1
             } while cursor != nil && pages < 20
             // Answered after the device's access was removed on the way: not the person's to see.
-            guard asked == generation else { return }
+            guard asked == revoked else { return }
             history[workId] = (after == nil ? [] : history[workId] ?? []) + all
             historyCursor[workId] = cursor
             historyProblems[workId] = nil
         } catch {
-            guard asked == generation else { return }
             let problem = InstallationProblem.of(error)
-            if case .accessRemoved = problem { emptied(by: problem) }
+            // The reading itself says the access is gone: everything goes, and nothing of it is
+            // kept — not the reason, which the flow says as a whole.
+            if case .accessRemoved = problem {
+                emptied(by: problem)
+                return
+            }
+            guard asked == revoked else { return }
             historyProblems[workId] = problem
         }
     }
@@ -255,7 +264,7 @@ public final class BoardFlow {
     /// of twenty, so a server with always another page does not keep the phone reading — most
     /// recently changed first. Nil when it could not be read.
     public func family(of work: Work) async -> [Work]? {
-        let asked = generation
+        let asked = revoked
         var all: [Work] = []
         var cursor: String?
         var pages = 0
@@ -270,12 +279,15 @@ public final class BoardFlow {
                 cursor = page.nextCursor
                 pages += 1
             } while cursor != nil && pages < 20
-            guard asked == generation else { return nil }
+            guard asked == revoked else { return nil }
             return all
         } catch {
-            guard asked == generation else { return nil }
             let problem = InstallationProblem.of(error)
-            if case .accessRemoved = problem { emptied(by: problem) }
+            if case .accessRemoved = problem {
+                emptied(by: problem)
+                return nil
+            }
+            guard asked == revoked else { return nil }
             lastProblem = problem
             return nil
         }
@@ -346,6 +358,7 @@ public final class BoardFlow {
     /// way back.
     private func emptied(by problem: InstallationProblem) {
         generation += 1
+        revoked += 1
         board = nil
         work = []
         nextCursor = nil
