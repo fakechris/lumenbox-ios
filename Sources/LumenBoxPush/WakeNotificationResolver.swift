@@ -20,11 +20,16 @@ public struct ResolvedBannerContent: Sendable, Equatable {
     public let title: String
     public let body: String
     public let usedFallback: Bool
+    /// What waits in the installation the push named, when that could be said: that installation's
+    /// share of the badge on the app's icon (`NeedsYouBadgeShare`, `INV-2697`). Nil leaves the
+    /// badge as it is.
+    public let badge: Int?
 
-    public init(title: String, body: String, usedFallback: Bool) {
+    public init(title: String, body: String, usedFallback: Bool, badge: Int? = nil) {
         self.title = title
         self.body = body
         self.usedFallback = usedFallback
+        self.badge = badge
     }
 }
 
@@ -109,17 +114,26 @@ public struct WakeNotificationResolver: Sendable {
                 )
             }
             let summary = try JSONDecoder().decode(NotificationSummary.self, from: response.body)
+            // The badge counts what this phone knows of the installation named, and the item if it
+            // is one still to be counted. What the lock screen may not show does not change that.
+            let badge = NeedsYouBadgeShare.of(
+                currentConnection,
+                in: store,
+                arrived: summary.kind == .known(.work) ? nil : summary.itemId
+            )
             if currentConnection.redactLockScreenNotifications {
                 return ResolvedBannerContent(
                     title: currentConnection.displayName,
                     body: fallbackBody,
-                    usedFallback: false
+                    usedFallback: false,
+                    badge: badge
                 )
             }
             return ResolvedBannerContent(
                 title: summary.title,
                 body: summary.body,
-                usedFallback: false
+                usedFallback: false,
+                badge: badge
             )
         } catch {
             guard let currentConnection = latestConnection(for: conn, wake: wake) else { return fallbackContent }

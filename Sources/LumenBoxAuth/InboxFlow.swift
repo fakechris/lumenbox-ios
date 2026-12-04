@@ -150,6 +150,25 @@ public final class InboxFlow {
         }
     }
 
+    /// What this inbox contributes across installations (`NeedsYouBox`, `INV-2697`): what waits
+    /// here in the shared order, and whether it is anything to go by. Read now, or read before and
+    /// still what was waiting, counts; a reading that did not go through is said; one still waited
+    /// for says nothing yet.
+    public func share(installationId: String, installationName: String) -> NeedsYouShare {
+        let reach: NeedsYouShare.Reach
+        switch phase {
+        case .ready: reach = .counted
+        case .failed: reach = .unreachable
+        case .idle, .loading: reach = .unknown
+        }
+        return NeedsYouShare(
+            installationId: installationId,
+            installationName: installationName,
+            items: NeedsYouOrdering.sorted(items),
+            reach: reach
+        )
+    }
+
     /// The next page, when the last one said there is one. What cannot be read now can be asked
     /// for again.
     public func loadMore() async {

@@ -9,6 +9,7 @@ import LumenBoxStorage
 import LumenBoxTransport
 import Observation
 import UIKit
+import UserNotifications
 
 /// What the app keeps between its screens: the installations on this phone, each organisation's
 /// device credential, and the personal Mac. One is made when the app starts and handed to the
@@ -17,17 +18,23 @@ import UIKit
 @Observable
 final class AppModel {
     static let groupIdentifier = "group.com.lumenopen.lumenbox"
+    private static let chosenInstallationKey = "chosen-installation"
 
     let store: InstallationStore
     let keychain: SystemKeychainStore
     private let container: URL
     private let webAuth: any WebAuthPresenter
-    private var sessions: [String: DeviceSession] = [:]
+    // The flows and sessions below are lookups, not state: a screen never shows them changing,
+    // and the first screen asks for flows of every installation while it is drawn (`INV-2697`),
+    // so they are kept out of what the screens observe.
+    @ObservationIgnored private var sessions: [String: DeviceSession] = [:]
     /// What waits in each installation, and the answers: one per installation, kept.
-    private var inboxes: [String: InboxFlow] = [:]
+    @ObservationIgnored private var inboxes: [String: InboxFlow] = [:]
     /// Each installation's conversations, and its board: kept the same way (`INV-2247`).
-    private var conversationLists: [String: ConversationsFlow] = [:]
-    private var boards: [String: BoardFlow] = [:]
+    @ObservationIgnored private var conversationLists: [String: ConversationsFlow] = [:]
+    @ObservationIgnored private var boards: [String: BoardFlow] = [:]
+    /// Each installation's agents and what each is doing, kept the same way (`INV-2697`).
+    @ObservationIgnored private var rosters: [String: RosterFlow] = [:]
     /// The two digits asked for on a phone with no screen lock, on the way to a proof for a personal
     /// Mac (`StepUpChallengePrompt`).
     private let stepUpChallenge = StepUpChallengePrompt()
@@ -37,11 +44,13 @@ final class AppModel {
     /// with it (`inbox(for:)`).
     private let stepUpCoordinator: StepUpAuthPolicyCoordinator
     /// Sessions that ended with something still to destroy.
-    private var unfinished: [String: DeviceSession] = [:]
-    private var watchers: [String: Task<Void, Never>] = [:]
+    @ObservationIgnored private var unfinished: [String: DeviceSession] = [:]
+    @ObservationIgnored private var watchers: [String: Task<Void, Never>] = [:]
     /// The installations on this phone, as the screens show them: one leaves the list when its
     /// session ends, which is how every screen learns of it.
     private(set) var installations: [InstallationConnection] = []
+    /// The installation chosen last, while it is on this phone (`INV-2697`); kept between launches.
+    private(set) var chosenInstallationId: String? = UserDefaults.standard.string(forKey: AppModel.chosenInstallationKey)
     /// The one personal Mac this phone may have (`docs/110 §3`): paired by its QR code, with a
     /// session kept open from here on for as long as it stands.
     let personal: PersonalMacFlow
@@ -252,6 +261,13 @@ final class AppModel {
         conversations(for: connection).unwatch()
     }
 
+    /// By its id, so one already gone from the list is let go too.
+    func unwatchChanges(installationId: String) {
+        for (key, flow) in conversationLists where key.hasPrefix(installationId + "@") {
+            flow.unwatch()
+        }
+    }
+
     /// The personal Mac's, the same way.
     func watchPersonalChanges() async {
         await personalConversations().watch()
@@ -269,6 +285,80 @@ final class AppModel {
         forgetStaleFlows(for: connection, keeping: key)
         let flow = BoardFlow(connectionId: connection.id, store: store, transportProvider: streamingTransport(for: connection))
         boards[key] = flow
+        return flow
+    }
+
+    /// The installation the screens show (`INV-2697`): the one chosen last, while it is still on
+    /// this phone; otherwise the first.
+    var currentInstallation: InstallationConnection? {
+        if let id = chosenInstallationId, let chosen = installations.first(where: { $0.id == id }) {
+            return chosen
+        }
+        return installations.first
+    }
+
+    /// Chosen from the switch at the top of the first screen, or named by a notification that knows
+    /// where it is from: what every tab shows from here on, and at the next launch.
+    func selectInstallation(_ id: String) {
+        guard chosenInstallationId != id, installations.contains(where: { $0.id == id }) else { return }
+        chosenInstallationId = id
+        UserDefaults.standard.set(id, forKey: Self.chosenInstallationKey)
+    }
+
+    /// What waits across every installation on this phone (`NeedsYouBox`, `INV-2697`): each
+    /// installation's inbox, read once, put together. Derived here and nowhere else — the box on
+    /// the first screen, the badge on the icon and the `Needs you` list all read it.
+    var needsYouBox: NeedsYouBox {
+        NeedsYouBox(shares: installations.map { installation in
+            inbox(for: installation).share(installationId: installation.id, installationName: installation.displayName)
+        })
+    }
+
+    /// Every installation's inbox for the `Needs you` list (`INV-2697`): counted across installations,
+    /// each item with where it waits. A personal Mac that is asleep or away has nothing asked of
+    /// it, so what it had is shown from this phone's copy and nothing is answered from here.
+    var needsYouSources: [NeedsYouSource] {
+        installations.map { installation in
+            NeedsYouSource(
+                installation: installation,
+                flow: inbox(for: installation),
+                readOnly: installation.kind == .personalMac && personal.isAsleepOrAway
+            )
+        }
+    }
+
+    /// Reads what the first screen stands on (`INV-2697`): every installation's inbox once, then —
+    /// of the installation shown — its agents with their work, and its conversations.
+    func refreshFirstScreen() async {
+        await withTaskGroup(of: Void.self) { group in
+            for installation in installations {
+                group.addTask { @MainActor [inbox = inbox(for: installation)] in
+                    await inbox.load()
+                }
+            }
+        }
+        guard let current = currentInstallation else { return }
+        async let agents: Void = roster(for: current).load()
+        async let conversations: Void = conversations(for: current).load()
+        _ = await (agents, conversations)
+    }
+
+    /// The badge on the app's icon is what waits across every installation, set anew whenever that
+    /// changes while the app is open and whenever the app comes back (`INV-2697`). Closed, a push
+    /// can only say its own installation's share (`NeedsYouBadgeShare`).
+    func syncBadge() async {
+        try? await UNUserNotificationCenter.current().setBadgeCount(needsYouBox.count)
+    }
+
+    /// An installation's agents and what each is doing (`RosterFlow`, `INV-2697`), read again from
+    /// the installation's changes with its inbox and its conversations.
+    func roster(for connection: InstallationConnection) -> RosterFlow {
+        let key = Self.inboxKey(connection)
+        if let flow = rosters[key] { return flow }
+        forgetStaleFlows(for: connection, keeping: key)
+        let flow = RosterFlow(connectionId: connection.id, store: store, transportProvider: streamingTransport(for: connection))
+        conversations(for: connection).keepRosterCurrent(flow)
+        rosters[key] = flow
         return flow
     }
 
@@ -291,6 +381,7 @@ final class AppModel {
         }
         conversationLists = conversationLists.filter { !$0.key.hasPrefix(prefix) || $0.key == activeKey }
         boards = boards.filter { !$0.key.hasPrefix(prefix) || $0.key == activeKey }
+        rosters = rosters.filter { !$0.key.hasPrefix(prefix) || $0.key == activeKey }
     }
 
     /// Forgets all of the installation's flows, whichever pairing they were made for — so nothing
@@ -304,6 +395,7 @@ final class AppModel {
         }
         conversationLists = conversationLists.filter { !$0.key.hasPrefix(prefix) }
         boards = boards.filter { !$0.key.hasPrefix(prefix) }
+        rosters = rosters.filter { !$0.key.hasPrefix(prefix) }
     }
 
     /// The personal Mac's, whether or not the list of installations has been read since pairing.

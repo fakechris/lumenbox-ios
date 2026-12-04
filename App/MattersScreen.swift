@@ -1,0 +1,51 @@
+import LumenBoxAuth
+import LumenBoxContract
+import LumenBoxStorage
+import SwiftUI
+
+/// The 事 tab (`INV-2697`): what waits on the person — every installation's, counted together —
+/// and the installation shown's tasks. Its segments are the Mac sidebar's own words; the third,
+/// automations, waits for the contract to have routines to read and is not offered until then.
+/// Something waits: the tab opens on it. Until the conversation has its own dock (`INV-2698`),
+/// an item the box on the first screen named is found and marked here.
+struct MattersScreen: View {
+    @Binding var segment: Segment
+    @Binding var locating: NeedsYouLocate?
+    let pushDelegate: PushNotificationDelegate
+
+    @Environment(AppModel.self) private var model
+
+    enum Segment: Hashable {
+        case needsYou
+        case tasks
+    }
+
+    var body: some View {
+        Group {
+            switch segment {
+            case .needsYou:
+                NeedsYouScreen(sources: model.needsYouSources, locating: $locating)
+            case .tasks:
+                if let installation = model.currentInstallation {
+                    BoardScreen(
+                        flow: model.board(for: installation),
+                        conversations: model.conversations(for: installation)
+                    )
+                }
+            }
+        }
+        .safeAreaInset(edge: .top, spacing: 0) { segments }
+    }
+
+    private var segments: some View {
+        Picker("Matters", selection: $segment) {
+            Text("Needs you").tag(Segment.needsYou)
+            Text("Tasks").tag(Segment.tasks)
+        }
+        .pickerStyle(.segmented)
+        .padding(.horizontal)
+        .padding(.vertical, 8)
+        .background(.bar)
+        .accessibilityIdentifier("matters.segments")
+    }
+}

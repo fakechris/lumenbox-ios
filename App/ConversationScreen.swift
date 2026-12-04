@@ -5,114 +5,47 @@ import PhotosUI
 import SwiftUI
 import UniformTypeIdentifiers
 
-/// The conversations of one installation (`ConversationsFlow`, `INV-2247`): what each is about,
-/// whether the agent is in a turn in it, and whether something is new in it since it was last read.
-/// The list is read when the screen appears — from the change ledger, so it is current — and kept
-/// so from the events stream while the screen is on.
-struct ConversationsScreen: View {
-    let flow: ConversationsFlow
-    @Environment(\.scenePhase) private var scenePhase
-    @State private var readingMore = false
+/// An agent's conversation, with its others a tap away (`INV-2697`): the title is a menu of this
+/// agent's conversations as the list has them — its own first — and choosing one shows it in this
+/// place. A roster line is an agent, never a conversation; this is where its conversations are.
+struct AgentConversationScreen: View {
+    let list: ConversationsFlow
+    @State private var conversationId: String
+    @Environment(AppModel.self) private var model
+    @Environment(\.dismiss) private var dismiss
+
+    init(conversation: Conversation, list: ConversationsFlow) {
+        self.list = list
+        _conversationId = State(initialValue: conversation.id)
+    }
 
     var body: some View {
-        List {
-            ForEach(flow.conversations) { conversation in
-                NavigationLink {
-                    ConversationScreen(flow: flow.conversation(conversation.id), list: flow)
-                } label: {
-                    row(conversation)
-                }
-            }
-            if flow.nextCursor != nil, case .ready = flow.phase {
-                Section {
-                    Button {
-                        Task {
-                            readingMore = true
-                            await flow.loadMore()
-                            readingMore = false
-                        }
-                    } label: {
-                        HStack {
-                            Text("Load more")
-                            Spacer()
-                            if readingMore { ProgressView() }
-                        }
-                    }
-                    .disabled(readingMore)
-                }
-            }
+        ConversationScreen(flow: list.conversation(conversationId), list: list, siblings: siblings) { id in
+            conversationId = id
         }
-        .overlay {
-            if flow.phase == .loading {
-                ProgressView()
-            } else if flow.phase == .ready, flow.conversations.isEmpty {
-                ContentUnavailableView(
-                    "No conversations yet",
-                    systemImage: "bubble.left.and.bubble.right",
-                    description: Text("What is said to the agent on the Mac or the page shows here.")
-                )
-            } else if case .failed(let problem) = flow.phase {
-                ContentUnavailableView {
-                    Label("Could not read the conversations", systemImage: "exclamationmark.bubble")
-                } description: {
-                    problem.message
-                } actions: {
-                    Button("Try again") { Task { await flow.load() } }
-                        .buttonStyle(.borderedProminent)
-                }
-            }
+        .id(conversationId)
+        .onChange(of: model.installations.contains { $0.id == list.connectionId }, initial: false) { _, shown in
+            // Signed out of, its access removed, the Mac forgotten: back to the roster.
+            if !shown { dismiss() }
         }
-        .navigationTitle("Conversations")
-        .navigationBarTitleDisplayMode(.inline)
-        .task {
-            await flow.load()
-            guard !Task.isCancelled else { return }
-            await flow.watch()
-        }
-        // The stream is the installation's while it is entered, not this screen's: it stays open
-        // when the person goes to read what waits (`INV-2664`).
-        .refreshable { await flow.load() }
-        // Back from the background: caught up from the ledger first.
-        .onChange(of: scenePhase) { _, phase in
-            if phase == .active { Task { await flow.load() } }
+        // Another installation was chosen, or a notification named one: what is shown belongs to
+        // the installation before.
+        .onChange(of: model.currentInstallation?.id, initial: false) { _, _ in
+            dismiss()
         }
     }
 
-    private func row(_ conversation: Conversation) -> some View {
-        HStack(alignment: .firstTextBaseline) {
-            VStack(alignment: .leading, spacing: 2) {
-                Text(conversation.title)
-                Text(subtitle(conversation))
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
+    /// This agent's conversations as the list has them: its own first, then the latest written.
+    private var siblings: [Conversation] {
+        guard let agentId = list.conversations.first(where: { $0.id == conversationId })?.agentId else { return [] }
+        return list.conversations
+            .filter { $0.agentId == agentId }
+            .sorted { lhs, rhs in
+                if lhs.kind != rhs.kind {
+                    return lhs.kind == .known(.main)
+                }
+                return (lhs.updatedAt ?? "") > (rhs.updatedAt ?? "")
             }
-            Spacer(minLength: 0)
-            // What a person sent that the agent has not taken in yet (`INV-2667`).
-            if let waiting = conversation.unreadSentIds?.count, waiting > 0 {
-                Text(L10n.format("%lld not read yet", waiting))
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                    .padding(.horizontal, 8)
-                    .padding(.vertical, 3)
-                    .background(.fill.tertiary, in: Capsule())
-                    .accessibilityIdentifier("conversations.not-read-yet")
-            }
-            if conversation.running {
-                ProgressView()
-                    .controlSize(.small)
-                    .accessibilityLabel("Working on it")
-            } else if flow.hasChanged(conversation) {
-                Image(systemName: "circle.fill")
-                    .font(.system(size: 8))
-                    .foregroundStyle(.tint)
-                    .accessibilityLabel("Something new")
-            }
-        }
-        .accessibilityValue(flow.hasChanged(conversation) ? "Something new" : "")
-    }
-
-    private func subtitle(_ conversation: Conversation) -> String {
-        conversation.running ? String(localized: "Working on it") : conversation.agentName
     }
 }
 
@@ -127,6 +60,10 @@ struct ConversationsScreen: View {
 struct ConversationScreen: View {
     let flow: ConversationFlow
     let list: ConversationsFlow
+    /// The agent's other conversations, when it has more than one (`AgentConversationScreen`).
+    var siblings: [Conversation] = []
+    /// Another of them was chosen to be shown in this one's place.
+    var onSwitch: (String) -> Void = { _ in }
     @Environment(AppModel.self) private var model
     @Environment(\.scenePhase) private var scenePhase
     @State private var drafting = ""
@@ -214,9 +151,28 @@ struct ConversationScreen: View {
         }
         .safeAreaInset(edge: .top, spacing: 0) { statusBanner }
         .safeAreaInset(edge: .bottom) { composer }
-        .navigationTitle(list.conversations.first { $0.id == flow.conversationId }?.title ?? String(localized: "Conversation"))
+        .navigationTitle(title)
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
+            // More than one conversation to this agent: the title says which is shown, and opens
+            // the others (`INV-2697`).
+            if siblings.count > 1 {
+                ToolbarItem(placement: .principal) {
+                    Menu {
+                        ForEach(siblings) { conversation in
+                            Button(conversation.title) { onSwitch(conversation.id) }
+                        }
+                    } label: {
+                        HStack(spacing: 4) {
+                            Text(title).lineLimit(1)
+                            Image(systemName: "chevron.down")
+                                .font(.caption2)
+                                .foregroundStyle(.secondary)
+                        }
+                    }
+                    .accessibilityIdentifier("conversation.switch")
+                }
+            }
             ToolbarItemGroup(placement: .topBarTrailing) {
                 if !flow.canWrite {
                     Image(systemName: "lock")
@@ -240,7 +196,13 @@ struct ConversationScreen: View {
             lastKnownMessageID = flow.messages.last?.id
             await flow.start()
             list.markRead(flow.conversationId)
+            markOpened()
             updateWorking()
+        }
+        // Written in while the person is here: read as it arrives, so only what comes after they
+        // leave is news.
+        .onChange(of: list.conversations.first { $0.id == flow.conversationId }?.updatedAt) { _, _ in
+            markOpened()
         }
         // What was being written when the person left this conversation: back whole, attachments
         // too, and only from this conversation of this installation (`ConversationDrafts`, `INV-2666`).
@@ -255,6 +217,7 @@ struct ConversationScreen: View {
             voice.cancel()
             working.stop()
             flow.stop()
+            markOpened()
         }
         .onChange(of: scenePhase) { _, phase in
             // Away from the front, the indicator has nothing true to say.
@@ -266,6 +229,18 @@ struct ConversationScreen: View {
         }
         .fileImporter(isPresented: $importing, allowedContentTypes: [.item]) { result in
             Task { await importFile(result) }
+        }
+    }
+
+    private var title: String {
+        list.conversations.first { $0.id == flow.conversationId }?.title ?? String(localized: "Conversation")
+    }
+
+    /// What the conversation holds now is read: only what is written after is news to the roster
+    /// (`ConversationsFlow.hasNews`, `INV-2697`).
+    private func markOpened() {
+        if let conversation = list.conversations.first(where: { $0.id == flow.conversationId }) {
+            list.markOpened(conversation)
         }
     }
 

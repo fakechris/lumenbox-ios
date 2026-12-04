@@ -177,6 +177,8 @@ struct LocalizationTests {
         let catalog = try Self.catalog()
         let sources = try Self.sources()
         let app = try #require(sources.first { $0.file == "LumenBoxApp.swift" }?.code)
+        // The list of installations, with what removing one says, is the 我 tab's (`INV-2697`).
+        let me = try #require(sources.first { $0.file == "MeScreen.swift" }?.code)
         let copy = try #require(sources.first { $0.file == "Localization.swift" }?.code)
         let screen = try #require(sources.first { $0.file == "ConversationScreen.swift" }?.code)
 
@@ -194,7 +196,7 @@ struct LocalizationTests {
         }
         #expect(catalog.chinese["Forget %@?"]?.contains("%@") == true, "the dialog's title names the Mac")
         #expect(copy.contains("static func message(for installation: InstallationConnection) -> String"), "the list's dialog chooses by what the installation is")
-        #expect(app.contains("Text(removing.map(RemovalCopy.message(for:)) ?? \"\")"), "and says it that way")
+        #expect(me.contains("Text(removing.map(RemovalCopy.message(for:)) ?? \"\")"), "and says it that way")
         #expect(removals[0].contains("phone forgets") && removals[1].contains("device signs out"), "a Mac's says the Mac stays; an organisation's that nothing is removed from the server")
         #expect(catalog.chinese[removals[0]]?.contains("保持不变") == true)
         #expect(catalog.chinese[removals[1]]?.contains("服务器上的内容不受影响") == true)
