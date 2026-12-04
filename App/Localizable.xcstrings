@@ -749,6 +749,17 @@
         }
       }
     },
+    "Could not read the task": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "无法读取任务"
+          }
+        }
+      }
+    },
     "Could not read what waits": {
       "extractionState": "manual",
       "localizations": {
@@ -2642,6 +2653,17 @@
         }
       }
     },
+    "Task": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "任务"
+          }
+        }
+      }
+    },
     "Tasks": {
       "extractionState": "manual",
       "localizations": {
@@ -3187,6 +3209,17 @@
           "stringUnit": {
             "state": "translated",
             "value": "这类事项是这个 App 还不认识的新类型。请在它所在的地方处理：Mac 上或浏览器里。"
+          }
+        }
+      }
+    },
+    "This no longer needs you.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "这条已经不需要你了。"
           }
         }
       }

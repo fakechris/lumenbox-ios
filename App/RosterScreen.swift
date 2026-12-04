@@ -9,6 +9,9 @@ import SwiftUI
 /// an agent, never a conversation: a tap opens the agent's own conversation, and its others are a
 /// tap away from there.
 struct RosterScreen: View {
+    /// A conversation opened from outside the roster — one a tapped banner named (`INV-2687`):
+    /// pushed onto this stack, and let go.
+    @Binding var opening: ConversationRoute?
     /// The box was tapped, for an item no conversation here can hold: 事 opens on what waits,
     /// finding the item in the list.
     let openMatters: (NeedsYouBox.Entry?) -> Void
@@ -29,6 +32,13 @@ struct RosterScreen: View {
     var body: some View {
         NavigationStack(path: $path) {
             roster
+        }
+        // Named before this screen stood — a tap that launched the app — or after: either way
+        // the conversation it named is the one on top.
+        .onChange(of: opening, initial: true) { _, route in
+            guard let route else { return }
+            path = [route]
+            opening = nil
         }
     }
 

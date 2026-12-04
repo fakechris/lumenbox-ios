@@ -12,6 +12,8 @@ import SwiftUI
 struct MattersScreen: View {
     @Binding var segment: Segment
     @Binding var locating: NeedsYouLocate?
+    /// A task opened by its id, as a tapped banner names one (`INV-2687`): pushed onto this stack.
+    @Binding var openingTask: TaskRoute?
     let pushDelegate: PushNotificationDelegate
 
     @Environment(AppModel.self) private var model
@@ -36,6 +38,15 @@ struct MattersScreen: View {
             }
         }
         .safeAreaInset(edge: .top, spacing: 0) { segments }
+        .navigationDestination(item: $openingTask) { route in
+            if let installation = model.installations.first(where: { $0.id == route.installationId }) {
+                TaskOpeningScreen(
+                    workId: route.workId,
+                    board: model.board(for: installation),
+                    conversations: model.conversations(for: installation)
+                )
+            }
+        }
     }
 
     private var segments: some View {

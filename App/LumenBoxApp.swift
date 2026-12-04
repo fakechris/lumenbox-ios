@@ -1,4 +1,5 @@
 import LumenBoxAuth
+import LumenBoxContract
 import LumenBoxPush
 import LumenBoxStorage
 import LumenBoxTransport
@@ -69,8 +70,16 @@ struct MainTabsView: View {
     @Environment(\.scenePhase) private var scenePhase
     @State private var tab: Tab = .conversations
     @State private var matters: MattersScreen.Segment = .needsYou
-    /// What the matters tab is to find when it opens: an item the box on the first screen named.
+    /// What the matters tab is to find when it opens: an item the box on the first screen named,
+    /// or one a tapped banner named (`INV-2687`).
     @State private var locating: NeedsYouLocate?
+    /// A conversation a tapped banner goes to, pushed onto the first screen's stack there.
+    @State private var conversationOpening: ConversationRoute?
+    /// A task a tapped banner goes to, pushed onto the matters stack.
+    @State private var taskOpening: TaskRoute?
+    /// The tab was turned to 事 for a tapped banner to land: its own rule — what waits, when it is
+    /// turned to — does not apply to that turn.
+    @State private var tabTurnedForARoute = false
     @State private var signInSheet: SignInSheet?
     @State private var pairingMac = false
     /// A sign-in's callback arrived with no sign-in under way (`INV-2666`).
@@ -159,7 +168,9 @@ struct MainTabsView: View {
         }
         .onAppear {
             model.reload()
+            pushDelegate.openNotification = { tap in await openPush(tap) }
         }
+        .onDisappear { pushDelegate.openNotification = nil }
         // The Mac is paired, gone, or what waits on it was read: the tabs follow.
         .onChange(of: model.installations) { oldValue, newValue in
             for removed in oldValue where !newValue.contains(where: {
@@ -204,7 +215,10 @@ struct MainTabsView: View {
                 break
             }
         }
+        // Which sign-in each installation is in is noted first, before anything is awaited: a
+        // banner delivered under the one before must not open under a new one (`INV-2687`).
         .task(id: model.installations.map { PushConnectionSyncIdentity($0) }) {
+            pushDelegate.noteSessions(model.installations)
             await updatePushConnections()
         }
         // The badge is what waits across every installation, while the app is open (`INV-2697`);
@@ -228,8 +242,9 @@ struct MainTabsView: View {
 
     private var tabs: some View {
         TabView(selection: $tab) {
-            // The stack is the roster's own: it opens a conversation from the box, in place.
-            RosterScreen { entry in
+            // The stack is the roster's own: it opens a conversation from the box, in place — and
+            // one a tapped banner named.
+            RosterScreen(opening: $conversationOpening) { entry in
                 openMatters(on: entry)
             }
             .tabItem {
@@ -238,7 +253,12 @@ struct MainTabsView: View {
             .tag(Tab.conversations)
 
             NavigationStack {
-                MattersScreen(segment: $matters, locating: $locating, pushDelegate: pushDelegate)
+                MattersScreen(
+                    segment: $matters,
+                    locating: $locating,
+                    openingTask: $taskOpening,
+                    pushDelegate: pushDelegate
+                )
             }
             .tabItem {
                 Label("Matters", systemImage: "tray.2")
@@ -254,6 +274,10 @@ struct MainTabsView: View {
             .tag(Tab.me)
         }
         .onChange(of: tab) { _, tab in
+            if tabTurnedForARoute {
+                tabTurnedForARoute = false
+                return
+            }
             // Something waits: the tab opens on it, as on the Mac it is one step away.
             if tab == .matters, model.needsYouBox.isWaiting { matters = .needsYou }
         }
@@ -268,6 +292,95 @@ struct MainTabsView: View {
         }
         matters = .needsYou
         tab = .matters
+    }
+
+    /// A banner was tapped (`INV-2687`). The installation it names is looked up now, and what
+    /// waits there is read now: where the tap goes follows from that (`PushNotificationRouting`),
+    /// not from anything the banner remembers.
+    private func openPush(_ tap: PushNotificationTap) async {
+        let store = model.store
+        guard store.reloadConnectionsFromDisk(),
+              let connection = store.connection(byConnId: tap.reference.connId) else { return }
+        // Removed, or signed in again since the banner was delivered: nothing opens, and nothing
+        // is asked of the installation.
+        guard pushDelegate.sessions.isOfCurrentSession(connection, deliveredAt: tap.deliveredAt) else { return }
+        // A work that ended goes to the board, and a fallback banner — naming no item — to what
+        // waits: neither is decided by a reading.
+        if tap.reference.isWork || tap.reference.itemId == nil {
+            land(decided(tap, connection: connection, inbox: .unreadable))
+            return
+        }
+        let read = Task { await route(tap, for: connection) }
+        // Where the item is takes a reading. Where nothing answers in a moment, what waits is
+        // opened meanwhile — it says itself what went wrong — and the tap is followed from there.
+        let meanwhile = Task { @MainActor in
+            _ = try? await Task.sleep(for: .seconds(2))
+            if !Task.isCancelled { land(.needsYou(installationId: connection.id, itemId: nil, gone: false)) }
+        }
+        land(await read.value)
+        meanwhile.cancel()
+    }
+
+    /// The tap's route: the installation's inbox read now, and its conversations when the item's
+    /// answer goes into one — they may not be read yet, on a tap that launched the app.
+    private func route(_ tap: PushNotificationTap, for connection: InstallationConnection) async -> PushNotificationRoute {
+        let flow = model.inbox(for: connection)
+        await flow.load()
+        let inbox: InboxReading = if case .ready = flow.phase { .read(flow.items) } else { .unreadable }
+        let list = model.conversations(for: connection)
+        if let item = tap.reference.itemId.flatMap({ inbox.item($0) }),
+           item.conversationId != nil || item.agentId != nil {
+            await list.load()
+        }
+        return decided(tap, connection: connection, inbox: inbox, conversations: list.conversations)
+    }
+
+    private func decided(
+        _ tap: PushNotificationTap,
+        connection: InstallationConnection,
+        inbox: InboxReading,
+        conversations: [Conversation] = []
+    ) -> PushNotificationRoute {
+        PushNotificationRouting.route(
+            tap.reference,
+            connection: connection,
+            deliveredAt: tap.deliveredAt,
+            sessions: pushDelegate.sessions,
+            conversations: conversations,
+            inbox: inbox
+        )
+    }
+
+    private func land(_ route: PushNotificationRoute) {
+        switch route {
+        case .nowhere:
+            break
+        case .board(let installationId):
+            model.selectInstallation(installationId)
+            turnToMatters(.tasks)
+        case .task(let installationId, let workId):
+            model.selectInstallation(installationId)
+            taskOpening = TaskRoute(installationId: installationId, workId: workId)
+            turnToMatters(.tasks)
+        case .conversation(let installationId, let conversationId, let itemId):
+            model.selectInstallation(installationId)
+            conversationOpening = ConversationRoute(conversationId: conversationId, locate: itemId)
+            tab = .conversations
+        case .needsYou(let installationId, let itemId, let gone):
+            model.selectInstallation(installationId)
+            locating = NeedsYouLocate(installationId: installationId, itemId: itemId, gone: gone)
+            turnToMatters(.needsYou)
+        }
+    }
+
+    /// 事 opens on the segment a tapped banner goes to — which may be the tasks, with something
+    /// waiting elsewhere in the installation.
+    private func turnToMatters(_ segment: MattersScreen.Segment) {
+        if tab != .matters {
+            tabTurnedForARoute = true
+            tab = .matters
+        }
+        matters = segment
     }
 
     private func signIn() {

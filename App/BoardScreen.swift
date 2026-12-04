@@ -124,6 +124,53 @@ struct BoardScreen: View {
     }
 }
 
+/// A task on the stack of 事, named by its id: where a tapped banner about one goes (`INV-2687`).
+struct TaskRoute: Hashable {
+    let installationId: String
+    let workId: String
+}
+
+/// One card of the board opened by its id — it may be behind the board's first page, or not on
+/// the board at all: read first, then the work's page.
+struct TaskOpeningScreen: View {
+    let workId: String
+    let board: BoardFlow
+    let conversations: ConversationsFlow
+    @State private var work: Work?
+    @State private var problem: InstallationProblem?
+
+    var body: some View {
+        Group {
+            if let work {
+                WorkScreen(work: work, board: board, conversations: conversations)
+            } else if let problem {
+                ContentUnavailableView {
+                    Label("Could not read the task", systemImage: "exclamationmark.rectangle")
+                } description: {
+                    problem.message
+                } actions: {
+                    Button("Try again") { Task { await read() } }
+                        .buttonStyle(.borderedProminent)
+                }
+            } else {
+                ProgressView()
+            }
+        }
+        .navigationTitle("Task")
+        .navigationBarTitleDisplayMode(.inline)
+        .task { await read() }
+    }
+
+    private func read() async {
+        problem = nil
+        guard let read = await board.card(workId) else {
+            problem = board.lastProblem ?? .unexpected
+            return
+        }
+        work = read
+    }
+}
+
 /// One card of the board: the request, what was done so far, and what it handed over.
 struct WorkScreen: View {
     let work: Work

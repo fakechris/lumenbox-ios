@@ -8,19 +8,51 @@ import Observation
 import UIKit
 import UserNotifications
 
+/// A tapped banner as it may be carried to the main actor: what it names, and when it was
+/// delivered. The system's own objects stay where they were read.
+struct PushNotificationTap: Sendable {
+    let reference: WakeNotificationReference
+    let deliveredAt: Date
+
+    init?(_ response: UNNotificationResponse) {
+        guard let reference = WakeNotificationReference(userInfo: response.notification.request.content.userInfo) else {
+            return
+        }
+        self.reference = reference
+        deliveredAt = response.notification.date
+    }
+}
+
+/// The app's: registering for pushes and keeping them in step with the installations
+/// (`INV-2249`), and — as the notification center's own delegate — saying how a push arrives
+/// while the app is in front, and where a tap on one opens (`INV-2687`).
 @MainActor
 @Observable
-final class PushNotificationDelegate: NSObject, UIApplicationDelegate {
+final class PushNotificationDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCenterDelegate {
+    private static let sessionsKey = "push.sessions"
+
     private let gateway: PushGatewayClient
     private var syncCoordinator: DevicePushSyncCoordinator?
     private var coordinatorStore: InstallationStore?
     private var connections: [InstallationConnection] = []
     private var transports: [String: any APITransport] = [:]
     var cleanupWarningConnection: String?
+    /// The sign-in each installation was last seen in, and when it began (`PushSessionLedger`),
+    /// kept between launches: a banner tapped at the next launch still finds the count.
+    @ObservationIgnored private(set) var sessions: PushSessionLedger
+    /// Where the tabs open a tapped banner, once they stand (`MainTabsView`). A tap that came
+    /// first — one that launched the app — waits in `pendingTap` until they do.
+    @ObservationIgnored var openNotification: (@MainActor (PushNotificationTap) async -> Void)? {
+        didSet { openPendingTap() }
+    }
+    @ObservationIgnored private var pendingTap: PushNotificationTap?
 
     override init() {
         let keychain = SystemKeychainStore()
         gateway = PushGatewayClient(keychain: keychain)
+        sessions = UserDefaults.standard.data(forKey: Self.sessionsKey)
+            .flatMap { try? JSONDecoder().decode(PushSessionLedger.self, from: $0) }
+            ?? PushSessionLedger()
         super.init()
     }
 
@@ -28,6 +60,9 @@ final class PushNotificationDelegate: NSObject, UIApplicationDelegate {
         _ application: UIApplication,
         didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]? = nil
     ) -> Bool {
+        // A push while the app is in front, and a tap on one, are answered from here — set before
+        // anything is delivered, a tap that launched the app included.
+        UNUserNotificationCenter.current().delegate = self
         Task { @MainActor in
             do {
                 let authorized = try await UNUserNotificationCenter.current().requestAuthorization(
@@ -67,6 +102,7 @@ final class PushNotificationDelegate: NSObject, UIApplicationDelegate {
         store: InstallationStore,
         transports: [String: any APITransport]
     ) async {
+        noteSessions(connections)
         if coordinatorStore !== store {
             syncCoordinator = DevicePushSyncCoordinator(store: store, gatewayClient: gateway)
             coordinatorStore = store
@@ -172,5 +208,60 @@ final class PushNotificationDelegate: NSObject, UIApplicationDelegate {
         #else
         false
         #endif
+    }
+
+    // MARK: - Tapped banners (`INV-2687`)
+
+    /// The installations as they stand now. One seen under another sign-in than last time was
+    /// signed out and in again: that sign-in began now, and a banner delivered before it is the
+    /// one before's, and opens nothing.
+    func noteSessions(_ connections: [InstallationConnection], now: Date = Date()) {
+        var noted = sessions
+        noted.note(connections, now: now)
+        guard noted != sessions, let data = try? JSONEncoder().encode(noted) else { return }
+        sessions = noted
+        UserDefaults.standard.set(data, forKey: Self.sessionsKey)
+    }
+
+    private func opened(_ tap: PushNotificationTap) async {
+        guard let openNotification else {
+            pendingTap = tap
+            return
+        }
+        await openNotification(tap)
+    }
+
+    private func openPendingTap() {
+        guard let openNotification, let tap = pendingTap else { return }
+        pendingTap = nil
+        Task { await openNotification(tap) }
+    }
+
+    // MARK: - UNUserNotificationCenterDelegate
+
+    /// Arrived while the app is in front: a banner all the same, and in Notification Center —
+    /// not swallowed.
+    nonisolated func userNotificationCenter(
+        _ center: UNUserNotificationCenter,
+        willPresent notification: UNNotification,
+        withCompletionHandler completionHandler: @escaping (UNNotificationPresentationOptions) -> Void
+    ) {
+        completionHandler([.banner, .list, .sound])
+    }
+
+    /// A banner was tapped. Swiping one away on the lock screen is not a tap, and a notification
+    /// that names no wake is not one of this app's: neither opens anything.
+    nonisolated func userNotificationCenter(
+        _ center: UNUserNotificationCenter,
+        didReceive response: UNNotificationResponse,
+        withCompletionHandler completionHandler: @escaping () -> Void
+    ) {
+        guard response.actionIdentifier == UNNotificationDefaultActionIdentifier,
+              let tap = PushNotificationTap(response) else {
+            completionHandler()
+            return
+        }
+        Task { @MainActor [weak self] in await self?.opened(tap) }
+        completionHandler()
     }
 }

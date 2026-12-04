@@ -24,12 +24,26 @@ public struct ResolvedBannerContent: Sendable, Equatable {
     /// share of the badge on the app's icon (`NeedsYouBadgeShare`, `INV-2697`). Nil leaves the
     /// badge as it is.
     public let badge: Int?
+    /// The item the notification names, and its kind's name, once the notification was read —
+    /// under lock-screen redaction too: the words are what the lock screen may not show, and the
+    /// reference is not shown (`INV-2687`). Nil on a fallback: it names nothing.
+    public let itemId: String?
+    public let kind: String?
 
-    public init(title: String, body: String, usedFallback: Bool, badge: Int? = nil) {
+    public init(
+        title: String,
+        body: String,
+        usedFallback: Bool,
+        badge: Int? = nil,
+        itemId: String? = nil,
+        kind: String? = nil
+    ) {
         self.title = title
         self.body = body
         self.usedFallback = usedFallback
         self.badge = badge
+        self.itemId = itemId
+        self.kind = kind
     }
 }
 
@@ -126,14 +140,18 @@ public struct WakeNotificationResolver: Sendable {
                     title: currentConnection.displayName,
                     body: fallbackBody,
                     usedFallback: false,
-                    badge: badge
+                    badge: badge,
+                    itemId: summary.itemId,
+                    kind: summary.kind.rawValue
                 )
             }
             return ResolvedBannerContent(
                 title: summary.title,
                 body: summary.body,
                 usedFallback: false,
-                badge: badge
+                badge: badge,
+                itemId: summary.itemId,
+                kind: summary.kind.rawValue
             )
         } catch {
             guard let currentConnection = latestConnection(for: conn, wake: wake) else { return fallbackContent }

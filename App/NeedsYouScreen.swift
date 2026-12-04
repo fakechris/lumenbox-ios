@@ -15,11 +15,15 @@ struct NeedsYouSource: Identifiable {
 }
 
 /// What the list is to find and mark when it opens: an item that waits, in the installation it
-/// waits in — one no conversation here can hold (`RosterScreen.open`); a notification's, until
-/// its route is wired (`INV-2687`).
+/// waits in — one no conversation here can hold (`RosterScreen.open`), or one a tapped banner
+/// named (`INV-2687`).
 struct NeedsYouLocate: Equatable {
     let installationId: String
-    let itemId: String
+    /// Nil when the item is known not to be among what waits.
+    let itemId: String?
+    /// The list was read and the item is no longer in it: said above the list, as something that
+    /// no longer needs the person — not as a failure.
+    var gone: Bool = false
 }
 
 import LumenBoxAuth
@@ -167,6 +171,7 @@ struct NeedsYouScreen: View {
     private var list: some View {
         ScrollViewReader { proxy in
             List {
+                gone
                 asleep
                 queued
                 cards
@@ -189,6 +194,18 @@ struct NeedsYouScreen: View {
             .onChange(of: located, initial: true) { _, target in
                 guard let target else { return }
                 proxy.scrollTo(target, anchor: .center)
+            }
+        }
+    }
+
+    /// What a tapped banner named is no longer waiting: said here once, and let go.
+    @ViewBuilder
+    private var gone: some View {
+        if locating?.gone == true {
+            Section {
+                Label("This no longer needs you.", systemImage: "checkmark.circle")
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
             }
         }
     }
@@ -291,11 +308,12 @@ struct NeedsYouScreen: View {
         sources.first { $0.installation.id == entry.installationId }
     }
 
-    /// The item that was named stays marked for a moment, then is only a row again.
+    /// The item that was named stays marked for a moment, then is only a row again. That it is
+    /// gone is said a little longer.
     private func keepTheMark() {
-        guard locating != nil else { return }
+        guard let target = locating else { return }
         Task {
-            try? await Task.sleep(for: .seconds(3))
+            try? await Task.sleep(for: target.gone ? .seconds(8) : .seconds(3))
             if !Task.isCancelled { locating = nil }
         }
     }

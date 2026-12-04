@@ -25,15 +25,21 @@ public final class NotificationService: UNNotificationServiceExtension {
         completionLock.withLock { activeCompletion = completion }
         completion.scheduleTimeout()
 
-        guard let wake = Self.wakePayload(from: request.content.userInfo),
-              let resolver = Self.makeResolver() else {
+        guard let reference = WakeNotificationReference(userInfo: request.content.userInfo) else {
+            completion.finishFallback()
+            return
+        }
+        // Until the notification is read the banner says only which wake it is for: a fallback
+        // names no item, whatever the push itself carried (`INV-2687`).
+        fallback.userInfo = WakeNotificationReference(wake: reference.wake).objectUserInfo
+        guard let resolver = Self.makeResolver() else {
             completion.finishFallback()
             return
         }
 
         let resolutionTask = Task {
-            let resolved = await resolver.resolve(wake, timeout: .seconds(20))
-            completion.finish(completion.content(for: resolved))
+            let resolved = await resolver.resolve(reference.wake, timeout: .seconds(20))
+            completion.finish(completion.content(for: resolved, of: reference))
         }
         completionLock.withLock { activeResolutionTask = resolutionTask }
     }
@@ -46,16 +52,6 @@ public final class NotificationService: UNNotificationServiceExtension {
         }
         resolutionTask?.cancel()
         completion?.finishFallback()
-    }
-
-    private static func wakePayload(from userInfo: [AnyHashable: Any]) -> WakePayload? {
-        guard let connId = userInfo["connId"] as? String,
-              !connId.isEmpty,
-              let sequence = userInfo["seq"] as? NSNumber,
-              CFGetTypeID(sequence) != CFBooleanGetTypeID(),
-              let seq = Int(exactly: sequence.int64Value),
-              seq >= 0 else { return nil }
-        return WakePayload(connId: connId, seq: seq)
     }
 
     private static func makeResolver() -> WakeNotificationResolver? {
@@ -164,10 +160,16 @@ private final class NotificationServiceCompletion: @unchecked Sendable {
         DispatchQueue.main.asyncAfter(deadline: .now() + 20, execute: timeout)
     }
 
-    func content(for resolved: ResolvedBannerContent) -> UNNotificationContent {
+    /// The banner as resolved. What it says about itself is the wake, and the item once the
+    /// notification was read — the reference is not among the words redaction hides — and nothing
+    /// else (`INV-2687`); a fallback keeps the wake alone.
+    func content(for resolved: ResolvedBannerContent, of reference: WakeNotificationReference) -> UNNotificationContent {
         let content = (fallback.mutableCopy() as? UNMutableNotificationContent) ?? UNMutableNotificationContent()
         content.title = resolved.title
         content.body = resolved.body
+        if let itemId = resolved.itemId {
+            content.userInfo = reference.naming(itemId: itemId, kind: resolved.kind).objectUserInfo
+        }
         // That one installation's share of what waits; the app counts every installation while it
         // is open (`INV-2697`).
         if let badge = resolved.badge {
