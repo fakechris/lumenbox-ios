@@ -1,6 +1,7 @@
 import AVFoundation
 import LumenBoxAuth
 import LumenBoxContract
+import LumenBoxStorage
 import PhotosUI
 import SwiftUI
 import UniformTypeIdentifiers
@@ -10,19 +11,27 @@ import UniformTypeIdentifiers
 /// place. A roster line is an agent, never a conversation; this is where its conversations are.
 struct AgentConversationScreen: View {
     let list: ConversationsFlow
+    /// The item a box or a notification named (`INV-2698`): its card is found and opened once the
+    /// agent's waiting is read.
+    var locate: String? = nil
+    /// 「还有 n 条 ›」on the line a finished agent leaves: to the tightest of what waits elsewhere.
+    var onOpenOthers: () -> Void = {}
     @State private var conversationId: String
     @Environment(AppModel.self) private var model
     @Environment(\.dismiss) private var dismiss
 
-    init(conversation: Conversation, list: ConversationsFlow) {
+    init(conversation: Conversation, list: ConversationsFlow, locate: String? = nil, onOpenOthers: @escaping () -> Void = {}) {
         self.list = list
+        self.locate = locate
+        self.onOpenOthers = onOpenOthers
         _conversationId = State(initialValue: conversation.id)
     }
 
     var body: some View {
-        ConversationScreen(flow: list.conversation(conversationId), list: list, siblings: siblings) { id in
-            conversationId = id
-        }
+        ConversationScreen(
+            flow: list.conversation(conversationId), list: list, siblings: siblings,
+            locate: locate, onSwitch: { id in conversationId = id }, onOpenOthers: onOpenOthers
+        )
         .id(conversationId)
         .onChange(of: model.installations.contains { $0.id == list.connectionId }, initial: false) { _, shown in
             // Signed out of, its access removed, the Mac forgotten: back to the roster.
@@ -63,6 +72,9 @@ struct ConversationScreen: View {
     var siblings: [Conversation] = []
     /// Another of them was chosen to be shown in this one's place.
     var onSwitch: (String) -> Void = { _ in }
+    /// 「还有 n 条 ›」on the line a finished agent leaves (`INV-2698`): to the tightest of what
+    /// waits elsewhere.
+    var onOpenOthers: () -> Void = {}
     @Environment(AppModel.self) private var model
     @Environment(\.scenePhase) private var scenePhase
     @State private var drafting = ""
@@ -96,6 +108,42 @@ struct ConversationScreen: View {
     @State private var lastKnownMessageID: String?
     /// The list's scroll proxy, kept so the search bar and the capsule can scroll it.
     @State private var scrollProxy: ScrollViewProxy?
+    /// Where the dock stands from showing to showing (`INV-2698`).
+    @State private var dock = NeedDockState()
+    /// The item a box or a notification named: the dock finds it and opens its card.
+    @State private var toLocate: String?
+    /// The card just found is marked for a moment, then is only a card again.
+    @State private var dockMarked = false
+    /// Whether the composer has the keyboard, and whether the search field has it. With either
+    /// up, the words have the room: the dock is one line and the bar of the agent's work is put
+    /// away (`NeedDockLayout`).
+    @FocusState private var composing: Bool
+    @FocusState private var searchFocused: Bool
+    /// The height on show, as an open card is measured against it (`NeedDockLayout.openAtMost`).
+    @State private var pageHeight: CGFloat = 0
+    /// A task named in the words was tapped: its page opens here.
+    @State private var openedWork: WorkRoute?
+    /// The agent's unfinished work, opened from the bar at the top.
+    @State private var workShown = false
+    @State private var opening: String?
+    @State private var preview: PreparedPreviewFile?
+    @State private var previewProblem: InstallationProblem?
+
+    init(
+        flow: ConversationFlow,
+        list: ConversationsFlow,
+        siblings: [Conversation] = [],
+        locate: String? = nil,
+        onSwitch: @escaping (String) -> Void = { _ in },
+        onOpenOthers: @escaping () -> Void = {}
+    ) {
+        self.flow = flow
+        self.list = list
+        self.siblings = siblings
+        self.onSwitch = onSwitch
+        self.onOpenOthers = onOpenOthers
+        _toLocate = State(initialValue: locate)
+    }
 
     private var trimmed: String { drafting.trimmingCharacters(in: .whitespacesAndNewlines) }
 
@@ -125,33 +173,78 @@ struct ConversationScreen: View {
         flow.isPersonalMac && model.personal.isAsleep
     }
 
+    // MARK: - What the page stands on (`INV-2698`)
+
+    private var connection: InstallationConnection? {
+        model.installations.first { $0.id == flow.connectionId }
+    }
+
+    private var agentId: String? {
+        list.conversations.first { $0.id == flow.conversationId }?.agentId
+    }
+
+    /// The installation's inbox: what waits in it, and the answers made from the dock.
+    private var inbox: InboxFlow? {
+        connection.map { model.inbox(for: $0) }
+    }
+
+    /// The agent's items in the one order of what waits (`NeedDock.entries`).
+    private var dockEntries: [InboxItem] {
+        agentId.map { NeedDock.entries(for: $0, of: inbox?.items ?? []) } ?? []
+    }
+
+    /// The keyboard is on screen: the composer's or the search field's.
+    private var keyboardUp: Bool { composing || searchFocused }
+
+    /// How the dock, the bar at the top and the composer stand (`NeedDockLayout`).
+    private var dockLayout: NeedDockLayout.Layout {
+        NeedDockLayout.resolve(waiting: dockEntries.count, opened: dock.isOpen, keyboardUp: keyboardUp)
+    }
+
+    /// Nothing can be asked of the installation now: a personal Mac asleep or away, or a
+    /// conversation this phone may not write in.
+    private var dockReadOnly: Bool {
+        !flow.canWrite || (flow.isPersonalMac && model.personal.isAsleepOrAway)
+    }
+
+    /// The agent's work (`RosterFlow.agentWork`): its bar at the top, the deliverables behind the
+    /// files it sent, and the tasks its words name.
+    private var agentWork: [Work] {
+        connection.map { model.roster(for: $0) }?.agentWork[agentId ?? ""] ?? []
+    }
+
+    private var boardFlow: BoardFlow? {
+        connection.map { model.board(for: $0) }
+    }
+
+    /// What the rows of the stream are handed: where a task named in the words goes, and what a
+    /// file the agent sent opens as (`ConversationSurroundings`).
+    private var surroundings: ConversationSurroundings {
+        ConversationSurroundings(
+            work: agentWork,
+            deliverable: { name in
+                AgentWork.handedOver(fileNamed: name, in: self.agentWork, conversation: self.flow.conversationId)
+            },
+            openFile: openDeliverable,
+            loadFile: loadDeliverable
+        )
+    }
+
     var body: some View {
-        ScrollViewReader { proxy in
-            // The list's own height, against which the bottom sentinel is measured.
-            GeometryReader { viewport in
-                timelineList(proxy, viewportHeight: viewport.size.height)
-            }
-            .onAppear { scrollProxy = proxy }
-        }
-        .overlay(alignment: .bottom) { jumpToBottom }
-        .overlay {
-            if flow.phase == .loading {
-                ProgressView()
-            } else if case .failed(let problem) = flow.phase {
-                ContentUnavailableView {
-                    Label("Could not read the conversation", systemImage: "exclamationmark.bubble")
-                } description: {
-                    problem.message
-                } actions: {
-                    Button("Try again") { Task { await flow.start() } }
-                        .buttonStyle(.borderedProminent)
-                }
-            }
-        }
-        .safeAreaInset(edge: .top, spacing: 0) { statusBanner }
-        .safeAreaInset(edge: .bottom) { composer }
-        .navigationTitle(title)
+        page
+            .conversationOpenings(
+                work: agentWork,
+                board: boardFlow,
+                list: list,
+                openedWork: $openedWork,
+                workShown: $workShown,
+                preview: $preview,
+                previewProblem: $previewProblem
+            )
+            .navigationTitle(title)
         .navigationBarTitleDisplayMode(.inline)
+        // Entering a conversation, the tab bar goes: the room is the conversation's (`INV-2698`).
+        .toolbar(.hidden, for: .tabBar)
         .toolbar {
             // More than one conversation to this agent: the title says which is shown, and opens
             // the others (`INV-2697`).
@@ -193,10 +286,20 @@ struct ConversationScreen: View {
             ChatHaptics.prepare()
             // What the record already holds is not news; only what comes after it is.
             lastKnownMessageID = flow.messages.last?.id
+            // What waits in this installation was not read yet (a conversation opened from
+            // elsewhere than the first screen): the dock stands on it.
+            if let inbox, inbox.phase == .idle { await inbox.load() }
             await flow.start()
             list.markRead(flow.conversationId)
             markOpened()
             updateWorking()
+        }
+        // The agent's work — the bar at the top, the files it sent, the tasks its words name — is
+        // read now and again with the roster while this conversation is on screen (`RosterFlow.follow`).
+        .task(id: agentId) {
+            guard let agentId, let roster = connection.map({ model.roster(for: $0) }) else { return }
+            roster.follow(agentId)
+            await roster.loadWork(agentId: agentId)
         }
         // Written in while the person is here: read as it arrives, so only what comes after they
         // leave is news.
@@ -217,6 +320,8 @@ struct ConversationScreen: View {
             working.stop()
             flow.stop()
             markOpened()
+            // Nobody's conversation is on screen: the roster reads no agent's work on its own.
+            connection.map { model.roster(for: $0) }?.follow(nil)
         }
         .onChange(of: scenePhase) { _, phase in
             // Away from the front, the indicator has nothing true to say.
@@ -243,6 +348,58 @@ struct ConversationScreen: View {
         }
     }
 
+    /// The page itself: the stream, what stands at its edges, and the height on show.
+    private var page: some View {
+        ScrollViewReader { proxy in
+            // The list's own height, against which the bottom sentinel is measured.
+            GeometryReader { viewport in
+                timelineList(proxy, viewportHeight: viewport.size.height)
+            }
+            .onAppear { scrollProxy = proxy }
+        }
+        // The height on show, measured before the insets at its edges take their share: what an
+        // open card is measured against (`NeedDockLayout.openAtMost`). The insets change the safe
+        // area, never this frame.
+        .background {
+            GeometryReader { page in
+                Color.clear.preference(key: PageHeightKey.self, value: page.size.height)
+            }
+        }
+        .onPreferenceChange(PageHeightKey.self) { height in
+            // Handed to the main actor: the change arrives on a sendable closure.
+            Task { @MainActor in pageHeight = height }
+        }
+        .overlay(alignment: .bottom) { jumpToBottom }
+        .overlay {
+            if flow.phase == .loading {
+                ProgressView()
+            } else if case .failed(let problem) = flow.phase {
+                ContentUnavailableView {
+                    Label("Could not read the conversation", systemImage: "exclamationmark.bubble")
+                } description: {
+                    problem.message
+                } actions: {
+                    Button("Try again") { Task { await flow.start() } }
+                        .buttonStyle(.borderedProminent)
+                }
+            }
+        }
+        .safeAreaInset(edge: .top, spacing: 0) {
+            VStack(spacing: 0) {
+                statusBanner
+                // What the agent has not finished (`INV-2698`); put away while the keyboard is up.
+                AgentWorkBar(work: agentWork, hidden: !dockLayout.topBarShown) { workShown = true }
+            }
+        }
+        .safeAreaInset(edge: .bottom, spacing: 0) {
+            VStack(spacing: 0) {
+                // Above the composer and outside what scrolls: what the agent waits for.
+                needDock
+                composer
+            }
+        }
+    }
+
     /// The list's coordinate space, in which the bottom sentinel is measured.
     private static let timelineSpace = "timeline"
 
@@ -256,7 +413,7 @@ struct ConversationScreen: View {
             ForEach(timeline) { item in
                 switch item {
                 case .message(let message):
-                    MessageView(message: message, flow: flow)
+                    MessageView(message: message, flow: flow, surroundings: surroundings)
                         .id(item.id)
                 case .processGroup(let group):
                     ProcessCapsule(group: group, expandedGroups: $expandedGroups)
@@ -268,8 +425,11 @@ struct ConversationScreen: View {
                     .id("proc:live")
             }
             if !liveProcess.visibleText.isEmpty {
-                AgentWordsView(text: liveProcess.visibleText, files: nil, from: nil, incomplete: flow.live.missedWords)
-                    .id("live:text")
+                AgentWordsView(
+                    text: liveProcess.visibleText, files: nil, from: nil,
+                    incomplete: flow.live.missedWords, surroundings: surroundings
+                )
+                .id("live:text")
             }
             ForEach(flow.pending) { pending in
                 PendingView(pending: pending, flow: flow) { restore(pending) }
@@ -429,6 +589,7 @@ struct ConversationScreen: View {
                 .foregroundStyle(.secondary)
             TextField("Search this conversation", text: $query)
                 .textFieldStyle(.roundedBorder)
+                .focused($searchFocused)
                 .autocorrectionDisabled()
                 .onChange(of: query) { _, _ in searchIndex = nil }
             // Which match is current, of how many: figures only, the same in every language.
@@ -478,10 +639,60 @@ struct ConversationScreen: View {
         scrollProxy?.scrollTo(match.itemID, anchor: .center)
     }
 
+    // MARK: - The dock
+
+    /// What the agent waits on the person for (`NeedDockView`, `INV-2698`): one card above the
+    /// composer, the next taking its place as each is answered, and one line where the last was.
+    private var needDock: some View {
+        NeedDockView(
+            entries: dockEntries,
+            state: dock,
+            inbox: inbox,
+            keyboardUp: keyboardUp,
+            openAtMost: NeedDockLayout.openAtMost(visibleHeight: pageHeight),
+            readOnly: dockReadOnly,
+            toLocate: $toLocate,
+            marked: $dockMarked,
+            opened: { composing = false },
+            waitingElsewhere: model.needsYouBox.count,
+            openOthers: onOpenOthers
+        )
+    }
+
+    /// A file the agent sent that a piece of work handed over (`INV-2698`): its record, then its
+    /// bytes through the record's link, written to a protected file for the system's preview.
+    private func openDeliverable(_ ref: DeliverableRef) {
+        guard let boardFlow, opening == nil else { return }
+        opening = ref.id
+        Task {
+            defer { opening = nil }
+            do {
+                let record = try await boardFlow.deliverable(ref.id)
+                let file = try await boardFlow.file(of: record)
+                preview = try PreparedPreviewFile(file: file)
+            } catch let problem as InstallationProblem {
+                previewProblem = problem
+            } catch {
+                previewProblem = .unexpected
+            }
+        }
+    }
+
+    /// The bytes of a deliverable, for a card that draws them as they are (`InlineImageCard`).
+    private func loadDeliverable(_ ref: DeliverableRef) async throws -> BoardFlow.File {
+        guard let boardFlow else { throw InstallationProblem.unexpected }
+        let record = try await boardFlow.deliverable(ref.id)
+        return try await boardFlow.file(of: record)
+    }
+
     // MARK: - The composer
 
     private var composer: some View {
-        VStack(alignment: .leading, spacing: 6) {
+        // An open card has the room: the composer's field is one line while it is
+        // (`NeedDockLayout`). What the composer holds stays where the person can see it — the
+        // files Send will send, a recording under way — and can be taken back from there.
+        let oneLine = dockLayout.composerOneLine
+        return VStack(alignment: .leading, spacing: 6) {
             if !attachments.isEmpty {
                 ScrollView(.horizontal, showsIndicators: false) {
                     HStack {
@@ -535,9 +746,10 @@ struct ConversationScreen: View {
             }
             HStack(alignment: .bottom) {
                 TextField("Message", text: $drafting, axis: .vertical)
-                    .lineLimit(1...6)
                     .textFieldStyle(.roundedBorder)
+                    .focused($composing)
                     .disabled(!flow.canWrite)
+                    .modifier(ComposerLines(one: oneLine))
                 if flow.canWrite {
                     Menu {
                         PhotosPicker(selection: $photos, matching: .images) {
@@ -806,6 +1018,7 @@ struct ConversationBottomPreferenceKey: PreferenceKey {
 struct MessageView: View {
     let message: Message
     let flow: ConversationFlow
+    var surroundings = ConversationSurroundings()
 
     var body: some View {
         switch message.kind {
@@ -825,7 +1038,7 @@ struct MessageView: View {
         case .known(.agent), .known(.teammate):
             AgentWordsView(
                 text: message.text ?? "", files: message.files ?? [], from: message.from,
-                incomplete: flow.incompleteStandIns.contains(message.id)
+                incomplete: flow.incompleteStandIns.contains(message.id), surroundings: surroundings
             )
         case .known(.notice):
             Label(message.label ?? String(localized: "A turn started"), systemImage: "bolt")
@@ -921,6 +1134,8 @@ struct AgentWordsView: View {
     let files: [String]?
     let from: String?
     var incomplete = false
+    /// The tasks the words may name, and what the files open as (`INV-2698`).
+    var surroundings = ConversationSurroundings()
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
@@ -935,19 +1150,147 @@ struct AgentWordsView: View {
                     .foregroundStyle(.secondary)
             }
             if !text.isEmpty {
-                ConversationMarkdownView(text: text)
+                ConversationMarkdownView(text: text, work: surroundings.work)
             }
             ForEach(files ?? [], id: \.self) { file in
-                AttachmentCard(name: file)
+                let handed = surroundings.deliverable(file)
+                AttachmentCard(
+                    name: file,
+                    deliverable: handed,
+                    open: { if let handed { surroundings.openFile(handed) } },
+                    load: surroundings.loadFile
+                )
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
     }
 }
 
-/// A file the agent sent, as a card of a fixed shape whatever its name's length.
+/// What a conversation page hands its rows (`INV-2698`): where a task named in the words goes, and
+/// what a file the agent sent opens as.
+struct ConversationSurroundings {
+    /// The agent's work, among which the words' task ids are looked for.
+    var work: [Work] = []
+    /// The deliverable a file is, by its name; nil when nothing handed over a file of that name.
+    var deliverable: (String) -> DeliverableRef? = { _ in nil }
+    var openFile: (DeliverableRef) -> Void = { _ in }
+    var loadFile: (DeliverableRef) async throws -> BoardFlow.File = { _ in throw InstallationProblem.unexpected }
+}
+
+/// A task named in the words, tapped: its page opens (`WorkScreen`).
+struct WorkRoute: Hashable {
+    let id: String
+}
+
+/// The composer's field: one line while an open card has the room (`NeedDockLayout`), else as
+/// many as the words need.
+struct ComposerLines: ViewModifier {
+    let one: Bool
+
+    func body(content: Content) -> some View {
+        if one {
+            content.lineLimit(1)
+        } else {
+            content.lineLimit(1...6)
+        }
+    }
+}
+
+extension View {
+    /// What a conversation page opens onto (`INV-2698`): a task named in the words goes to its
+    /// page — the address is this app's own, and is never handed to the system: a task the agent's
+    /// work has opens here, one it does not have goes nowhere; the bar at the top opens the agent's
+    /// unfinished work; a file the agent sent opens whole in the system's preview.
+    func conversationOpenings(
+        work: [Work],
+        board: BoardFlow?,
+        list: ConversationsFlow,
+        openedWork: Binding<WorkRoute?>,
+        workShown: Binding<Bool>,
+        preview: Binding<PreparedPreviewFile?>,
+        previewProblem: Binding<InstallationProblem?>
+    ) -> some View {
+        environment(\.openURL, OpenURLAction { url in
+            if AgentWork.isTaskAddress(url) {
+                if let id = AgentWork.workId(at: url), work.contains(where: { $0.id == id }) {
+                    openedWork.wrappedValue = WorkRoute(id: id)
+                }
+                return .handled
+            }
+            // The agent's own links go where they wrote.
+            return .systemAction
+        })
+        .navigationDestination(item: openedWork) { route in
+            if let work = work.first(where: { $0.id == route.id }), let board {
+                WorkScreen(work: work, board: board, conversations: list)
+            }
+        }
+        .sheet(isPresented: workShown) {
+            NavigationStack {
+                if let board {
+                    AgentWorkScreen(work: work, board: board, conversations: list)
+                }
+            }
+        }
+        .sheet(item: preview) { file in
+            DeliverablePreviewSheet(file: file)
+        }
+        .alert(
+            "Could not open it",
+            isPresented: Binding(get: { previewProblem.wrappedValue != nil }, set: { if !$0 { previewProblem.wrappedValue = nil } }),
+            presenting: previewProblem.wrappedValue
+        ) { _ in
+            Button("OK", role: .cancel) {}
+        } message: { problem in
+            problem.message
+        }
+    }
+}
+
+/// The height of the conversation page on show (`NeedDockLayout.openAtMost`).
+struct PageHeightKey: PreferenceKey {
+    static let defaultValue: CGFloat = 0
+
+    static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) {
+        value = max(value, nextValue())
+    }
+}
+
+/// A file the agent sent, as a card of a fixed shape whatever its name's length (`INV-2698`). A
+/// message carries the name alone; what a phone may open of a file is what a piece of work handed
+/// over (`AgentWork.handedOver`) — such a card opens whole, in the system's preview, and an image
+/// small enough is drawn as itself. A name nothing handed over stays a card that opens nothing.
 struct AttachmentCard: View {
     let name: String
+    var deliverable: DeliverableRef? = nil
+    var open: () -> Void = {}
+    var load: ((DeliverableRef) async throws -> BoardFlow.File)? = nil
+
+    var body: some View {
+        if let deliverable, let load, AgentWork.showsInline(name: name, sizeBytes: deliverable.sizeBytes) {
+            // The card is the deliverable's, not the name's: a newer deliverable handed over under
+            // the same name is another card, with its own image — never one file's image opening
+            // another's.
+            InlineImageCard(deliverable: deliverable, load: load, open: open)
+                .id(deliverable.id)
+        } else if let deliverable {
+            Button(action: open) {
+                AttachmentCardShape(name: name, sizeBytes: deliverable.sizeBytes)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("Open file")
+            .accessibilityIdentifier("conversation.file." + deliverable.id)
+        } else {
+            AttachmentCardShape(name: name, sizeBytes: nil)
+        }
+    }
+}
+
+/// The card itself: an icon, its name, and what kind it is and how big, when something knows.
+struct AttachmentCardShape: View {
+    let name: String
+    var sizeBytes: Int64? = nil
 
     private var ext: String {
         (name as NSString).pathExtension.uppercased()
@@ -963,6 +1306,13 @@ struct AttachmentCard: View {
         }
     }
 
+    /// Its kind by its name, and how big it is when that is known.
+    private var kind: String {
+        let kind = ext.isEmpty ? String(localized: "File") : ext
+        guard let sizeBytes else { return kind }
+        return L10n.format("%@ · %@", kind, ByteCountFormatter.string(fromByteCount: sizeBytes, countStyle: .file))
+    }
+
     var body: some View {
         HStack(spacing: 10) {
             Image(systemName: icon)
@@ -974,7 +1324,7 @@ struct AttachmentCard: View {
                     .font(.callout.weight(.medium))
                     .lineLimit(1)
                     .truncationMode(.middle)
-                Text(ext.isEmpty ? String(localized: "File") : ext)
+                Text(kind)
                     .font(.caption2)
                     .foregroundStyle(.secondary)
             }

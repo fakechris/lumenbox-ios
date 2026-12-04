@@ -160,6 +160,12 @@ struct BoardFlowTests {
         #expect(world.server.requests.last?.path == link, "the link as the record gave it")
         #expect(world.server.requests.last?.method == "GET")
 
+        // Read again — the same record, as a link read anew gives it — the bytes are not asked for
+        // again (`INV-2698`: an image drawn inline comes round again as the stream scrolls).
+        let again = deliverable("d-1", bytes: bytes, link: "/api/v1/deliverables/d-1/content?link=renewed")
+        #expect(try await flow.file(of: again).data == bytes)
+        #expect(world.server.reads("/api/v1/deliverables/d-1/content").count == 1)
+
         // Bytes that are not what the record says are not shown.
         let other = deliverable("d-2", name: "other.md", bytes: Data("something else".utf8), link: "/api/v1/deliverables/d-2/content?link=x")
         world.server.content["/api/v1/deliverables/d-2/content?link=x"] = bytes

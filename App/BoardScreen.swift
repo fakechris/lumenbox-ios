@@ -201,7 +201,13 @@ struct WorkScreen: View {
         }
         .navigationTitle(shown.title)
         .navigationBarTitleDisplayMode(.inline)
-        .task { current = await board.card(work.id) }
+        // The board's record takes the page's place only where it says a later moment than the one
+        // the page was opened with — the board's list may hold an older one than the roster gave —
+        // and where it says the same one, each fills the other in (`AgentWork.reconciled`).
+        .task {
+            guard let read = await board.card(work.id) else { return }
+            current = AgentWork.reconciled(work, with: read)
+        }
         .sheet(item: $preview) { file in
             QuickLookPreview(file: file)
                 .ignoresSafeArea()

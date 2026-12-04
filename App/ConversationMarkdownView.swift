@@ -8,6 +8,8 @@ import UIKit
 /// and pipe tables as native grids.
 struct ConversationMarkdownView: View {
     let text: String
+    /// The agent's work: a task the words name by its id is a link to its page (`AgentWork`).
+    var work: [Work] = []
     private var blocks: [MarkdownBlockParser.Block] { MarkdownBlockParser.parse(text) }
 
     var body: some View {
@@ -15,7 +17,7 @@ struct ConversationMarkdownView: View {
             ForEach(Array(blocks.enumerated()), id: \.offset) { _, block in
                 switch block {
                 case .prose(let prose):
-                    Text(Self.attributed(prose))
+                    Text(AgentWork.linking(Self.attributed(prose), to: work))
                         .textSelection(.enabled)
                 case .code(let language, let code):
                     CodeBlockView(language: language, code: code)

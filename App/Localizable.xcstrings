@@ -23,12 +23,45 @@
         }
       }
     },
+    "%@ · %@": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@ · %@"
+          }
+        }
+      }
+    },
     "%@ · %lld×%lld": {
       "localizations": {
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
             "value": "%@ · %lld×%lld"
+          }
+        }
+      }
+    },
+    "%@ · you · %@": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@ · 你 · %@"
+          }
+        }
+      }
+    },
+    "%@ · you · %@ · not sent yet": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@ · 你 · %@ · 还没发出"
           }
         }
       }
@@ -40,6 +73,28 @@
           "stringUnit": {
             "state": "translated",
             "value": "%lld 条回答等待发送"
+          }
+        }
+      }
+    },
+    "%lld in progress": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "进行中 %lld"
+          }
+        }
+      }
+    },
+    "%lld in progress · %lld waiting on you": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "进行中 %lld · 等你 %lld"
           }
         }
       }
@@ -186,6 +241,28 @@
         }
       }
     },
+    "Allowed for this session": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "本次会话内已允许"
+          }
+        }
+      }
+    },
+    "Allowed once": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已允许一次"
+          }
+        }
+      }
+    },
     "An item needs your attention": {
       "extractionState": "manual",
       "localizations": {
@@ -230,6 +307,17 @@
         }
       }
     },
+    "Answered": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已回答"
+          }
+        }
+      }
+    },
     "Answer…": {
       "extractionState": "manual",
       "localizations": {
@@ -248,6 +336,17 @@
           "stringUnit": {
             "state": "translated",
             "value": "已请它现在读"
+          }
+        }
+      }
+    },
+    "Asks that it is you": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "会先确认是你本人"
           }
         }
       }
@@ -314,6 +413,17 @@
           "stringUnit": {
             "state": "translated",
             "value": "已取消，没有发送任何内容。"
+          }
+        }
+      }
+    },
+    "Cannot be undone": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "无法撤销"
           }
         }
       }
@@ -692,6 +802,17 @@
         }
       }
     },
+    "Counted as done": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已标记为完成"
+          }
+        }
+      }
+    },
     "Desktop disconnected. Select Watch to reconnect.": {
       "localizations": {
         "zh-Hans": {
@@ -744,6 +865,17 @@
         }
       }
     },
+    "Dismissed": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已忽略"
+          }
+        }
+      }
+    },
     "Due": {
       "extractionState": "manual",
       "localizations": {
@@ -762,6 +894,17 @@
           "stringUnit": {
             "state": "translated",
             "value": "编辑草稿"
+          }
+        }
+      }
+    },
+    "Edited and sent": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已改写并发送"
           }
         }
       }
@@ -839,6 +982,17 @@
           "stringUnit": {
             "state": "translated",
             "value": "正在查找 %@…"
+          }
+        }
+      }
+    },
+    "Fold": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "收起"
           }
         }
       }
@@ -964,6 +1118,17 @@
         }
       }
     },
+    "In progress": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "进行中"
+          }
+        }
+      }
+    },
     "Installations": {
       "extractionState": "manual",
       "localizations": {
@@ -997,6 +1162,17 @@
         }
       }
     },
+    "It is stopped and dropped, and does not come back.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "它会被停止并丢弃，不会再回来。"
+          }
+        }
+      }
+    },
     "Keep open": {
       "extractionState": "manual",
       "localizations": {
@@ -1004,6 +1180,28 @@
           "stringUnit": {
             "state": "translated",
             "value": "保持打开"
+          }
+        }
+      }
+    },
+    "Kept open": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已保持打开"
+          }
+        }
+      }
+    },
+    "Leaves the sandbox": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "会离开沙盒"
           }
         }
       }
@@ -1146,6 +1344,17 @@
           "stringUnit": {
             "state": "translated",
             "value": "需要你 · %lld+"
+          }
+        }
+      }
+    },
+    "Next": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "下一个"
           }
         }
       }
@@ -1431,6 +1640,17 @@
         }
       }
     },
+    "Open file": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "打开文件"
+          }
+        }
+      }
+    },
     "Open the conversation": {
       "extractionState": "manual",
       "localizations": {
@@ -1706,6 +1926,17 @@
         }
       }
     },
+    "Previous": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "上一个"
+          }
+        }
+      }
+    },
     "Previous match": {
       "extractionState": "manual",
       "localizations": {
@@ -1728,6 +1959,17 @@
         }
       }
     },
+    "Provided": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已提供"
+          }
+        }
+      }
+    },
     "Provide…": {
       "extractionState": "manual",
       "localizations": {
@@ -1746,6 +1988,17 @@
           "stringUnit": {
             "state": "translated",
             "value": "公钥指纹（SHA-256）"
+          }
+        }
+      }
+    },
+    "Put off": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已推迟"
           }
         }
       }
@@ -1900,6 +2153,17 @@
         }
       }
     },
+    "Refused": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已拒绝"
+          }
+        }
+      }
+    },
     "Refuse…": {
       "extractionState": "manual",
       "localizations": {
@@ -1929,6 +2193,17 @@
           "stringUnit": {
             "state": "translated",
             "value": "退回草稿"
+          }
+        }
+      }
+    },
+    "Rejected": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已退回"
           }
         }
       }
@@ -1996,6 +2271,17 @@
         }
       }
     },
+    "Runs later": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "稍后运行"
+          }
+        }
+      }
+    },
     "Save": {
       "extractionState": "manual",
       "localizations": {
@@ -2003,6 +2289,17 @@
           "stringUnit": {
             "state": "translated",
             "value": "保存"
+          }
+        }
+      }
+    },
+    "Save or share…": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "存储或分享…"
           }
         }
       }
@@ -2058,6 +2355,17 @@
           "stringUnit": {
             "state": "translated",
             "value": "发送这条消息"
+          }
+        }
+      }
+    },
+    "Sent": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已发送"
           }
         }
       }
@@ -2246,6 +2554,17 @@
         }
       }
     },
+    "Spends money": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "会花钱"
+          }
+        }
+      }
+    },
     "State": {
       "extractionState": "manual",
       "localizations": {
@@ -2253,6 +2572,17 @@
           "stringUnit": {
             "state": "translated",
             "value": "状态"
+          }
+        }
+      }
+    },
+    "Stays in the sandbox": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "不离开沙盒"
           }
         }
       }
@@ -2286,6 +2616,28 @@
           "stringUnit": {
             "state": "translated",
             "value": "停止并附加"
+          }
+        }
+      }
+    },
+    "Stop this work?": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "停止这件任务？"
+          }
+        }
+      }
+    },
+    "Stopped": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已停止"
           }
         }
       }
@@ -3055,6 +3407,17 @@
           "stringUnit": {
             "state": "translated",
             "value": "使用其他地址"
+          }
+        }
+      }
+    },
+    "Uses a credential": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "会用到凭据"
           }
         }
       }

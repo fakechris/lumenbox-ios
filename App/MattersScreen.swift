@@ -6,8 +6,9 @@ import SwiftUI
 /// The 事 tab (`INV-2697`): what waits on the person — every installation's, counted together —
 /// and the installation shown's tasks. Its segments are the Mac sidebar's own words; the third,
 /// automations, waits for the contract to have routines to read and is not offered until then.
-/// Something waits: the tab opens on it. Until the conversation has its own dock (`INV-2698`),
-/// an item the box on the first screen named is found and marked here.
+/// Something waits: the tab opens on it. An item named from elsewhere — one the box on the first
+/// screen could not open in a conversation (`INV-2698`), or a notification's (`INV-2687`) — is
+/// found and marked here.
 struct MattersScreen: View {
     @Binding var segment: Segment
     @Binding var locating: NeedsYouLocate?

@@ -35,6 +35,12 @@ public final class BoardFlow {
     public private(set) var lastProblem: InstallationProblem?
     /// Which reading of the work stands (`load()`): a page asked for by an earlier one is dropped.
     private var generation = 0
+    /// Deliverables' bytes read in this visit, the oldest first. What was handed over does not
+    /// change (`DeliverableRef`: copied when it was handed over), so bytes once checked against a
+    /// record's digest are that deliverable's — an image drawn inline in a conversation is read
+    /// again each time its row comes back into view. Kept to a short run of them, in memory only.
+    private var fetched: [(id: String, digest: String, file: File)] = []
+    private static let fetchedAtMost = 12
 
     public let connectionId: String
     private let store: InstallationStore
@@ -176,8 +182,14 @@ public final class BoardFlow {
         }
     }
 
-    /// A deliverable's bytes, read through the record's link and checked against its digest.
+    /// A deliverable's bytes, read through the record's link and checked against its digest —
+    /// once per deliverable per visit: a record read again with the same digest is not asked for
+    /// again.
     public func file(of deliverable: Deliverable) async throws -> File {
+        if let known = fetched.first(where: { $0.id == deliverable.id }) {
+            if known.digest == deliverable.sha256 { return known.file }
+            fetched.removeAll { $0.id == deliverable.id }
+        }
         let transport = try await transportProvider()
         let response: TransportResponse
         do {
@@ -188,7 +200,10 @@ public final class BoardFlow {
         if let problem = InstallationProblem.check(response) { throw problem }
         let digest = SHA256.hash(data: response.body).map { String(format: "%02x", $0) }.joined()
         guard digest.lowercased() == deliverable.sha256.lowercased() else { throw InstallationProblem.unexpected }
-        return File(id: deliverable.id, name: deliverable.name, mimeType: deliverable.mimeType, data: response.body)
+        let file = File(id: deliverable.id, name: deliverable.name, mimeType: deliverable.mimeType, data: response.body)
+        fetched.append((deliverable.id, deliverable.sha256, file))
+        if fetched.count > Self.fetchedAtMost { fetched.removeFirst() }
+        return file
     }
 
     // MARK: - Inside
