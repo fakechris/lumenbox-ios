@@ -216,6 +216,7 @@ final class PushNotificationDelegate: NSObject, UIApplicationDelegate, UNUserNot
     /// signed out and in again: that sign-in began now, and a banner delivered before it is the
     /// one before's, and opens nothing.
     func noteSessions(_ connections: [InstallationConnection], now: Date = Date()) {
+        guard !isPushFixture else { return }
         var noted = sessions
         noted.note(connections, now: now)
         guard noted != sessions, let data = try? JSONEncoder().encode(noted) else { return }

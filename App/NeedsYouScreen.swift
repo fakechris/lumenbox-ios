@@ -78,6 +78,7 @@ struct NeedsYouScreen: View {
 
     var body: some View {
         list
+            .safeAreaInset(edge: .top, spacing: 0) { gone }
             .navigationTitle("Needs you")
             .navigationBarTitleDisplayMode(.inline)
             .task {
@@ -171,7 +172,6 @@ struct NeedsYouScreen: View {
     private var list: some View {
         ScrollViewReader { proxy in
             List {
-                gone
                 asleep
                 queued
                 cards
@@ -198,15 +198,17 @@ struct NeedsYouScreen: View {
         }
     }
 
-    /// What a tapped banner named is no longer waiting: said here once, and let go.
+    /// What a tapped banner named is no longer waiting: said above the list — also over an
+    /// empty one — and let go.
     @ViewBuilder
     private var gone: some View {
         if locating?.gone == true {
-            Section {
-                Label("This no longer needs you.", systemImage: "checkmark.circle")
-                    .font(.footnote)
-                    .foregroundStyle(.secondary)
-            }
+            Label("This no longer needs you.", systemImage: "checkmark.circle")
+                .font(.footnote)
+                .foregroundStyle(.secondary)
+                .frame(maxWidth: .infinity)
+                .padding(.vertical, 8)
+                .background(.bar)
         }
     }
 
