@@ -77,6 +77,82 @@ struct BoardFlowTests {
         ])
     }
 
+    @Test("A history read to its bound says that more is behind it, and reads on from there")
+    func historyCutAtItsBound() async throws {
+        let world = try makeWorld()
+        defer { try? FileManager.default.removeItem(at: world.root) }
+        func change(_ at: Int) -> WorkChange {
+            WorkChange(at: "2026-12-04T09:00:00Z", byKind: .known(.system), state: .known(.open), note: "change \(at)")
+        }
+        world.server.workHistory["w-1"] = [change(0)]
+        for at in 1...25 {
+            world.server.workHistoryPages["w-1|h-\(at)"] = (changes: [change(at)], next: at < 25 ? "h-\(at + 1)" : nil)
+        }
+        let flow = makeFlow(world)
+
+        await flow.loadHistory(of: "w-1")
+
+        // Twenty pages at most in one reading — and the twenty-first is said to be behind.
+        #expect(flow.history["w-1"]?.count == 20)
+        #expect(flow.history["w-1"]?.last?.note == "change 19")
+        #expect(flow.historyCursor["w-1"] == "h-20")
+
+        await flow.loadMoreHistory(of: "w-1")
+
+        #expect(flow.history["w-1"]?.count == 26)
+        #expect(flow.history["w-1"]?.last?.note == "change 25")
+        #expect(flow.historyCursor["w-1"] == nil)
+        #expect(world.server.reads("/api/v1/work/w-1/history").last?.path == "/api/v1/work/w-1/history?limit=100&cursor=h-25")
+    }
+
+    @Test("A history goes with the board and the work when the device loses access")
+    func historyGoneWithAccess() async throws {
+        let world = try makeWorld()
+        defer { try? FileManager.default.removeItem(at: world.root) }
+        let oldest = WorkChange(at: "2026-12-04T09:00:00Z", byKind: .known(.person), byName: "Ada", state: .known(.open))
+        world.server.workHistory["w-1"] = [oldest]
+        for at in 1...22 {
+            world.server.workHistoryPages["w-1|h-\(at)"] = (
+                changes: [WorkChange(at: "2026-12-04T10:00:00Z", byKind: .known(.system), note: "change \(at)")],
+                next: at < 22 ? "h-\(at + 1)" : nil
+            )
+        }
+        let flow = makeFlow(world)
+        await flow.loadHistory(of: "w-1")
+        #expect(flow.history["w-1"]?.count == 20, "cut at the bound")
+        #expect(flow.historyCursor["w-1"] == "h-20", "with more behind, said")
+
+        world.server.status = 401
+        world.server.refusal = "access-removed"
+        await flow.load()
+
+        #expect(flow.history.isEmpty)
+        #expect(flow.historyCursor.isEmpty)
+        #expect(flow.historyProblems.isEmpty)
+    }
+
+    @Test("A history answered after the device's access was removed on the way is dropped")
+    func historyAnsweredAfterRemoval() async throws {
+        let world = try makeWorld()
+        defer { try? FileManager.default.removeItem(at: world.root) }
+        let secret = WorkChange(at: "2026-12-04T09:00:00Z", byKind: .known(.person), byName: "Ada", note: "Private words")
+        world.server.workHistory["w-1"] = [secret]
+        let gate = ChatGate()
+        world.server.holdNextHistoryRead = gate
+        let flow = makeFlow(world)
+
+        let reading = Task { await flow.loadHistory(of: "w-1") }
+        await gate.waitUntilArrived()
+        world.server.status = 401
+        world.server.refusal = "access-removed"
+        await flow.load()
+        #expect(flow.phase == .failed(.accessRemoved))
+
+        await gate.release()
+        await reading.value
+        #expect(flow.history["w-1"] == nil, "what came back after is not the person's to see")
+    }
+
     @Test("A list asked for before a decision, and answered after the card was read again, does not undo it")
     func staleListDoesNotUndoADecision() async throws {
         let world = try makeWorld()

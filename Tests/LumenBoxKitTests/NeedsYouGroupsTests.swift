@@ -198,6 +198,28 @@ struct NeedsYouGroupsTests {
         #expect(tree.children[0].children[0].children.isEmpty)
     }
 
+    @Test func whatHangsFromTheRingStaysWhereItHungAndNothingStandsTwice() {
+        let root = Self.work("top", parent: nil, top: "top")
+        let c = Self.work("C", parent: "A", top: "top")
+        let a = Self.work("A", parent: "B", top: "top")
+        let b = Self.work("B", parent: "A", top: "top")
+        let tree = WorkTree.of(root: root, family: [c, a, b])
+        // Walking up from C: C, A, B, A — A is the first reached twice, and is let loose.
+        #expect(tree.children.map(\.id) == ["A"])
+        #expect(tree.children[0].children.map(\.id) == ["C", "B"])
+        #expect(tree.children[0].children.map(\.children.count) == [0, 0])
+
+        // Something that hung from the ring hangs from it still.
+        let d = Self.work("D", parent: "C", top: "top")
+        let withHang = WorkTree.of(root: root, family: [d, c, a, b])
+        #expect(withHang.children.map(\.id) == ["A"])
+        #expect(withHang.children[0].children.first?.children.map(\.id) == ["D"])
+        var ids: [String] = []
+        func collect(_ node: WorkTree.Node) { ids.append(node.id); node.children.forEach(collect) }
+        collect(withHang)
+        #expect(ids == ["top", "A", "C", "D", "B"], "each once")
+    }
+
     // MARK: -
 
     private static func item(

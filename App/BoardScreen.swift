@@ -562,7 +562,7 @@ struct WorkScreen: View {
                     .foregroundStyle(.red)
             }
             if let refreshProblem {
-                Text("The decision was taken. The task could not be read again.")
+                Text("The task could not be read again after the decision.")
                     .font(.footnote)
                     .foregroundStyle(.secondary)
                 refreshProblem.message
@@ -608,6 +608,13 @@ struct WorkScreen: View {
                 if changes.isEmpty {
                     Text("Nothing yet.")
                         .foregroundStyle(.secondary)
+                }
+                if board.historyCursor[shown.id] != nil {
+                    // Oldest first: what is left out is the latest.
+                    Text("The latest changes are not shown yet.")
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
+                    Button("Read more") { Task { await board.loadMoreHistory(of: shown.id) } }
                 }
             } else if let failure = board.historyProblems[shown.id] {
                 failure.message

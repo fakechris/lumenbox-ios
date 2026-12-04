@@ -2432,6 +2432,17 @@
         }
       }
     },
+    "Read more": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "继续读取"
+          }
+        }
+      }
+    },
     "Read only": {
       "extractionState": "manual",
       "localizations": {
@@ -3257,17 +3268,6 @@
         }
       }
     },
-    "The decision was taken. The task could not be read again.": {
-      "extractionState": "manual",
-      "localizations": {
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "决定已经做了，但任务没能重新读取。"
-          }
-        }
-      }
-    },
     "The desktop clipboard could not be used. Check the connection and try again.": {
       "extractionState": "manual",
       "localizations": {
@@ -3341,6 +3341,17 @@
           "stringUnit": {
             "state": "translated",
             "value": "安装"
+          }
+        }
+      }
+    },
+    "The latest changes are not shown yet.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "最新的变动还没显示。"
           }
         }
       }
@@ -3473,6 +3484,17 @@
           "stringUnit": {
             "state": "translated",
             "value": "登录未能完成。请重试。"
+          }
+        }
+      }
+    },
+    "The task could not be read again after the decision.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "决策之后，任务没能重新读取。"
           }
         }
       }

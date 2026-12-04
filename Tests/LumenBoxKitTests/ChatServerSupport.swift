@@ -154,6 +154,11 @@ final class ChatServer: StreamingTransport, @unchecked Sendable {
     /// it in `workHistoryBehind`, the first page says so with a cursor.
     var workHistory: [String: [WorkChange]] = [:]
     var workHistoryBehind: [String: [WorkChange]] = [:]
+    /// Pages of a history behind its first, by `"<work id>|<cursor>"`: the changes, and the cursor
+    /// of the page behind that one. A first page whose id has an `h-1` page says that cursor.
+    var workHistoryPages: [String: (changes: [WorkChange], next: String?)] = [:]
+    /// Optional one-shot gate that holds the next GET `…/history` request.
+    var holdNextHistoryRead: ChatGate?
     /// A refusal for `GET /api/v1/work/{id}` — one card read on its own — while lists still work.
     var cardStatus: (status: Int, code: String)?
     /// What `GET /api/v1/work?topLevelId=…` answers, by the top-level work's id.
@@ -210,6 +215,12 @@ final class ChatServer: StreamingTransport, @unchecked Sendable {
         }
         if request.method == "GET", request.path.hasPrefix("/api/v1/work?"),
            let gate = lock.withLock({ let g = holdNextWorkRead; holdNextWorkRead = nil; return g }) {
+            let snapshot = try read(request)
+            await gate.wait()
+            return snapshot
+        }
+        if request.method == "GET", Self.workAction(request.path, action: "history") != nil,
+           let gate = lock.withLock({ let g = holdNextHistoryRead; holdNextHistoryRead = nil; return g }) {
             let snapshot = try read(request)
             await gate.wait()
             return snapshot
@@ -298,13 +309,19 @@ final class ChatServer: StreamingTransport, @unchecked Sendable {
             page = WorkPage(items: work, nextCursor: path.contains("cursor=") ? nil : workCursor)
         } else if let id = Self.workAction(path, action: "history") {
             let query = path.split(separator: "?", maxSplits: 1).last.map(String.init) ?? ""
-            if path.contains("?"), Self.value(of: "cursor", in: query) == "history-2" {
+            let cursor = path.contains("?") ? Self.value(of: "cursor", in: query) : nil
+            if let cursor, let scripted = workHistoryPages["\(id)|\(cursor)"] {
+                page = WorkChangePage(items: scripted.changes, nextCursor: scripted.next)
+            } else if cursor == "history-2" {
                 page = WorkChangePage(items: workHistoryBehind[id] ?? [], nextCursor: nil)
+            } else if cursor != nil {
+                return TransportResponse(statusCode: 404, body: Data(envelope("api-not-found").utf8))
             } else {
                 guard let scripted = workHistory[id] else {
                     return TransportResponse(statusCode: 404, body: Data(envelope("api-not-found").utf8))
                 }
-                page = WorkChangePage(items: scripted, nextCursor: workHistoryBehind[id] == nil ? nil : "history-2")
+                let behind = workHistoryPages["\(id)|h-1"] != nil ? "h-1" : (workHistoryBehind[id] == nil ? nil : "history-2")
+                page = WorkChangePage(items: scripted, nextCursor: behind)
             }
         } else if path.hasPrefix("/api/v1/work/") {
             if let refused = cardStatus {

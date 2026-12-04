@@ -104,7 +104,7 @@ public final class BoardFlow {
         } catch {
             guard asked == generation else { return }
             let problem = InstallationProblem.of(error)
-            if case .accessRemoved = problem { board = nil; work = []; nextCursor = nil }
+            if case .accessRemoved = problem { emptied(by: problem) }
             if board == nil { phase = .failed(problem) }
             lastProblem = problem
             return
@@ -118,12 +118,7 @@ public final class BoardFlow {
         } catch {
             guard asked == generation else { return }
             let problem = InstallationProblem.of(error)
-            if case .accessRemoved = problem {
-                board = nil
-                work = []
-                nextCursor = nil
-                phase = .failed(problem)
-            }
+            if case .accessRemoved = problem { emptied(by: problem) }
             lastProblem = problem
         }
     }
@@ -143,13 +138,7 @@ public final class BoardFlow {
             remember()
         } catch let problem as InstallationProblem {
             guard asked == generation else { return }
-            if case .accessRemoved = problem {
-                generation += 1
-                board = nil
-                work = []
-                nextCursor = nil
-                phase = .failed(problem)
-            }
+            if case .accessRemoved = problem { emptied(by: problem) }
             lastProblem = problem
         } catch {
             // Asked for again.
@@ -204,13 +193,7 @@ public final class BoardFlow {
             lastRefreshProblem = InstallationProblem.of(error)
             guard asked == generation else { return nil }
             let problem = InstallationProblem.of(error)
-            if case .accessRemoved = problem {
-                generation += 1
-                board = nil
-                work = []
-                nextCursor = nil
-                phase = .failed(problem)
-            }
+            if case .accessRemoved = problem { emptied(by: problem) }
             lastProblem = problem
             return nil
         }
@@ -221,16 +204,31 @@ public final class BoardFlow {
     /// What happened to a piece of work, oldest first, by its id (`GET /work/{id}/history`): who
     /// moved it, to which state, and what they said. Every page — the newest changes are on the
     /// last — within a bound of twenty, so a server with always another page does not keep the
-    /// phone reading.
+    /// phone reading — and where that bound is reached with more behind, `historyCursor` says so
+    /// and `loadMoreHistory` reads on.
     public private(set) var history: [String: [WorkChange]] = [:]
     /// Why the last reading of a piece's history did not go through, by its id.
     public private(set) var historyProblems: [String: InstallationProblem] = [:]
+    /// Where a history's reading stopped with more behind it — its next page — when the bound was
+    /// reached short of the end. Absent for a history read whole: nothing pretends it is whole.
+    public private(set) var historyCursor: [String: String] = [:]
 
     public func loadHistory(of workId: String) async {
+        await readHistory(of: workId, from: nil)
+    }
+
+    /// The pages behind where a reading of a history stopped (`historyCursor`), within the same
+    /// bound again.
+    public func loadMoreHistory(of workId: String) async {
+        await readHistory(of: workId, from: historyCursor[workId])
+    }
+
+    private func readHistory(of workId: String, from after: String?) async {
+        let asked = generation
         do {
             let transport = try await transportProvider()
             var all: [WorkChange] = []
-            var cursor: String?
+            var cursor = after
             var pages = 0
             repeat {
                 var path = "/api/v1/work/\(Self.component(workId))/history?limit=100"
@@ -240,9 +238,13 @@ public final class BoardFlow {
                 cursor = page.nextCursor
                 pages += 1
             } while cursor != nil && pages < 20
-            history[workId] = all
+            // Answered after the device's access was removed on the way: not the person's to see.
+            guard asked == generation else { return }
+            history[workId] = (after == nil ? [] : history[workId] ?? []) + all
+            historyCursor[workId] = cursor
             historyProblems[workId] = nil
         } catch {
+            guard asked == generation else { return }
             let problem = InstallationProblem.of(error)
             if case .accessRemoved = problem { emptied(by: problem) }
             historyProblems[workId] = problem
@@ -253,6 +255,7 @@ public final class BoardFlow {
     /// of twenty, so a server with always another page does not keep the phone reading — most
     /// recently changed first. Nil when it could not be read.
     public func family(of work: Work) async -> [Work]? {
+        let asked = generation
         var all: [Work] = []
         var cursor: String?
         var pages = 0
@@ -267,8 +270,10 @@ public final class BoardFlow {
                 cursor = page.nextCursor
                 pages += 1
             } while cursor != nil && pages < 20
+            guard asked == generation else { return nil }
             return all
         } catch {
+            guard asked == generation else { return nil }
             let problem = InstallationProblem.of(error)
             if case .accessRemoved = problem { emptied(by: problem) }
             lastProblem = problem
@@ -336,12 +341,17 @@ public final class BoardFlow {
         return held
     }
 
-    /// The device's access is gone: what was read is not the person's to see any more.
+    /// The device's access is gone: what was read — the board, the work, every task's history —
+    /// is not the person's to see any more, and whatever was asked for before is dropped on its
+    /// way back.
     private func emptied(by problem: InstallationProblem) {
         generation += 1
         board = nil
         work = []
         nextCursor = nil
+        history = [:]
+        historyCursor = [:]
+        historyProblems = [:]
         phase = .failed(problem)
     }
 

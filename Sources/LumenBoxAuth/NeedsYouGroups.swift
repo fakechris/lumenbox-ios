@@ -140,22 +140,35 @@ public enum WorkTree {
     /// The tree a top-level piece of work made: each under the work it was made for (`parentId`),
     /// in the order read. One whose parent is not among them — or that has none, or names itself,
     /// and is not the root — stands under the root. So does a ring of records that does not pass
-    /// through the root: none of them can be reached from it, and each stands under it, in the
-    /// order read. The tree ends either way.
+    /// through the root: one member of the ring is let loose of its parent to stand under it, and
+    /// the rest of the ring, and what hung from it, is reached from there. Every piece stands in
+    /// the tree once, and the tree ends.
     public static func of(root: Work, family: [Work]) -> Node {
         var under: [String: [Work]] = [:]
-        let placed = Set(family.map(\.id)).union([root.id])
-        for work in family where work.id != root.id {
+        let byId = Dictionary(family.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        let placed = Set(byId.keys).union([root.id])
+        func parent(_ work: Work) -> String {
             let named = work.parentId == work.id ? nil : work.parentId
-            let parent = named.flatMap { placed.contains($0) ? $0 : nil } ?? root.id
-            under[parent, default: []].append(work)
+            return named.flatMap { placed.contains($0) ? $0 : nil } ?? root.id
+        }
+        for work in family where work.id != root.id {
+            under[parent(work), default: []].append(work)
         }
         var seen: Set<String> = []
         reach(root, under: under, seen: &seen)
-        // What the root cannot reach: a ring among the rest. It stands under the root instead.
+        // What the root cannot reach hangs from a ring of parents. Walking up from it, the first
+        // place reached twice is on the ring: that one is let loose of its parent to stand under
+        // the root, and everything that hung from the ring is reached from it, where it hung.
         for work in family where work.id != root.id && !seen.contains(work.id) {
-            under[root.id, default: []].append(work)
-            // With it under the root, the rest of its ring is reachable: each stands once.
+            var path: [String] = []
+            var at = work.id
+            while !path.contains(at), let here = byId[at], at != root.id {
+                path.append(at)
+                at = parent(here)
+            }
+            guard let loose = byId[at], at != root.id else { continue }
+            under[parent(loose)]?.removeAll { $0.id == at }
+            under[root.id, default: []].append(loose)
             reach(root, under: under, seen: &seen)
         }
         return node(root, under: under, seen: [root.id])
