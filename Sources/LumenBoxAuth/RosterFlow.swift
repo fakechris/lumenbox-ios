@@ -24,6 +24,12 @@ public final class RosterFlow {
     public private(set) var doing: [String: Int] = [:]
     /// Why the work in `doing` was not read, when the agents were and it was not.
     public private(set) var lastProblem: InstallationProblem?
+    /// One agent's work (`GET /work?agentId=`), every state, by agent id: what a conversation stands
+    /// on beside its words (`AgentWork`, `INV-2698`) — its bar at the top, the cards of the files
+    /// it sent, and the tasks its words name.
+    public private(set) var agentWork: [String: [Work]] = [:]
+    /// The agent whose work is read again with the roster: the one whose conversation is on screen.
+    private var followed: String?
     /// Which reading stands (`load()`): a page asked for by an earlier one is dropped.
     private var generation = 0
 
@@ -61,6 +67,12 @@ public final class RosterFlow {
     public func cachedDoing() -> [String: Int] {
         guard let offline = try? store.offlineStore(forConnectionId: connectionId) else { return [:] }
         return (try? offline.value([String: Int].self, table: "roster", key: "doing")) ?? [:]
+    }
+
+    /// What was last read of one agent's work, from the encrypted cache.
+    public func cachedWork(agentId: String) -> [Work] {
+        guard let offline = try? store.offlineStore(forConnectionId: connectionId) else { return [] }
+        return (try? offline.value([Work].self, table: "roster", key: "work:" + agentId)) ?? []
     }
 
     /// The agents, then the work in `doing`. With nothing to reach, what was last read shows.
@@ -115,6 +127,42 @@ public final class RosterFlow {
             guard asked == generation else { return }
             lastProblem = InstallationProblem.of(error)
         }
+        if let followed { await loadWork(agentId: followed) }
+    }
+
+    // MARK: - One agent's work
+
+    /// Has the work of the agent whose conversation is on screen read again whenever the roster is
+    /// (`INV-2698`): work that started or ended has the bar at the top of its conversation follow.
+    public func follow(_ agentId: String?) {
+        followed = agentId
+    }
+
+    /// One agent's work across its pages, every state, most recently changed first, kept for next
+    /// time. With nothing to reach, or a reading that did not go through, what was read before
+    /// stands; an installation gone takes it along.
+    public func loadWork(agentId: String) async {
+        if agentWork[agentId] == nil {
+            agentWork[agentId] = cachedWork(agentId: agentId)
+        }
+        guard let transport = try? await transportProvider() else { return }
+        do {
+            let read = try await everyPage(of: transport, list: "/api/v1/work", filter: "agentId=\(InboxFlow.component(agentId))") { page in
+                let work = try JSONDecoder().decode(WorkPage.self, from: page)
+                return (work.items.map(\.id), work.items, work.nextCursor)
+            }
+            agentWork[agentId] = read
+            if let offline = try? store.offlineStore(forConnectionId: connectionId) {
+                try? offline.put(read, table: "roster", key: "work:" + agentId)
+            }
+        } catch let problem as InstallationProblem where problem == .accessRemoved {
+            agentWork[agentId] = nil
+            if let offline = try? store.offlineStore(forConnectionId: connectionId) {
+                try? offline.put([Work](), table: "roster", key: "work:" + agentId)
+            }
+        } catch {
+            // Asked for again.
+        }
     }
 
     // MARK: - Inside
@@ -155,7 +203,7 @@ public final class RosterFlow {
     }
 
     private func failed(_ problem: InstallationProblem) {
-        if case .accessRemoved = problem { agents = []; doing = [:] }
+        if case .accessRemoved = problem { agents = []; doing = [:]; agentWork = [:] }
         if agents.isEmpty { phase = .failed(problem) }
         lastProblem = problem
     }

@@ -15,7 +15,8 @@ struct NeedsYouSource: Identifiable {
 }
 
 /// What the list is to find and mark when it opens: an item that waits, in the installation it
-/// waits in. Until the conversation has its own dock, the box on the first screen leads here.
+/// waits in — one no conversation here can hold (`RosterScreen.open`); a notification's, until
+/// its route is wired (`INV-2687`).
 struct NeedsYouLocate: Equatable {
     let installationId: String
     let itemId: String
@@ -328,7 +329,7 @@ struct InboxItemCard: View {
         Section {
             VStack(alignment: .leading, spacing: 6) {
                 header
-                body_
+                InboxItemBody(item: item)
                 if busy { ProgressView().padding(.top, 4) }
             }
             if !readOnly { actions }
@@ -356,10 +357,14 @@ struct InboxItemCard: View {
                 .foregroundStyle(.secondary)
         }
     }
+}
 
-    /// What the item is about, by its kind.
-    @ViewBuilder
-    private var body_: some View {
+/// What the item is about, by its kind: shown by the `Needs you` list's card and by the
+/// conversation's dock alike (`INV-2698`).
+struct InboxItemBody: View {
+    let item: InboxItem
+
+    var body: some View {
         switch item.kind {
         case .known(.approval):
             if let approval = item.approval {
@@ -401,7 +406,9 @@ struct InboxItemCard: View {
             EmptyView()
         }
     }
+}
 
+extension InboxItemCard {
     /// What may be done with it here, each only when the item offers it.
     @ViewBuilder
     private var actions: some View {

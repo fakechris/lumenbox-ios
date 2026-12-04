@@ -228,10 +228,9 @@ struct MainTabsView: View {
 
     private var tabs: some View {
         TabView(selection: $tab) {
-            NavigationStack {
-                RosterScreen { entry in
-                    openMatters(on: entry)
-                }
+            // The stack is the roster's own: it opens a conversation from the box, in place.
+            RosterScreen { entry in
+                openMatters(on: entry)
             }
             .tabItem {
                 Label("Conversations", systemImage: "bubble.left.and.bubble.right")

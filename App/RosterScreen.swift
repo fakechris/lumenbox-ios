@@ -9,7 +9,8 @@ import SwiftUI
 /// an agent, never a conversation: a tap opens the agent's own conversation, and its others are a
 /// tap away from there.
 struct RosterScreen: View {
-    /// The box was tapped: 事 opens on what waits, finding the item when one was named.
+    /// The box was tapped, for an item no conversation here can hold: 事 opens on what waits,
+    /// finding the item in the list.
     let openMatters: (NeedsYouBox.Entry?) -> Void
 
     @Environment(AppModel.self) private var model
@@ -19,11 +20,20 @@ struct RosterScreen: View {
     /// The installation whose changes are being read, while it is the one shown and the app is
     /// in front (`ConversationsFlow.watch()`).
     @State private var watching: String?
+    /// The conversations opened from here, the one on top showing (`ConversationRoute`).
+    @State private var path: [ConversationRoute] = []
 
     private var installation: InstallationConnection? { model.currentInstallation }
     private var manyInstallations: Bool { model.installations.count > 1 }
 
     var body: some View {
+        NavigationStack(path: $path) {
+            roster
+        }
+    }
+
+    /// The list, and where it leads: an agent's conversation, with what the box named found.
+    private var roster: some View {
         List {
             if let installation {
                 needsYou
@@ -47,6 +57,45 @@ struct RosterScreen: View {
         .onChange(of: scenePhase) { _, phase in
             if phase == .active { Task { await model.refreshFirstScreen() } }
         }
+        .navigationDestination(for: ConversationRoute.self) { route in
+            destination(route)
+        }
+    }
+
+    /// A conversation opened from here: the agent's, with its dock finding the item when one was
+    /// named (`INV-2698`).
+    @ViewBuilder
+    private func destination(_ route: ConversationRoute) -> some View {
+        if let installation {
+            let list = model.conversations(for: installation)
+            if let conversation = list.conversations.first(where: { $0.id == route.conversationId }) {
+                AgentConversationScreen(conversation: conversation, list: list, locate: route.locate, onOpenOthers: openOthers)
+            }
+        }
+    }
+
+    /// The box on the first screen was tapped (`INV-2697`, `INV-2698`): into the conversation whose
+    /// dock holds the item, which finds and opens it — when it waits in the installation shown and
+    /// the list has the conversation. Otherwise 事 opens on what waits, finding it in the list.
+    private func open(_ entry: NeedsYouBox.Entry?) {
+        guard let entry else {
+            path = []
+            openMatters(nil)
+            return
+        }
+        if let installation, entry.installationId == installation.id,
+           let conversation = NeedDock.conversation(for: entry.item, in: model.conversations(for: installation).conversations) {
+            path = [ConversationRoute(conversationId: conversation.id, locate: entry.item.id)]
+        } else {
+            path = []
+            openMatters(entry)
+        }
+    }
+
+    /// 「还有 n 条 ›」on the line a finished agent leaves: to the tightest of what waits
+    /// elsewhere, the way the box goes.
+    private func openOthers() {
+        open(model.needsYouBox.tightest.first)
     }
 
     // MARK: - The installation shown
@@ -125,7 +174,7 @@ struct RosterScreen: View {
         RosterNeedsYouBox(
             box: model.needsYouBox,
             namesInstallations: manyInstallations,
-            openMatters: openMatters
+            open: open
         )
     }
 
@@ -284,10 +333,8 @@ struct RosterScreen: View {
         .accessibilityElement(children: .combine)
         .accessibilityValue(RosterStatusLine.text(row))
         return Group {
-            if let conversation = row.mainConversation, let installation {
-                NavigationLink {
-                    AgentConversationScreen(conversation: conversation, list: model.conversations(for: installation))
-                } label: {
+            if let conversation = row.mainConversation {
+                NavigationLink(value: ConversationRoute(conversationId: conversation.id, locate: nil)) {
                     content
                 }
                 .accessibilityIdentifier("roster.agent." + row.agent.id)
@@ -338,15 +385,16 @@ struct RosterNeedsYouBox: View {
     let box: NeedsYouBox
     /// More than one installation on this phone: each line says where it waits.
     let namesInstallations: Bool
-    /// The box was tapped: 事 opens on what waits, finding the item when one was named.
-    let openMatters: (NeedsYouBox.Entry?) -> Void
+    /// The box was tapped: into the conversation whose dock holds the item, when there is one;
+    /// else 事 opens on what waits. Nil: only the way to what waits (`RosterScreen.open`).
+    let open: (NeedsYouBox.Entry?) -> Void
 
     var body: some View {
         Section {
             if box.isWaiting {
                 ForEach(box.tightest) { entry in
                     Button {
-                        openMatters(entry)
+                        open(entry)
                     } label: {
                         row(entry)
                             .contentShape(Rectangle())
@@ -356,7 +404,7 @@ struct RosterNeedsYouBox: View {
                 }
                 if box.overflow > 0 {
                     Button {
-                        openMatters(nil)
+                        open(nil)
                     } label: {
                         Text(L10n.format("And %lld more", box.overflow))
                             .font(.subheadline)
@@ -417,6 +465,13 @@ struct RosterNeedsYouBox: View {
         .frame(maxWidth: .infinity, alignment: .leading)
         .accessibilityElement(children: .combine)
     }
+}
+
+/// A conversation opened from the first screen: which, and the item its dock is to find when one
+/// was named (`INV-2698`).
+struct ConversationRoute: Hashable {
+    let conversationId: String
+    let locate: String?
 }
 
 /// What the first of a line says it asks of the person, by the item's kind (`INV-2697`).
