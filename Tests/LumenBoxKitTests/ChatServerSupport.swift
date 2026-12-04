@@ -150,6 +150,13 @@ final class ChatServer: StreamingTransport, @unchecked Sendable {
     var board: Board?
     var work: [Work] = []
     var workCursor: String?
+    /// What `GET /api/v1/work/{id}/history` answers, by work id (`INV-2700`).
+    var workHistory: [String: [WorkChange]] = [:]
+    /// What `GET /api/v1/work?topLevelId=…` answers, by the top-level work's id.
+    var workFamily: [String: [Work]] = [:]
+    /// What `POST /api/v1/work/{id}/decisions` is refused with, by work id: the status and the
+    /// server's own sentence.
+    var decisionRefusals: [String: (status: Int, message: String)] = [:]
     var deliverables: [String: Deliverable] = [:]
     var content: [String: Data] = [:]
     var down = false
@@ -280,8 +287,16 @@ final class ChatServer: StreamingTransport, @unchecked Sendable {
             }
         } else if path.hasPrefix("/api/v1/board") {
             page = board ?? Board(columns: [])
+        } else if path.hasPrefix("/api/v1/work?"), let top = Self.value(of: "topLevelId", in: String(path.dropFirst("/api/v1/work?".count))),
+                  let scripted = workFamily[top] {
+            page = WorkPage(items: scripted, nextCursor: nil)
         } else if path.hasPrefix("/api/v1/work?") {
             page = WorkPage(items: work, nextCursor: path.contains("cursor=") ? nil : workCursor)
+        } else if let id = Self.workAction(path, action: "history") {
+            guard let scripted = workHistory[id] else {
+                return TransportResponse(statusCode: 404, body: Data(envelope("api-not-found").utf8))
+            }
+            page = WorkChangePage(items: scripted, nextCursor: nil)
         } else if path.hasPrefix("/api/v1/work/") {
             guard let found = work.first(where: { $0.id == String(path.dropFirst("/api/v1/work/".count)) }) else {
                 return TransportResponse(statusCode: 404, body: Data(envelope("api-not-found").utf8))
@@ -328,10 +343,35 @@ final class ChatServer: StreamingTransport, @unchecked Sendable {
                 return TransportResponse(statusCode: refusal.status, body: Data(envelope(refusal.code).utf8))
             }
             body = SendNow(messageId: sentId, conversationId: id)
+        } else if let id = Self.workAction(request.path, action: "decisions") {
+            if let refusal = decisionRefusals[id] {
+                return TransportResponse(
+                    statusCode: refusal.status,
+                    body: Data(envelope("decision-refused", message: refusal.message).utf8)
+                )
+            }
+            let decision = try JSONDecoder().decode(WorkDecision.self, from: request.body ?? Data())
+            let outcome: DecisionAck.Outcome
+            switch decision.decision {
+            case .known(.done): outcome = .done
+            case .known(.keepOpen): outcome = .keptOpen
+            case .known(.putOff): outcome = .putOff
+            case .known(.stop): outcome = .stopped
+            case .other: outcome = .done
+            }
+            body = DecisionAck(id: id, outcome: .known(outcome), at: "2026-12-04T12:00:00Z")
         } else {
             return TransportResponse(statusCode: 404, body: Data(envelope("api-not-found").utf8))
         }
         return TransportResponse(statusCode: 200, body: try JSONEncoder().encode(body))
+    }
+
+    /// The work id of an exact `/api/v1/work/{id}/{action}` path.
+    static func workAction(_ path: String, action: String) -> String? {
+        let bare = path.split(separator: "?", maxSplits: 1).first.map(String.init) ?? path
+        let pieces = bare.split(separator: "/").map(String.init)
+        guard pieces.count == 5, pieces[0] == "api", pieces[1] == "v1", pieces[2] == "work", pieces[4] == action else { return nil }
+        return pieces[3].removingPercentEncoding ?? pieces[3]
     }
 
     /// The conversation id of an exact `/api/v1/conversations/{id}/{action}` path.
@@ -460,8 +500,8 @@ func changeEvent(_ change: ChangeRecord) -> ServerEvent {
 }
 
 /// An error envelope as the server writes it, for a refusal's body.
-func envelope(_ code: String) -> String {
-    let data = (try? JSONSerialization.data(withJSONObject: ["code": code, "error": "refused for the test", "requestId": "r-1"])) ?? Data("{}".utf8)
+func envelope(_ code: String, message: String = "refused for the test") -> String {
+    let data = (try? JSONSerialization.data(withJSONObject: ["code": code, "error": message, "requestId": "r-1"])) ?? Data("{}".utf8)
     return String(decoding: data, as: UTF8.self)
 }
 

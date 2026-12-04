@@ -145,13 +145,26 @@ public final class BoardFlow {
     /// One card: as the lists hold it, else read (`GET /work/{id}`), kept with the rest, and cached.
     public func card(_ id: String) async -> Work? {
         if let known = work.first(where: { $0.id == id }) { return known }
+        return await reread(id)
+    }
+
+    /// One card read now (`GET /work/{id}`), in place of what was held — after a decision, when
+    /// what was held says the state before it.
+    public func refresh(_ id: String) async -> Work? {
+        await reread(id)
+    }
+
+    private func reread(_ id: String) async -> Work? {
         let asked = generation
         do {
             let transport = try await transportProvider()
             let read = try JSONDecoder().decode(Work.self, from: try await get("/api/v1/work/\(Self.component(id))", over: transport))
             guard asked == generation else { return nil }
-            if let existing = work.first(where: { $0.id == id }) { return existing }
-            work.append(read)
+            if let held = work.firstIndex(where: { $0.id == id }) {
+                work[held] = read
+            } else {
+                work.append(read)
+            }
             remember()
             return read
         } catch {
@@ -167,6 +180,117 @@ public final class BoardFlow {
             lastProblem = problem
             return nil
         }
+    }
+
+    // MARK: - A task's page (`INV-2700`)
+
+    /// What happened to a piece of work, oldest first, by its id (`GET /work/{id}/history`): who
+    /// moved it, to which state, and what they said.
+    public private(set) var history: [String: [WorkChange]] = [:]
+    /// Why the last reading of a piece's history did not go through, by its id.
+    public private(set) var historyProblems: [String: InstallationProblem] = [:]
+
+    public func loadHistory(of workId: String) async {
+        do {
+            let transport = try await transportProvider()
+            let page = try JSONDecoder().decode(
+                WorkChangePage.self,
+                from: try await get("/api/v1/work/\(Self.component(workId))/history", over: transport)
+            )
+            history[workId] = page.items
+            historyProblems[workId] = nil
+        } catch {
+            let problem = InstallationProblem.of(error)
+            if case .accessRemoved = problem { emptied(by: problem) }
+            historyProblems[workId] = problem
+        }
+    }
+
+    /// A piece of work and everything made for it (`GET /work?topLevelId=`), every page — a bound
+    /// of twenty, so a server with always another page does not keep the phone reading — most
+    /// recently changed first. Nil when it could not be read.
+    public func family(of work: Work) async -> [Work]? {
+        var all: [Work] = []
+        var cursor: String?
+        var pages = 0
+        do {
+            let transport = try await transportProvider()
+            repeat {
+                var path = "/api/v1/work?topLevelId=\(Self.query(work.topLevelId))&limit=100"
+                if let cursor { path += "&cursor=\(Self.query(cursor))" }
+                let page = try JSONDecoder().decode(WorkPage.self, from: try await get(path, over: transport))
+                let known = Set(all.map(\.id))
+                all += page.items.filter { !known.contains($0.id) }
+                cursor = page.nextCursor
+                pages += 1
+            } while cursor != nil && pages < 20
+            return all
+        } catch {
+            let problem = InstallationProblem.of(error)
+            if case .accessRemoved = problem { emptied(by: problem) }
+            lastProblem = problem
+            return nil
+        }
+    }
+
+    /// The decision under way — one piece of work at a time.
+    public private(set) var deciding: String?
+    /// What the server did with the last decision that reached it.
+    public private(set) var lastDecision: DecisionAck?
+    /// Why the last decision did not go through.
+    public private(set) var lastDecisionProblem: InstallationProblem?
+
+    /// A decision about a piece of work (`POST /work/{id}/decisions`): counted as done, kept open,
+    /// put off until a time, or stopped and dropped. The server's refusal comes back as it said it
+    /// — `decision-refused`: something runs for it that cannot be stopped from here, and nothing
+    /// was dropped. Either way the card is read again: what was held says the state before.
+    public func decide(
+        _ work: Work,
+        _ decision: WorkDecision.Decision,
+        until: Date? = nil,
+        note: String? = nil
+    ) async -> Bool {
+        guard deciding == nil else {
+            lastDecisionProblem = .busy
+            return false
+        }
+        deciding = work.id
+        defer { deciding = nil }
+        lastDecisionProblem = nil
+        // Put off with no time named: asked again tomorrow.
+        let putOffUntil = decision == .putOff ? until ?? Date().addingTimeInterval(24 * 60 * 60) : nil
+        do {
+            let transport = try await transportProvider()
+            let body = try JSONEncoder().encode(
+                WorkDecision(decision: .known(decision), until: putOffUntil.map(InboxFlow.timestamp), note: note)
+            )
+            let response = try await transport.send(TransportRequest(
+                method: "POST",
+                path: "/api/v1/work/\(Self.component(work.id))/decisions",
+                headers: ["content-type": "application/json", "accept": "application/json"],
+                body: body,
+                idempotencyKey: UUID().uuidString.lowercased()
+            ))
+            if let problem = InstallationProblem.check(response) { throw problem }
+            lastDecision = try JSONDecoder().decode(DecisionAck.self, from: response.body)
+        } catch {
+            let problem = InstallationProblem.of(error)
+            if case .accessRemoved = problem { emptied(by: problem) }
+            lastDecisionProblem = problem
+            _ = await reread(work.id)
+            return false
+        }
+        _ = await reread(work.id)
+        return true
+    }
+
+    /// The device's access is gone: what was read is not the person's to see any more.
+    private func emptied(by problem: InstallationProblem) {
+        generation += 1
+        board = nil
+        work = []
+        nextCursor = nil
+        phase = .failed(problem)
     }
 
     // MARK: - Deliverables

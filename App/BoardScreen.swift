@@ -124,6 +124,176 @@ struct BoardScreen: View {
     }
 }
 
+/// The installation's tasks (`INV-2700`): as a list — what the person owes first of all, or
+/// everything, by an agent when one is named — or as the board, a column per state. The state is
+/// the contract's six and what is owed is `waitsOnMe`; the page's stage, read from the two
+/// together, is not worked out here.
+struct TasksScreen: View {
+    enum Shown: Hashable {
+        case list
+        case board
+    }
+
+    let flow: BoardFlow
+    let conversations: ConversationsFlow
+    @State private var shown: Shown = .list
+    @State private var scope: TaskList.Scope = .owesMe
+    /// Nil for every agent.
+    @State private var agent: String?
+
+    private var rows: [Work] { TaskList.shown(flow.work, scope: scope, agentId: agent) }
+
+    /// The agents with work in the list, each once, in the order the work names them.
+    private var agents: [(id: String, name: String)] {
+        var seen: Set<String> = []
+        return flow.work.compactMap { piece in
+            guard let id = piece.agentId, !seen.contains(id) else { return nil }
+            seen.insert(id)
+            return (id, piece.agentName ?? id)
+        }
+    }
+
+    var body: some View {
+        Group {
+            switch shown {
+            case .list: list
+            case .board: BoardScreen(flow: flow, conversations: conversations)
+            }
+        }
+        .toolbar {
+            ToolbarItem(placement: .topBarLeading) {
+                Picker("How tasks are shown", selection: $shown) {
+                    Text("List").tag(Shown.list)
+                    Text("Board").tag(Shown.board)
+                }
+                .pickerStyle(.segmented)
+                .accessibilityIdentifier("tasks.shown")
+            }
+        }
+    }
+
+    private var list: some View {
+        List {
+            Section {
+                Picker("Which tasks", selection: $scope) {
+                    Text("Owes me").tag(TaskList.Scope.owesMe)
+                    Text("All").tag(TaskList.Scope.all)
+                }
+                .pickerStyle(.segmented)
+                .accessibilityIdentifier("tasks.scope")
+                Menu {
+                    Button("Every agent") { agent = nil }
+                    ForEach(agents, id: \.id) { known in
+                        Button(known.name) { agent = known.id }
+                    }
+                } label: {
+                    LabeledContent("Agent") {
+                        Text(agents.first { $0.id == agent }?.name ?? String(localized: "Every agent"))
+                    }
+                }
+                .accessibilityIdentifier("tasks.agent")
+            }
+            ForEach(rows) { piece in
+                NavigationLink {
+                    WorkScreen(work: piece, board: flow, conversations: conversations)
+                } label: {
+                    TaskRow(work: piece)
+                }
+            }
+        }
+        .overlay {
+            if rows.isEmpty {
+                if flow.work.isEmpty, case .failed(let problem) = flow.phase {
+                    ContentUnavailableView {
+                        Label("Could not read the tasks", systemImage: "exclamationmark.rectangle")
+                    } description: {
+                        problem.message
+                    } actions: {
+                        Button("Try again") { Task { await flow.load() } }
+                            .buttonStyle(.borderedProminent)
+                    }
+                } else if flow.work.isEmpty, flow.phase != .ready {
+                    ProgressView()
+                } else {
+                    ContentUnavailableView(
+                        scope == .owesMe ? "No task waits on you." : "There are no tasks.",
+                        systemImage: "checkmark.circle"
+                    )
+                }
+            }
+        }
+        .navigationTitle("Tasks")
+        .navigationBarTitleDisplayMode(.inline)
+        .task { await flow.load() }
+        .refreshable { await flow.load() }
+    }
+}
+
+/// The contract's words for a task, in the person's language: its six states, and what the person
+/// owes on it.
+enum TaskWords {
+    static func state(_ state: OpenEnum<WorkState>) -> String {
+        switch state {
+        case .known(.open): String(localized: "Open")
+        case .known(.doing): String(localized: "In progress")
+        case .known(.blocked): String(localized: "Blocked")
+        case .known(.review): String(localized: "In review")
+        case .known(.done): String(localized: "Done")
+        case .known(.dropped): String(localized: "Dropped")
+        case .other(let raw): raw
+        }
+    }
+
+    /// What the person owes, to follow "Owes you:"; nil when nothing is owed or the kind is one
+    /// this app was not built with, whose name comes as it came.
+    static func owed(_ kind: OpenEnum<Work.WaitKind>?) -> String? {
+        guard let kind else { return nil }
+        return switch kind {
+        case .known(.question): String(localized: "an answer")
+        case .known(.review): String(localized: "a review")
+        case .known(.closeProposal): String(localized: "whether to finish")
+        case .known(.reauthorize): String(localized: "authorization again")
+        case .known(.flagged): String(localized: "a look")
+        case .known(.nudged): String(localized: "an answer again")
+        case .known(.waiting): String(localized: "you")
+        case .other(let raw): raw
+        }
+    }
+
+    static func owed(_ piece: Work) -> String? {
+        piece.waitsOnMe ? owed(piece.waitKind) : nil
+    }
+}
+
+/// One task as a row: what it is, how it stands, whose it is, when it is due, and what the person
+/// owes on it.
+struct TaskRow: View {
+    let work: Work
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 3) {
+            Text(work.title)
+                .font(.headline)
+            HStack(spacing: 6) {
+                Text(TaskWords.state(work.state))
+                if let agent = work.agentName {
+                    Text(agent)
+                }
+                if let due = work.due {
+                    Label(due, systemImage: "clock")
+                }
+            }
+            .font(.caption)
+            .foregroundStyle(.secondary)
+            if let owed = TaskWords.owed(work) {
+                Text(L10n.format("Owes you: %@", owed))
+                    .font(.caption)
+                    .foregroundStyle(.tint)
+            }
+        }
+    }
+}
+
 /// A task on the stack of 事, named by its id: where a tapped banner about one goes (`INV-2687`).
 struct TaskRoute: Hashable {
     let installationId: String
@@ -180,27 +350,25 @@ struct WorkScreen: View {
     @State private var opening: String?
     @State private var preview: PreparedPreviewFile?
     @State private var problem: InstallationProblem?
+    /// The note said with a decision, and the decision under way: nil, a put-off with its time, or a stop being confirmed.
+    @State private var note = ""
+    @State private var puttingOff = false
+    @State private var until = Date().addingTimeInterval(24 * 60 * 60)
+    @State private var confirmingStop = false
+    /// Why the last decision from here did not go through.
+    @State private var decisionProblem: InstallationProblem?
+    /// The work made for this task's, nil until read or when it could not be (`familyFailed`).
+    @State private var family: [Work]?
+    @State private var familyFailed = false
 
     private var shown: Work { current ?? work }
+    private var deciding: Bool { board.deciding == work.id }
 
     var body: some View {
         List {
-            Section {
-                LabeledContent("State") { Text(shown.state.rawValue) }
-                if let agent = shown.agentName {
-                    LabeledContent("Agent") { Text(agent) }
-                }
-                if let due = shown.due {
-                    LabeledContent("Due") { Text(due) }
-                }
-                if shown.waitsOnMe {
-                    Label("This waits on you.", systemImage: "hand.raised")
-                }
-                if let conversation = shown.conversationId {
-                    NavigationLink("Open the conversation") {
-                        ConversationScreen(flow: conversations.conversation(conversation), list: conversations)
-                    }
-                }
+            standing
+            if case .known(let state) = shown.state, !state.isFinished {
+                decisions
             }
             if let summary = shown.summary, !summary.isEmpty {
                 Section("What was done") {
@@ -245,6 +413,8 @@ struct WorkScreen: View {
                         .foregroundStyle(.secondary)
                 }
             }
+            breakdown
+            history
         }
         .navigationTitle(shown.title)
         .navigationBarTitleDisplayMode(.inline)
@@ -255,9 +425,19 @@ struct WorkScreen: View {
             guard let read = await board.card(work.id) else { return }
             current = AgentWork.reconciled(work, with: read)
         }
+        .task(id: shown.id) { await board.loadHistory(of: work.id) }
+        .task(id: shown.topLevelId) { await readFamily() }
         .sheet(item: $preview) { file in
             QuickLookPreview(file: file)
                 .ignoresSafeArea()
+        }
+        // A stop drops the task and cannot be taken back: confirmed first.
+        .confirmationDialog("Stop this task?", isPresented: $confirmingStop, titleVisibility: .visible) {
+            Button("Stop", role: .destructive) {
+                Task { await decide(.stop) }
+            }
+        } message: {
+            Text("It is dropped, and what runs for it is cancelled.")
         }
         .alert(
             "Could not open it",
@@ -267,6 +447,155 @@ struct WorkScreen: View {
             Button("OK", role: .cancel) {}
         } message: { problem in
             problem.message
+        }
+    }
+
+    /// How the task stands: its state, what the person owes on it, whose it is — a tap on the agent
+    /// goes back to the conversation it was asked in — and when it is due.
+    @ViewBuilder
+    private var standing: some View {
+        Section {
+            LabeledContent("State") { Text(TaskWords.state(shown.state)) }
+            if let owed = TaskWords.owed(shown) {
+                Label(L10n.format("Owes you: %@", owed), systemImage: "hand.raised")
+            }
+            if let agent = shown.agentName {
+                if let conversation = shown.conversationId {
+                    NavigationLink {
+                        ConversationScreen(flow: conversations.conversation(conversation), list: conversations)
+                    } label: {
+                        LabeledContent("Agent") { Text(agent) }
+                    }
+                    .accessibilityIdentifier("task.conversation")
+                } else {
+                    LabeledContent("Agent") { Text(agent) }
+                }
+            }
+            if let due = shown.due {
+                LabeledContent("Due") { Text(due) }
+            }
+        }
+    }
+
+    /// What to do about it, decided here (`POST /work/{id}/decisions`): counted as done, kept
+    /// open, put off until a time, or stopped. A stop is confirmed first: it drops the task, and
+    /// there is no taking a decision back. The server's refusal is said as the server said it —
+    /// `decision-refused` when something runs for it that cannot be stopped from here.
+    @ViewBuilder
+    private var decisions: some View {
+        Section {
+            TextField("A note, if any", text: $note, axis: .vertical)
+                .lineLimit(1...3)
+            Button {
+                Task { await decide(.done) }
+            } label: {
+                Label("Count as done", systemImage: "checkmark.circle")
+            }
+            .disabled(deciding)
+            Button {
+                Task { await decide(.keepOpen) }
+            } label: {
+                Label("Keep open", systemImage: "arrow.uturn.backward")
+            }
+            .disabled(deciding)
+            Button {
+                puttingOff.toggle()
+            } label: {
+                Label("Put off…", systemImage: "clock")
+            }
+            .disabled(deciding)
+            if puttingOff {
+                DatePicker("Ask again", selection: $until, in: Date()..., displayedComponents: [.date, .hourAndMinute])
+                Button {
+                    Task { await decide(.putOff) }
+                } label: {
+                    Label("Ask again then", systemImage: "clock.arrow.circlepath")
+                }
+                .disabled(deciding)
+            }
+            Button("Stop", role: .destructive) { confirmingStop = true }
+                .disabled(deciding)
+            if deciding {
+                ProgressView()
+            }
+            if let decisionProblem {
+                decisionProblem.message
+                    .font(.footnote)
+                    .foregroundStyle(.red)
+            }
+        } footer: {
+            Text("A decision is final: a stopped task is dropped, and nothing is taken back.")
+        }
+    }
+
+    /// What was made for this task, each under the work it was made for (`GET /work?topLevelId=`).
+    @ViewBuilder
+    private var breakdown: some View {
+        if let family {
+            if let top = family.first(where: { $0.id == shown.topLevelId }) {
+                let tree = WorkTree.of(root: top, family: family)
+                if !tree.children.isEmpty {
+                    Section("Made for this task") {
+                        WorkTreeRows(nodes: tree.children, depth: 0, board: board, conversations: conversations)
+                    }
+                }
+            }
+        } else if familyFailed {
+            Section {
+                Text("Could not read what was made for this task.")
+                    .foregroundStyle(.secondary)
+                Button("Try again") { Task { await readFamily() } }
+            }
+        }
+    }
+
+    /// What happened to it, oldest first (`GET /work/{id}/history`).
+    @ViewBuilder
+    private var history: some View {
+        Section("History") {
+            if let changes = board.history[shown.id] {
+                ForEach(Array(changes.enumerated()), id: \.offset) { _, change in
+                    HistoryRow(change: change)
+                }
+                if changes.isEmpty {
+                    Text("Nothing yet.")
+                        .foregroundStyle(.secondary)
+                }
+            } else if let failure = board.historyProblems[shown.id] {
+                failure.message
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+                Button("Try again") { Task { await board.loadHistory(of: shown.id) } }
+            } else {
+                ProgressView()
+            }
+        }
+    }
+
+    private func decide(_ decision: WorkDecision.Decision) async {
+        let went = await board.decide(
+            shown,
+            decision,
+            until: decision == .putOff ? until : nil,
+            note: note.isEmpty ? nil : note
+        )
+        decisionProblem = board.lastDecisionProblem
+        // What was held said the state before; the card was read again with the decision.
+        current = await board.card(work.id)
+        if went {
+            puttingOff = false
+            ChatHaptics.success()
+        } else {
+            ChatHaptics.failure()
+        }
+    }
+
+    private func readFamily() async {
+        if let read = await board.family(of: shown) {
+            family = read
+            familyFailed = false
+        } else {
+            familyFailed = true
         }
     }
 
@@ -284,6 +613,74 @@ struct WorkScreen: View {
         } catch {
             problem = .unexpected
         }
+    }
+}
+
+/// Tasks under the work that made them, each a row leading to its page, indented by its depth.
+struct WorkTreeRows: View {
+    let nodes: [WorkTree.Node]
+    let depth: Int
+    let board: BoardFlow
+    let conversations: ConversationsFlow
+
+    var body: some View {
+        ForEach(nodes) { node in
+            NavigationLink {
+                WorkScreen(work: node.work, board: board, conversations: conversations)
+            } label: {
+                TaskRow(work: node.work)
+            }
+            .padding(.leading, CGFloat(depth) * 18)
+            if !node.children.isEmpty {
+                WorkTreeRows(nodes: node.children, depth: depth + 1, board: board, conversations: conversations)
+            }
+        }
+    }
+}
+
+/// One line of a task's history: who changed it, when, and what changed.
+struct HistoryRow: View {
+    let change: WorkChange
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 2) {
+            HStack(alignment: .firstTextBaseline) {
+                Text(who)
+                    .font(.subheadline.weight(.medium))
+                Spacer()
+                Text(when)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+            if let state = change.state {
+                Text(L10n.format("Moved to %@", TaskWords.state(state)))
+                    .font(.subheadline)
+            }
+            if change.agentId != nil {
+                Text("Handed to another agent")
+                    .font(.subheadline)
+            }
+            if let note = change.note, !note.isEmpty {
+                Text(note)
+                    .font(.subheadline)
+                    .foregroundStyle(.secondary)
+            }
+        }
+    }
+
+    /// Who: by name when the record has one, else by what they are.
+    private var who: String {
+        if let name = change.byName, !name.isEmpty { return name }
+        return switch change.byKind {
+        case .known(.person): String(localized: "Someone")
+        case .known(.agent): String(localized: "An agent")
+        case .known(.system), .other: String(localized: "The installation")
+        }
+    }
+
+    private var when: String {
+        guard let date = APITime.parse(change.at) else { return change.at }
+        return date.formatted(.relative(presentation: .named))
     }
 }
 

@@ -33,6 +33,121 @@ struct BoardFlowTests {
         return BoardFlow(connectionId: "org-acme", store: world.store, transportProvider: { server as any APITransport })
     }
 
+    // MARK: A task's page (`INV-2700`)
+
+    @Test("A task's history is read oldest first; what is not there is said; the device losing access empties the board")
+    func history() async throws {
+        let world = try makeWorld()
+        defer { try? FileManager.default.removeItem(at: world.root) }
+        let oldest = WorkChange(at: "2026-12-04T09:00:00Z", byKind: .known(.person), byName: "Ada", state: .known(.open))
+        let newest = WorkChange(at: "2026-12-04T10:00:00Z", byKind: .known(.agent), byId: "ag-1", state: .known(.doing), note: "Starting")
+        world.server.workHistory["w-1"] = [oldest, newest]
+        let flow = makeFlow(world)
+
+        await flow.loadHistory(of: "w-1")
+
+        #expect(flow.history["w-1"] == [oldest, newest])
+        #expect(flow.historyProblems["w-1"] == nil)
+        #expect(world.server.reads("/api/v1/work/w-1/history").count == 1)
+
+        // Nothing to answer with.
+        world.server.down = true
+        await flow.loadHistory(of: "w-2")
+        #expect(flow.history["w-2"] == nil)
+        #expect(flow.historyProblems["w-2"] == .offline)
+        #expect(flow.history["w-1"] == [oldest, newest], "what was read of another stays")
+    }
+
+    @Test("The work made for a task is read whole, with every page, in the order read")
+    func family() async throws {
+        let world = try makeWorld()
+        defer { try? FileManager.default.removeItem(at: world.root) }
+        let root = work("top", title: "Ship it", state: .open)
+        let child = Work(
+            id: "c-1", title: "Notes", state: .known(.doing), topLevelId: "top", parentId: "top", agentId: "ag-1",
+            waitsOnMe: true, waitKind: .known(.review), deliverableIds: [], createdAt: "2026-12-01T10:00:00Z", updatedAt: "2026-12-01T10:00:00Z"
+        )
+        world.server.workFamily["top"] = [root, child]
+        let flow = makeFlow(world)
+
+        #expect(await flow.family(of: root) == [root, child])
+        #expect(world.server.reads("/api/v1/work?topLevelId=top").map(\.path) == ["/api/v1/work?topLevelId=top&limit=100"])
+
+        let tree = WorkTree.of(root: root, family: [root, child])
+        #expect(tree.children.map(\.id) == ["c-1"])
+
+        world.server.down = true
+        #expect(await flow.family(of: root) == nil)
+        #expect(flow.lastProblem == .offline)
+    }
+
+    @Test("A decision about a task goes through under a key, and the card is read again after it")
+    func decisions() async throws {
+        let world = try makeWorld()
+        defer { try? FileManager.default.removeItem(at: world.root) }
+        world.server.work = [work("w-1", title: "Release notes", state: .review)]
+        let flow = makeFlow(world)
+        let piece = work("w-1", title: "Release notes", state: .review)
+        let tomorrow = Date(timeIntervalSince1970: 1_767_400_000)
+
+        #expect(await flow.decide(piece, .putOff, until: tomorrow))
+        #expect(flow.lastDecisionProblem == nil)
+        #expect(flow.lastDecision?.outcome == .known(.putOff))
+        let sent = world.server.answers("POST", "/api/v1/work/w-1/decisions")
+        #expect(sent.count == 1)
+        #expect(sent.first?.idempotencyKey?.isEmpty == false)
+        #expect(sent.first?.idempotencyKey == sent.first?.idempotencyKey?.lowercased())
+        let body = try JSONDecoder().decode(WorkDecision.self, from: sent.first?.body ?? Data())
+        #expect(body.decision == .known(.putOff))
+        #expect(body.until == InboxFlow.timestamp(tomorrow))
+        #expect(body.note == nil)
+
+        // Put off with no time named: asked again tomorrow.
+        #expect(await flow.decide(piece, .putOff, note: "Later"))
+        let untimed = try JSONDecoder().decode(WorkDecision.self, from: world.server.answers("POST").last?.body ?? Data())
+        let untilText = try #require(untimed.until)
+        let until = try #require(APITime.parse(untilText))
+        #expect(until.timeIntervalSinceNow > 23 * 60 * 60)
+        #expect(untimed.note == "Later")
+    }
+
+    @Test("Stopping what cannot be stopped from here: the server's sentence comes back, and nothing is dropped")
+    func decisionRefused() async throws {
+        let world = try makeWorld()
+        defer { try? FileManager.default.removeItem(at: world.root) }
+        world.server.work = [work("w-1", title: "Running", state: .doing)]
+        let serverSays = "Something is running for it that cannot be stopped from here."
+        world.server.decisionRefusals["w-1"] = (409, serverSays)
+        let flow = makeFlow(world)
+
+        #expect(await flow.decide(work("w-1", title: "Running", state: .doing), .stop) == false)
+        #expect(flow.lastDecisionProblem == .refused(code: "decision-refused", message: serverSays, status: 409))
+        #expect(flow.lastDecision == nil)
+        // Read again either way: what was held says the state before.
+        #expect(world.server.reads("/api/v1/work/w-1").count == 1)
+    }
+
+    @Test("A decision that could not be sent is said; the device losing access empties the board")
+    func decisionNotSent() async throws {
+        let world = try makeWorld()
+        defer { try? FileManager.default.removeItem(at: world.root) }
+        world.server.work = [work("w-1", title: "Release notes", state: .review)]
+        let flow = makeFlow(world)
+        let piece = work("w-1", title: "Release notes", state: .review)
+
+        world.server.down = true
+        #expect(await flow.decide(piece, .done) == false)
+        #expect(flow.lastDecisionProblem == .offline)
+
+        world.server.down = false
+        world.server.status = 401
+        world.server.refusal = "access-removed"
+        #expect(await flow.decide(piece, .done) == false)
+        #expect(flow.lastDecisionProblem == .accessRemoved)
+        #expect(flow.phase == .failed(.accessRemoved))
+        #expect(flow.work.isEmpty)
+    }
+
     @Test("The board and the newest work are read and written down; the next page of work on demand")
     func reading() async throws {
         let world = try makeWorld()

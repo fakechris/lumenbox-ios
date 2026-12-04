@@ -260,6 +260,9 @@ struct MainTabsView: View {
                     segment: $matters,
                     locating: $locating,
                     openingTask: $taskOpening,
+                    openConversation: { installationId, conversationId, itemId in
+                        land(.conversation(installationId: installationId, conversationId: conversationId, itemId: itemId))
+                    },
                     pushDelegate: pushDelegate
                 )
             }
