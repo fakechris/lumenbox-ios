@@ -111,14 +111,15 @@ public enum AgentWork {
     }
 
     /// Whether an address is this app's own for a task — one `address(of:)` made, or one an agent
-    /// wrote in its words: either way it is never handed to the system.
+    /// wrote in its words: either way it is never handed to the system. A scheme reads the same
+    /// in any case it is written in (RFC 3986 §3.1), and is compared so.
     public static func isTaskAddress(_ url: URL) -> Bool {
-        url.scheme == "task"
+        url.scheme?.lowercased() == "task"
     }
 
     /// The id an address of `address(of:)` names, when it is one.
     public static func workId(at url: URL) -> String? {
-        guard url.scheme == "task" else { return nil }
+        guard isTaskAddress(url) else { return nil }
         let prefix = "/work/"
         guard url.path.hasPrefix(prefix) else { return nil }
         let id = String(url.path.dropFirst(prefix.count))
@@ -136,6 +137,38 @@ public enum AgentWork {
         // This record's time cannot be read: it is not later than one whose can.
         guard APITime.parse(other.updatedAt) == nil else { return false }
         return record.updatedAt != other.updatedAt
+    }
+
+    /// The record a work page shows, of the one it was opened with and one the board holds: the
+    /// one that says the later moment (`isLater`). At the same moment neither is a change, and
+    /// what one knows and the other does not is more of the same record — a list may leave what
+    /// was handed over out (`deliverables` is optional), which another reading has — so each is
+    /// filled in from the other, the opened one's word kept where both have one.
+    public static func reconciled(_ opened: Work, with fetched: Work) -> Work {
+        if isLater(fetched, than: opened) { return fetched }
+        if isLater(opened, than: fetched) { return opened }
+        let own = opened.deliverables ?? []
+        let theirs = fetched.deliverables ?? []
+        let handed = own + theirs.filter { extra in !own.contains { $0.id == extra.id } }
+        return Work(
+            id: opened.id,
+            title: opened.title,
+            state: opened.state,
+            topLevelId: opened.topLevelId,
+            parentId: opened.parentId ?? fetched.parentId,
+            agentId: opened.agentId ?? fetched.agentId,
+            agentName: opened.agentName ?? fetched.agentName,
+            conversationId: opened.conversationId ?? fetched.conversationId,
+            waitsOnMe: opened.waitsOnMe,
+            waitKind: opened.waitKind ?? fetched.waitKind,
+            summary: opened.summary ?? fetched.summary,
+            description: opened.description ?? fetched.description,
+            deliverableIds: opened.deliverableIds + fetched.deliverableIds.filter { !opened.deliverableIds.contains($0) },
+            deliverables: opened.deliverables == nil && fetched.deliverables == nil ? nil : handed,
+            due: opened.due ?? fetched.due,
+            createdAt: opened.createdAt,
+            updatedAt: opened.updatedAt
+        )
     }
 
     /// The words with every task they name a link to it. Code is left as it is written, and a link

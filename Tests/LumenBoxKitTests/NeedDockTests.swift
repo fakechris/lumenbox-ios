@@ -510,6 +510,10 @@ struct NeedDockTests {
         // This app's own scheme is known by itself, whatever it names — one an agent wrote too.
         #expect(AgentWork.isTaskAddress(URL(string: "task:///work/t1")!))
         #expect(AgentWork.isTaskAddress(URL(string: "task:///nowhere")!))
+        // A scheme reads the same in any case it is written in.
+        #expect(AgentWork.isTaskAddress(URL(string: "TASK:///work/missing")!))
+        #expect(AgentWork.isTaskAddress(URL(string: "Task:///work/t1")!))
+        #expect(AgentWork.workId(at: URL(string: "TASK:///work/t1")!) == "t1")
         #expect(!AgentWork.isTaskAddress(URL(string: "https://example.invalid/work/t1")!))
     }
 
@@ -578,6 +582,45 @@ struct NeedDockTests {
         #expect(!AgentWork.isLater(record("unreadable", at: "yesterday"), than: earlier))
         #expect(AgentWork.isLater(record("unreadable", at: "today"), than: record("unreadable", at: "yesterday")))
         #expect(!AgentWork.isLater(record("same", at: ""), than: record("same", at: "")))
+    }
+
+    @Test("The record a work page shows: the later of the one it was opened with and the board's; at the same moment each fills the other in — what was handed over above all, which a list may leave out")
+    func reconciledRecords() {
+        let at = "2026-12-04T10:00:00Z"
+        let notes = handed("dl-1", name: "notes.md", at: "2026-12-01T10:00:00Z")
+        let plan = handed("dl-2", name: "plan.md", at: "2026-12-01T10:00:00Z")
+        func record(_ state: WorkState, _ updatedAt: String = at, conversation: String? = nil, summary: String? = nil, ids: [String] = [], handed: [DeliverableRef]? = nil) -> Work {
+            Work(
+                id: "t1", title: "Task", state: .known(state), topLevelId: "t1", agentId: agent,
+                conversationId: conversation, waitsOnMe: false, summary: summary, deliverableIds: ids,
+                deliverables: handed, createdAt: "2026-12-01T09:00:00Z", updatedAt: updatedAt
+            )
+        }
+
+        // The later one is the record, whole, whichever side it is on.
+        let ended = record(.done, "2026-12-04T10:00:01Z")
+        #expect(AgentWork.reconciled(record(.doing), with: ended) == ended)
+        #expect(AgentWork.reconciled(ended, with: record(.doing)) == ended)
+
+        // The same moment: the board knows what was handed over and the page was opened without
+        // it — the ids were there, the files were not.
+        let opened = record(.done, conversation: "c-main", ids: ["dl-1", "dl-2"])
+        let fromBoard = record(.done, summary: "So far", ids: ["dl-1"], handed: [notes])
+        let same = AgentWork.reconciled(opened, with: fromBoard)
+        #expect(same.deliverables == [notes])
+        #expect(same.conversationId == "c-main", "what the page was opened with is kept")
+        #expect(same.summary == "So far", "and what only the board knows is filled in")
+        #expect(same.deliverableIds == ["dl-1", "dl-2"])
+        #expect(same.state == .known(.done) && same.waitsOnMe == false)
+
+        // The other way round, and where both know: each file once.
+        #expect(AgentWork.reconciled(fromBoard, with: opened).deliverables == [notes])
+        let both = AgentWork.reconciled(record(.done, handed: [notes]), with: record(.done, handed: [notes, plan]))
+        #expect(both.deliverables == [notes, plan])
+        #expect(AgentWork.reconciled(record(.done, handed: [notes]), with: record(.done, handed: [notes])) == record(.done, handed: [notes]))
+
+        // Neither knows: still not known.
+        #expect(AgentWork.reconciled(record(.done), with: record(.done)).deliverables == nil)
     }
 
     private func links(in words: AttributedString) -> [String] {

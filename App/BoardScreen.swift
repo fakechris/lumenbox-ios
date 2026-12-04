@@ -201,11 +201,12 @@ struct WorkScreen: View {
         }
         .navigationTitle(shown.title)
         .navigationBarTitleDisplayMode(.inline)
-        // Only a record that says a later moment than the one this page was opened with: the
-        // board's list may hold an older one than the roster gave (`AgentWork.isLater`).
+        // The board's record takes the page's place only where it says a later moment than the one
+        // the page was opened with — the board's list may hold an older one than the roster gave —
+        // and where it says the same one, each fills the other in (`AgentWork.reconciled`).
         .task {
-            guard let read = await board.card(work.id), AgentWork.isLater(read, than: work) else { return }
-            current = read
+            guard let read = await board.card(work.id) else { return }
+            current = AgentWork.reconciled(work, with: read)
         }
         .sheet(item: $preview) { file in
             QuickLookPreview(file: file)
