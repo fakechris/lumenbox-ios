@@ -606,7 +606,7 @@ struct RosterTests {
         #expect(world.server.inboxReads.suffix(2) == ["/api/v1/inbox", "/api/v1/inbox?cursor=p2"])
     }
 
-    @Test("Forty-two pages are read whole; past the hundredth the reading stops, and the count says at least")
+    @Test("Every page is read, the tightest found on the last of them; past the thousandth the reading stops, and the count says at least")
     func inboxFarBehindTheFirstPage() async throws {
         let world = try makeWorld()
         defer { remove(world) }
@@ -617,32 +617,44 @@ struct RosterTests {
         )
         flow.readsBehindFirstPage = true
 
-        func pages(_ count: Int) -> [(items: [InboxItem], next: String?)] {
-            (0..<count).map { page in ([item("i-\(page)", .secret)], next: page < count - 1 ? "p\(page + 1)" : nil) }
+        /// `count` pages of one item each; `last` is the item the last page holds.
+        func pages(_ count: Int, last: InboxItem = item("last", .secret)) -> [(items: [InboxItem], next: String?)] {
+            (0..<count).map { page in
+                ([page == count - 1 ? last : item("i-\(page)", .secret)], next: page < count - 1 ? "p\(page + 1)" : nil)
+            }
         }
 
         world.server.inboxPages = pages(42)
         await flow.load()
         #expect(flow.items.count == 42)
         #expect(flow.nextCursor == nil)
-        #expect(flow.share(installationId: "org-acme", installationName: "Acme").isWhole)
         #expect(world.server.inboxReads.count == 42)
 
-        // More pages than one reading goes on to: the first hundred stand, and the count is at least.
-        world.server.inboxPages = pages(101)
+        // The one confirmation in the inbox is on the hundred-and-first page: still the tightest.
+        world.server.inboxPages = pages(101, last: item("confirm", .approval))
         await flow.load()
-        #expect(flow.items.count == 100)
-        #expect(flow.nextCursor == "p100")
+        let whole = flow.share(installationId: "org-acme", installationName: "Acme")
+        #expect(whole.items.count == 101)
+        #expect(whole.isWhole)
+        #expect(NeedsYouBox(shares: [whole]).tightest.first?.item.id == "confirm", "read to its last page, so found")
+        #expect(NeedsYouBox(shares: [whole]).isWhole)
+
+        // More pages than one reading goes on to: the first thousand stand, and the count is at least.
+        world.server.inboxPages = pages(1_001, last: item("confirm", .approval))
+        await flow.load()
+        #expect(flow.items.count == 1_000)
+        #expect(flow.nextCursor == "p1000")
         let short = flow.share(installationId: "org-acme", installationName: "Acme")
-        #expect(short.items.count == 100)
+        #expect(short.items.count == 1_000)
         #expect(!short.isWhole)
-        #expect(world.server.inboxReads.suffix(100).count == 100, "no page asked for twice")
-        #expect(!NeedsYouBox(shares: [short]).isWhole)
-        #expect(NeedsYouBox(shares: [short]).count == 100)
+        let box = NeedsYouBox(shares: [short])
+        #expect(!box.isWhole)
+        #expect(box.count == 1_000)
+        #expect(!box.tightest.map(\.item.id).contains("confirm"), "a page still behind: not claimed to be known")
 
         // The person asks for the rest: the page behind is read, and the count is whole again.
         await flow.loadMore()
-        #expect(flow.items.count == 101)
+        #expect(flow.items.count == 1_001)
         #expect(flow.share(installationId: "org-acme", installationName: "Acme").isWhole)
     }
 

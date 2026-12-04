@@ -73,10 +73,14 @@ public final class InboxFlow {
     /// counted across installations (`NeedsYouBox`, `INV-2697`), and the badge on the icon with it;
     /// a count of one page alone would be short. A list read this way holds every page it is given.
     public var readsBehindFirstPage = false
-    /// The most pages one reading reads, the first included — 5,000 items, past any inbox. A list
-    /// longer than this is left as read, and says a page is still behind (`share`); nothing more is
-    /// asked for until the person asks or the list changes.
-    private static let pagesAtMost = 100
+    /// Set while the pages behind the first are being read: they are written down once, at the end.
+    private var readingBehind = false
+    /// The most pages one reading reads, the first included — 50,000 items, which no inbox a
+    /// person means to answer reaches. There is a bound because a server that always has another
+    /// page must not keep the phone reading, on every refresh. A list longer than this is left as
+    /// read, and says a page is still behind (`share`); nothing more is asked for until the person
+    /// asks or the list changes.
+    private static let pagesAtMost = 1_000
     /// The answers whose request is on its way (`act`), by `clientMessageId`: the queue already
     /// holds them, and `flushQueued` leaves them to the request that has them.
     private var inFlight: Set<String> = []
@@ -183,12 +187,16 @@ public final class InboxFlow {
     /// round again, or another reading of the list began since. One that did not go through is left
     /// for the next reading — what was read shows, and the cursor still names the page to ask for.
     private func readBehindFirstPage(_ asked: Int) async {
+        readingBehind = true
+        defer { readingBehind = false }
         var cursors = Set<String>()
         var pages = 0
         while asked == generation, let cursor = nextCursor, cursors.insert(cursor).inserted, pages + 1 < Self.pagesAtMost {
             pages += 1
             await loadMore()
         }
+        // The pages behind are one reading: written down once, with the count.
+        if asked == generation { remember() }
     }
 
     /// The next page, when the last one said there is one. What cannot be read now can be asked
@@ -205,7 +213,7 @@ public final class InboxFlow {
             let known = Set(items.map(\.id)).union(answeredHere())
             items += page.items.filter { !known.contains($0.id) }
             nextCursor = page.nextCursor
-            remember()
+            if !readingBehind { remember() }
         } catch let problem as Problem {
             guard asked == generation else { return }
             failedRead(problem)
