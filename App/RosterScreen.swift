@@ -146,14 +146,18 @@ struct RosterScreen: View {
 
     /// What stands beside the roster (`INV-2688`): the conversation chosen — each choosing of it
     /// its own showing, keyed by the choice (`ConversationSelection.Choice`), so what it holds is
-    /// never another conversation's. Nothing chosen, or what was chosen gone from the list: where
-    /// to choose from.
+    /// never another conversation's — on a stack of its own, where its title bar stands and what
+    /// it pushes goes over this column alone, the roster still beside it. Nothing chosen, or what
+    /// was chosen gone from the list: where to choose from.
     @ViewBuilder
     private var beside: some View {
         if let list, let choice = selection.choice,
            let conversation = list.conversations.first(where: { $0.id == choice.conversationId }) {
-            AgentConversationScreen(conversation: conversation, list: list, locate: choice.locating, onOpenOthers: openOthers)
-                .id(choice)
+            NavigationStack {
+                AgentConversationScreen(conversation: conversation, list: list, locate: choice.locating, onOpenOthers: openOthers)
+                    .environment(\.rosterBeside, true)
+            }
+            .id(choice)
         } else {
             ContentUnavailableView(
                 "Choose a conversation",
@@ -604,6 +608,20 @@ extension EnvironmentValues {
     var openTaskConversation: (@MainActor (_ installationId: String, _ conversationId: String) -> Void)? {
         get { self[TaskConversationOpeningKey.self] }
         set { self[TaskConversationOpeningKey.self] = newValue }
+    }
+}
+
+/// Whether the roster stands beside this conversation (`INV-2688`). Where it does, the screen is
+/// the tabs' still: the tab bar stays, and what the conversation pushes goes over its column
+/// alone. False everywhere else — pushed on a stack, or in a sheet.
+private struct RosterBesideKey: EnvironmentKey {
+    static let defaultValue = false
+}
+
+extension EnvironmentValues {
+    var rosterBeside: Bool {
+        get { self[RosterBesideKey.self] }
+        set { self[RosterBesideKey.self] = newValue }
     }
 }
 

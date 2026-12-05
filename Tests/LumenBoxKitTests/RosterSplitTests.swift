@@ -73,8 +73,11 @@ struct RosterSplitTests {
         let roster = try Self.source("RosterScreen.swift")
         let beside = try Self.part(roster, from: "private var beside: some View {", until: "/// A conversation opened from here (`INV-2688`)")
         let shown = """
+            NavigationStack {
             AgentConversationScreen(conversation: conversation, list: list, locate: choice.locating, onOpenOthers: openOthers)
-                .id(choice)
+                .environment(\\.rosterBeside, true)
+            }
+            .id(choice)
             """
         // Keyed by the choice: what it holds is never another conversation's, nor the last choosing's.
         #expect(Self.says(beside, shown))
@@ -88,6 +91,25 @@ struct RosterSplitTests {
         #expect(Self.says(chosen, "list?.conversations.first { $0.id == choice.conversationId }?.agentId"))
         #expect(Self.says(chosen, "RosterPresentation.mainConversation(of: agentId, in: list?.conversations ?? [])"))
         #expect(Self.says(chosen, "selection.select(main.id)"))
+    }
+
+    @Test("The conversation beside the roster is on a stack of its own, and the tab bar stays: the screen is the tabs' still")
+    func itsOwnStack() throws {
+        let roster = try Self.source("RosterScreen.swift")
+        let beside = try Self.part(roster, from: "private var beside: some View {", until: "/// A conversation opened from here (`INV-2688`)")
+        // Its title bar, its menu of the agent's conversations, a task's page it opens: each needs
+        // a stack to stand on, and what it pushes covers its column alone.
+        let stack = try Self.part(beside, from: "NavigationStack {", until: ".id(choice)")
+        #expect(Self.says(stack, "AgentConversationScreen(conversation: conversation, list: list, locate: choice.locating, onOpenOthers: openOthers)"))
+        // The stack is keyed by the choice, so that each choosing of a conversation starts its own.
+        #expect(Self.says(beside, ".id(choice)"))
+        // Told that the roster stands beside it, the conversation lets the tab bar be.
+        #expect(Self.says(stack, ".environment(\\.rosterBeside, true)"))
+        let screen = try Self.source("ConversationScreen.swift")
+        #expect(screen.contains("@Environment(\\.rosterBeside) private var rosterBeside"))
+        #expect(Self.says(screen, ".toolbar(rosterBeside ? .automatic : .hidden, for: .tabBar)"))
+        // And nowhere else — pushed on a stack, or in a sheet — where the tab bar goes as before.
+        #expect(roster.contains("static let defaultValue = false"))
     }
 
     @Test("Every way onto a conversation from the first screen goes by the one door: beside the roster, or pushed")

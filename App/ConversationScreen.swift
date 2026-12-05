@@ -77,6 +77,8 @@ struct ConversationScreen: View {
     var onOpenOthers: () -> Void = {}
     @Environment(AppModel.self) private var model
     @Environment(\.scenePhase) private var scenePhase
+    /// The roster stands beside this conversation, on an iPad in its regular width (`INV-2688`).
+    @Environment(\.rosterBeside) private var rosterBeside
     @State private var drafting = ""
     @State private var attachments: [Upload] = []
     @State private var knownUploads: [String: Upload] = [:]
@@ -243,8 +245,9 @@ struct ConversationScreen: View {
             )
             .navigationTitle(title)
         .navigationBarTitleDisplayMode(.inline)
-        // Entering a conversation, the tab bar goes: the room is the conversation's (`INV-2698`).
-        .toolbar(.hidden, for: .tabBar)
+        // Entering a conversation, the tab bar goes: the room is the conversation's (`INV-2698`) —
+        // not where the roster stands beside it: there the screen is the tabs' still (`INV-2688`).
+        .toolbar(rosterBeside ? .automatic : .hidden, for: .tabBar)
         .toolbar {
             // More than one conversation to this agent: the title says which is shown, and opens
             // the others (`INV-2697`).
