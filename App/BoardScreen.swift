@@ -395,18 +395,55 @@ struct WorkScreen: View {
     /// task could not be read again after it.
     @State private var decisionProblem: InstallationProblem?
     @State private var refreshProblem: InstallationProblem?
+    @Environment(\.dismiss) private var dismiss
     /// The work made for this task's, nil until read or when it could not be (`familyFailed`).
     @State private var family: [Work]?
+    /// Where the rest of it is, when the bound stopped the reading short of the end.
+    @State private var familyMore: String?
     @State private var familyFailed = false
+    @State private var readingMore = false
+    @State private var familyMoreFailed = false
+    /// The device's access was removed: nothing of the task is the person's to see while the page
+    /// goes (`BoardFlow.emptied`).
+    @State private var emptied = false
 
     private var shown: Work { current ?? work }
     private var deciding: Bool { board.deciding == work.id }
 
     var body: some View {
         List {
+            if emptied {
+                Text("This device no longer has access to the organisation.")
+            } else {
+                page
+            }
+        }
+        .navigationTitle(emptied ? "" : shown.title)
+        .navigationBarTitleDisplayMode(.inline)
+        .onChange(of: board.phase, initial: true) { _, phase in
+            // What this page holds — the task, what was made for it, what happened to it — is not
+            // the person's to see any more: the board is emptied, and the page goes with it.
+            if case .failed(.accessRemoved) = phase {
+                family = nil
+                emptied = true
+                dismiss()
+            }
+        }
+    }
+
+    private var page: some View {
+        Group {
             standing
             if case .known(let state) = shown.state, !state.isFinished {
                 decisions
+            } else if decisionProblem != nil || refreshProblem != nil {
+                // Finished — by the decision, or before it — and what did not go through is said
+                // all the same: the server's refusal for one.
+                Section {
+                    problemsAfterTheDecision
+                } footer: {
+                    Text("A decision is final: a stopped task is dropped, and nothing is taken back.")
+                }
             }
             if let summary = shown.summary, !summary.isEmpty {
                 Section("What was done") {
@@ -454,8 +491,6 @@ struct WorkScreen: View {
             breakdown
             history
         }
-        .navigationTitle(shown.title)
-        .navigationBarTitleDisplayMode(.inline)
         // The board's record takes the page's place only where it says a later moment than the one
         // the page was opened with — the board's list may hold an older one than the roster gave —
         // and where it says the same one, each fills the other in (`AgentWork.reconciled`).
@@ -556,35 +591,55 @@ struct WorkScreen: View {
             if deciding {
                 ProgressView()
             }
-            if let decisionProblem {
-                decisionProblem.message
-                    .font(.footnote)
-                    .foregroundStyle(.red)
-            }
-            if let refreshProblem {
-                Text("The task could not be read again after the decision.")
-                    .font(.footnote)
-                    .foregroundStyle(.secondary)
-                refreshProblem.message
-                    .font(.footnote)
-                    .foregroundStyle(.secondary)
-                Button("Try again") { Task { await readAgain() } }
-                    .disabled(deciding)
-            }
+            problemsAfterTheDecision
         } footer: {
             Text("A decision is final: a stopped task is dropped, and nothing is taken back.")
         }
     }
 
-    /// What was made for this task, each under the work it was made for (`GET /work?topLevelId=`).
+    /// What did not go through with the last decision: the server's refusal, and — taken all the
+    /// same — why the task could not be read again after it.
+    @ViewBuilder
+    private var problemsAfterTheDecision: some View {
+        if let decisionProblem {
+            decisionProblem.message
+                .font(.footnote)
+                .foregroundStyle(.red)
+        }
+        if let refreshProblem {
+            Text("The task could not be read again after the decision.")
+                .font(.footnote)
+                .foregroundStyle(.secondary)
+            refreshProblem.message
+                .font(.footnote)
+                .foregroundStyle(.secondary)
+            Button("Try again") { Task { await readAgain() } }
+                .disabled(deciding)
+        }
+    }
+
+    /// What was made for this task, each under the work it was made for (`GET /work?topLevelId=`);
+    /// when the reading was stopped at its bound, what is left out is said, and read on from here.
     @ViewBuilder
     private var breakdown: some View {
         if let family {
-            if let top = family.first(where: { $0.id == shown.topLevelId }) {
-                let tree = WorkTree.of(root: top, family: family)
-                if !tree.children.isEmpty {
-                    Section("Made for this task") {
+            let tree = family.first(where: { $0.id == shown.topLevelId }).map { WorkTree.of(root: $0, family: family) }
+            if tree?.children.isEmpty == false || familyMore != nil {
+                Section("Made for this task") {
+                    if let tree, !tree.children.isEmpty {
                         WorkTreeRows(nodes: tree.children, depth: 0, board: board, conversations: conversations)
+                    }
+                    if familyMore != nil {
+                        Text("Some of it is not shown yet.")
+                            .font(.footnote)
+                            .foregroundStyle(.secondary)
+                        if familyMoreFailed {
+                            Text("Could not read the rest of what was made for this task.")
+                                .font(.footnote)
+                                .foregroundStyle(.secondary)
+                        }
+                        Button("Read more") { Task { await readMoreFamily() } }
+                            .disabled(readingMore)
                     }
                 }
             }
@@ -667,10 +722,27 @@ struct WorkScreen: View {
 
     private func readFamily() async {
         if let read = await board.family(of: shown) {
-            family = read
+            family = read.work
+            familyMore = read.more
+            familyMoreFailed = false
             familyFailed = false
         } else {
             familyFailed = true
+        }
+    }
+
+    /// The rest of it, from where the reading stopped: added to what is there, each once.
+    private func readMoreFamily() async {
+        guard let familyMore, !readingMore else { return }
+        readingMore = true
+        defer { readingMore = false }
+        if let read = await board.family(of: shown, from: familyMore) {
+            let known = Set(family?.map(\.id) ?? [])
+            family = (family ?? []) + read.work.filter { !known.contains($0.id) }
+            self.familyMore = read.more
+            familyMoreFailed = false
+        } else {
+            familyMoreFailed = true
         }
     }
 
