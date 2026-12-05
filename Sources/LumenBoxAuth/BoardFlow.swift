@@ -194,9 +194,11 @@ public final class BoardFlow {
             remember()
             return read
         } catch {
-            lastRefreshProblem = InstallationProblem.of(error)
+            // A reading a `load()` superseded changes nothing — neither a card nor a failure,
+            // which would say of a card the list has since read again that it was not read.
             guard asked == generation else { return nil }
             let problem = InstallationProblem.of(error)
+            lastRefreshProblem = problem
             if case .accessRemoved = problem { emptied(by: problem) }
             lastProblem = problem
             return nil
@@ -244,6 +246,10 @@ public final class BoardFlow {
             } while cursor != nil && pages < 20
             // Answered after the device's access was removed on the way: not the person's to see.
             guard asked == revoked else { return }
+            // A continuation applies only while the stored cursor is still the one it read from:
+            // two "read more"s under way together, or a whole reading finished meanwhile, would
+            // add the same changes twice.
+            guard after == nil || historyCursor[workId] == after else { return }
             history[workId] = (after == nil ? [] : history[workId] ?? []) + all
             historyCursor[workId] = cursor
             historyProblems[workId] = nil

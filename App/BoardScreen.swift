@@ -616,6 +616,16 @@ struct WorkScreen: View {
                         .foregroundStyle(.secondary)
                     Button("Read more") { Task { await board.loadMoreHistory(of: shown.id) } }
                 }
+                if let failure = board.historyProblems[shown.id] {
+                    // What was read stays, and what did not is said beside it: the latest changes
+                    // after a decision, or the pages behind the bound.
+                    failure.message
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
+                    if board.historyCursor[shown.id] == nil {
+                        Button("Try again") { Task { await board.loadHistory(of: shown.id) } }
+                    }
+                }
             } else if let failure = board.historyProblems[shown.id] {
                 failure.message
                     .font(.footnote)

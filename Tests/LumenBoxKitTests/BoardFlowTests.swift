@@ -124,6 +124,74 @@ struct BoardFlowTests {
         #expect(world.server.reads("/api/v1/work/w-1/history").last?.path == "/api/v1/work/w-1/history?limit=100&cursor=h-25")
     }
 
+    @Test("Two \"read more\"s under way together add the pages behind the bound once")
+    func readMoreOnce() async throws {
+        let world = try makeWorld()
+        defer { try? FileManager.default.removeItem(at: world.root) }
+        func change(_ at: Int) -> WorkChange {
+            WorkChange(at: "2026-12-04T09:00:00Z", byKind: .known(.system), state: .known(.open), note: "change \(at)")
+        }
+        world.server.workHistory["w-1"] = [change(0)]
+        for at in 1...25 {
+            world.server.workHistoryPages["w-1|h-\(at)"] = (changes: [change(at)], next: at < 25 ? "h-\(at + 1)" : nil)
+        }
+        // The first page of a continuation waits until both continuations have asked for it.
+        let gate = ChatGate()
+        let server = world.server
+        let flow = BoardFlow(
+            connectionId: "org-acme", store: world.store,
+            transportProvider: {
+                AfterTheGate(server, gate: gate) { $0.path.hasSuffix("cursor=h-20") } as any APITransport
+            }
+        )
+        await flow.loadHistory(of: "w-1")
+        #expect(flow.history["w-1"]?.count == 20)
+        #expect(flow.historyCursor["w-1"] == "h-20")
+
+        let first = Task { await flow.loadMoreHistory(of: "w-1") }
+        let second = Task { await flow.loadMoreHistory(of: "w-1") }
+        await gate.waitUntilArrived(2)
+        await gate.release()
+        _ = await (first.value, second.value)
+
+        #expect(flow.history["w-1"]?.count == 26, "twenty pages, then the six behind them — once")
+        #expect(flow.history["w-1"]?.last?.note == "change 25")
+        #expect(flow.historyCursor["w-1"] == nil)
+        #expect(Set(flow.history["w-1"]?.map(\.note) ?? []).count == 26, "no change twice")
+    }
+
+    @Test("A card read that a load() superseded changes nothing — not even its failure")
+    func supersededRefreshLeavesNoFailure() async throws {
+        let world = try makeWorld()
+        defer { try? FileManager.default.removeItem(at: world.root) }
+        let running = work("w-1", title: "Release notes")
+        world.server.board = Board(columns: [BoardColumn(id: .known(.doing), title: "In progress", total: 1, cards: [running])])
+        let gate = ChatGate()
+        let server = world.server
+        let flow = BoardFlow(
+            connectionId: "org-acme", store: world.store,
+            transportProvider: {
+                AfterTheGate(server, gate: gate) { $0.path == "/api/v1/work/w-1" } as any APITransport
+            }
+        )
+        await flow.load()
+        #expect(flow.phase == .ready)
+
+        // The card is asked for on its own, and waits; a refresh of the board and the list begins
+        // and ends meanwhile; then the card's reading fails.
+        let refreshing = Task { await flow.refresh("w-1") }
+        await gate.waitUntilArrived()
+        await flow.load()
+        world.server.cardStatus = (status: 503, code: "busy")
+        await gate.release()
+
+        #expect(await refreshing.value == nil)
+        #expect(flow.lastRefreshProblem == nil, "a reading a load() superseded says nothing")
+        #expect(flow.lastProblem == nil)
+        #expect(flow.phase == .ready)
+        #expect(flow.board?.columns.first?.cards.map(\.id) == ["w-1"], "what the list read since stands")
+    }
+
     @Test("A history goes with the board and the work when the device loses access")
     func historyGoneWithAccess() async throws {
         let world = try makeWorld()

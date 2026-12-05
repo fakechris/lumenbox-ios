@@ -85,6 +85,13 @@ actor ChatGate {
         await withCheckedContinuation { arrivalWaiters.append($0) }
     }
 
+    /// Waits until `count` requests have arrived.
+    func waitUntilArrived(_ count: Int) async {
+        while arrivedCount < count {
+            await withCheckedContinuation { arrivalWaiters.append($0) }
+        }
+    }
+
     func release() {
         open = true
         let pending = waiters
