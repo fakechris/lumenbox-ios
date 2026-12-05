@@ -455,6 +455,39 @@ struct InboxFlowTests {
         #expect(flow.items.isEmpty, "what was read is not the person's to see any more")
     }
 
+    @Test("An answer taken — or kept to go — is told with its time and nothing else; one that did not go through is not")
+    func answersAreTold() async throws {
+        let world = try makeWorld()
+        defer { try? FileManager.default.removeItem(at: world.root) }
+        world.server.inbox = [question(id: "question:q-1"), question(id: "question:q-2"), question(id: "question:q-3")]
+        let flow = makeFlow(world)
+        await flow.load()
+        let items = flow.items
+        let told = Told()
+        flow.onAnswered = { at in told.times.append(at) }
+
+        await flow.answer(items[0], with: "Staging")
+        #expect(told.times == [Date(timeIntervalSince1970: 1_795_856_400)], "the flow's clock, once")
+
+        // Kept to go under its key: an answer all the same.
+        world.server.down = true
+        await flow.answer(items[1], with: "Production")
+        #expect(told.times.count == 2)
+        #expect(flow.queued == 1)
+
+        // Refused for good: not an answer made.
+        world.server.down = false
+        world.server.refusalForAnswers = (403, "not-allowed")
+        await flow.answer(items[2], with: "Neither")
+        #expect(flow.lastAnswerProblem?.problem == .refused(code: "not-allowed", message: "refused for the test", status: 403))
+        #expect(told.times.count == 2)
+    }
+
+    /// What the flow told, and when: for 我 to count loop ① (`INV-2701`).
+    private final class Told {
+        var times: [Date] = []
+    }
+
     // MARK: - Approvals
 
     @Test("An approval is allowed once or for the session; what needs a proof carries the device's signature over allow:<scope>")

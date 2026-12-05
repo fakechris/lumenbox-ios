@@ -23,6 +23,28 @@
         }
       }
     },
+    "%@ is asleep": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@睡着了"
+          }
+        }
+      }
+    },
+    "%@ is asleep: a banner says only that something needs you.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@睡着了：横幅只会说有事需要你。"
+          }
+        }
+      }
+    },
     "%@ · %@": {
       "extractionState": "manual",
       "localizations": {
@@ -165,6 +187,17 @@
         }
       }
     },
+    "A personal Mac is forgotten on this phone and stays as it is. An organisation is signed out of, and nothing is removed from the server.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "个人 Mac 在这台手机上被忘记，它自己保持原样。组织则是退出登录，服务器上的内容不受影响。"
+          }
+        }
+      }
+    },
     "A turn started": {
       "extractionState": "manual",
       "localizations": {
@@ -172,6 +205,17 @@
           "stringUnit": {
             "state": "translated",
             "value": "一个回合开始了"
+          }
+        }
+      }
+    },
+    "Account": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "账号"
           }
         }
       }
@@ -204,6 +248,17 @@
           "stringUnit": {
             "state": "translated",
             "value": "全部"
+          }
+        }
+      }
+    },
+    "All notifications": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "全部通知"
           }
         }
       }
@@ -285,6 +340,17 @@
         }
       }
     },
+    "Allowed.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已允许。"
+          }
+        }
+      }
+    },
     "An agent": {
       "extractionState": "manual",
       "localizations": {
@@ -362,6 +428,17 @@
         }
       }
     },
+    "Appearance": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "外观"
+          }
+        }
+      }
+    },
     "Ask again": {
       "extractionState": "manual",
       "localizations": {
@@ -380,6 +457,17 @@
           "stringUnit": {
             "state": "translated",
             "value": "到时再问"
+          }
+        }
+      }
+    },
+    "Ask the system": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "向系统请求"
           }
         }
       }
@@ -494,6 +582,17 @@
         }
       }
     },
+    "Change quiet hours": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "修改安静时段"
+          }
+        }
+      }
+    },
     "Change the address": {
       "extractionState": "manual",
       "localizations": {
@@ -501,6 +600,17 @@
           "stringUnit": {
             "state": "translated",
             "value": "更改地址"
+          }
+        }
+      }
+    },
+    "Change the level": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "修改通知级别"
           }
         }
       }
@@ -597,6 +707,28 @@
           "stringUnit": {
             "state": "translated",
             "value": "已连接"
+          }
+        }
+      }
+    },
+    "Connected · on its network": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已连接 · 局域网直连"
+          }
+        }
+      }
+    },
+    "Connected · through the relay": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已连接 · 经中继"
           }
         }
       }
@@ -912,6 +1044,17 @@
         }
       }
     },
+    "Dark": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "深色"
+          }
+        }
+      }
+    },
     "Desktop disconnected. Select Watch to reconnect.": {
       "localizations": {
         "zh-Hans": {
@@ -928,6 +1071,17 @@
           "stringUnit": {
             "state": "translated",
             "value": "桌面画面流已结束。点击「观看」重新连接。"
+          }
+        }
+      }
+    },
+    "Devices": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "设备"
           }
         }
       }
@@ -1063,6 +1217,39 @@
         }
       }
     },
+    "Everything before it passed; nothing after it was reached.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "它之前的环节都通过了；后面的环节还没有走到。"
+          }
+        }
+      }
+    },
+    "Everything on this phone is in order.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "这台手机上的环节都正常。"
+          }
+        }
+      }
+    },
+    "Export diagnostics": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "导出诊断包"
+          }
+        }
+      }
+    },
     "Face ID or Touch ID changed since you signed in. Sign out and in again to answer high-risk requests.": {
       "extractionState": "manual",
       "localizations": {
@@ -1129,6 +1316,17 @@
         }
       }
     },
+    "Focus": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "专注模式"
+          }
+        }
+      }
+    },
     "Fold": {
       "extractionState": "manual",
       "localizations": {
@@ -1180,6 +1378,17 @@
           "stringUnit": {
             "state": "translated",
             "value": "请腾出空间，或重新安装 App。"
+          }
+        }
+      }
+    },
+    "From a banner to an answer, last 30 days": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "从横幅到答复（近 30 天）"
           }
         }
       }
@@ -1327,6 +1536,28 @@
         }
       }
     },
+    "It can be asked what a wake was for.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "可以问出这次推送是为了什么。"
+          }
+        }
+      }
+    },
+    "It cannot be reached: a banner says only that something needs you.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "连不上：横幅只会说有事需要你。"
+          }
+        }
+      }
+    },
     "It goes to the organisation's vault and nowhere on this phone. You will be asked to confirm it is you.": {
       "extractionState": "manual",
       "localizations": {
@@ -1393,6 +1624,39 @@
         }
       }
     },
+    "Language": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "语言"
+          }
+        }
+      }
+    },
+    "Large": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "大"
+          }
+        }
+      }
+    },
+    "Larger": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "特大"
+          }
+        }
+      }
+    },
     "Leaves the sandbox": {
       "extractionState": "manual",
       "localizations": {
@@ -1400,6 +1664,17 @@
           "stringUnit": {
             "state": "translated",
             "value": "会离开沙盒"
+          }
+        }
+      }
+    },
+    "Light": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "浅色"
           }
         }
       }
@@ -1469,6 +1744,17 @@
         }
       }
     },
+    "LumenBox is locked": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "LumenBox 已锁定"
+          }
+        }
+      }
+    },
     "Made for this task": {
       "extractionState": "manual",
       "localizations": {
@@ -1476,6 +1762,17 @@
           "stringUnit": {
             "state": "translated",
             "value": "为这项任务拆出的"
+          }
+        }
+      }
+    },
+    "Match the system": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "跟随系统"
           }
         }
       }
@@ -1601,6 +1898,17 @@
         }
       }
     },
+    "Never": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "从未"
+          }
+        }
+      }
+    },
     "Next": {
       "extractionState": "manual",
       "localizations": {
@@ -1718,6 +2026,28 @@
         }
       }
     },
+    "No organisation on this phone.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "这台手机上没有组织。"
+          }
+        }
+      }
+    },
+    "No push for this installation has reached this phone.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "这个安装的推送还没有到达过这台手机。"
+          }
+        }
+      }
+    },
     "No task waits on you.": {
       "extractionState": "manual",
       "localizations": {
@@ -1725,6 +2055,17 @@
           "stringUnit": {
             "state": "translated",
             "value": "没有任务等你。"
+          }
+        }
+      }
+    },
+    "No token from the push gateway: nothing can wake this phone.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "没有推送网关发的令牌：什么都叫不醒这台手机。"
           }
         }
       }
@@ -1790,6 +2131,28 @@
           "stringUnit": {
             "state": "translated",
             "value": "还没读到 · 等它做完这一步再看"
+          }
+        }
+      }
+    },
+    "Not synced yet": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "还没有同步过"
+          }
+        }
+      }
+    },
+    "Not told under this pairing.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "还没有告诉它。"
           }
         }
       }
@@ -1893,6 +2256,17 @@
         }
       }
     },
+    "Notifications are off for this app in Settings.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "这个 app 的通知在系统设置里是关着的。"
+          }
+        }
+      }
+    },
     "Nudged twice": {
       "extractionState": "manual",
       "localizations": {
@@ -1915,6 +2289,17 @@
         }
       }
     },
+    "Off for this installation.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "这个安装的通知是关着的。"
+          }
+        }
+      }
+    },
     "On the Mac, choose “Connect a phone” and show its QR code here. The code works once, for two minutes.": {
       "extractionState": "manual",
       "localizations": {
@@ -1922,6 +2307,17 @@
           "stringUnit": {
             "state": "translated",
             "value": "在 Mac 上打开“连接手机”，把二维码对准这里。配对码只能用一次，两分钟内有效。"
+          }
+        }
+      }
+    },
+    "On.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "开着。"
           }
         }
       }
@@ -1959,6 +2355,17 @@
         }
       }
     },
+    "Organisation · %@": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "组织 · %@"
+          }
+        }
+      }
+    },
     "Organisation's server": {
       "extractionState": "manual",
       "localizations": {
@@ -1977,6 +2384,17 @@
           "stringUnit": {
             "state": "translated",
             "value": "其他需要处理的"
+          }
+        }
+      }
+    },
+    "Outside them now.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "现在不在安静时段。"
           }
         }
       }
@@ -2120,61 +2538,6 @@
           "stringUnit": {
             "state": "translated",
             "value": "个人 Mac"
-          }
-        }
-      }
-    },
-    "Personal Mac · asleep, last seen %@": {
-      "extractionState": "manual",
-      "localizations": {
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "个人 Mac · 已休眠，上次在线 %@"
-          }
-        }
-      }
-    },
-    "Personal Mac · connected on its network": {
-      "extractionState": "manual",
-      "localizations": {
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "个人 Mac · 已通过局域网连接"
-          }
-        }
-      }
-    },
-    "Personal Mac · connected through the relay": {
-      "extractionState": "manual",
-      "localizations": {
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "个人 Mac · 已通过中继连接"
-          }
-        }
-      }
-    },
-    "Personal Mac · reaching it again": {
-      "extractionState": "manual",
-      "localizations": {
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "个人 Mac · 正在重新连接"
-          }
-        }
-      }
-    },
-    "Personal Mac · reaching it again, last seen %@": {
-      "extractionState": "manual",
-      "localizations": {
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "个人 Mac · 正在重新连接，上次在线 %@"
           }
         }
       }
@@ -2421,6 +2784,39 @@
         }
       }
     },
+    "Quiet hours": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "安静时段"
+          }
+        }
+      }
+    },
+    "Quiet until %@": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "安静到 %@"
+          }
+        }
+      }
+    },
+    "Reaching it again…": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "正在重新连接…"
+          }
+        }
+      }
+    },
     "Reaching the Mac…": {
       "extractionState": "manual",
       "localizations": {
@@ -2428,6 +2824,17 @@
           "stringUnit": {
             "state": "translated",
             "value": "正在连接 Mac…"
+          }
+        }
+      }
+    },
+    "Read again": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "重新读取"
           }
         }
       }
@@ -2480,6 +2887,17 @@
           "stringUnit": {
             "state": "translated",
             "value": "Mac 已连接时可打开只读桌面。"
+          }
+        }
+      }
+    },
+    "Reading…": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "读取中…"
           }
         }
       }
@@ -2571,6 +2989,28 @@
         }
       }
     },
+    "Register again": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "重新注册"
+          }
+        }
+      }
+    },
+    "Registered with the push gateway.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已在推送网关注册。"
+          }
+        }
+      }
+    },
     "Reject": {
       "extractionState": "manual",
       "localizations": {
@@ -2657,6 +3097,39 @@
         }
       }
     },
+    "Require Face ID to open": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "打开时要 Face ID"
+          }
+        }
+      }
+    },
+    "Require Touch ID to open": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "打开时要 Touch ID"
+          }
+        }
+      }
+    },
+    "Require the passcode to open": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "打开时要锁屏密码"
+          }
+        }
+      }
+    },
     "Reset view": {
       "localizations": {
         "zh-Hans": {
@@ -2722,6 +3195,17 @@
         }
       }
     },
+    "Security": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "安全"
+          }
+        }
+      }
+    },
     "Send": {
       "extractionState": "manual",
       "localizations": {
@@ -2766,6 +3250,17 @@
         }
       }
     },
+    "Set a screen lock in the system's settings, then turn this on.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "先在系统设置里设好锁屏密码，再打开这个开关。"
+          }
+        }
+      }
+    },
     "Show the steps": {
       "extractionState": "manual",
       "localizations": {
@@ -2784,6 +3279,17 @@
           "stringUnit": {
             "state": "translated",
             "value": "登录"
+          }
+        }
+      }
+    },
+    "Sign in again": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "重新登录"
           }
         }
       }
@@ -2972,6 +3478,17 @@
         }
       }
     },
+    "Standard": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "标准"
+          }
+        }
+      }
+    },
     "State": {
       "extractionState": "manual",
       "localizations": {
@@ -3060,6 +3577,17 @@
         }
       }
     },
+    "Stopped here": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "拦在这里"
+          }
+        }
+      }
+    },
     "Stuck": {
       "extractionState": "manual",
       "localizations": {
@@ -3067,6 +3595,17 @@
           "stringUnit": {
             "state": "translated",
             "value": "卡住了"
+          }
+        }
+      }
+    },
+    "Synced to #%lld": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "同步到 #%lld"
           }
         }
       }
@@ -3093,6 +3632,17 @@
         }
       }
     },
+    "Tell it again": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "再告诉它一次"
+          }
+        }
+      }
+    },
     "Text is on the desktop's clipboard. Update the box there for it to paste directly.": {
       "extractionState": "manual",
       "localizations": {
@@ -3100,6 +3650,17 @@
           "stringUnit": {
             "state": "translated",
             "value": "文字已放到桌面剪贴板。更新沙盒后即可直接粘贴。"
+          }
+        }
+      }
+    },
+    "Text size": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "字号"
           }
         }
       }
@@ -3246,6 +3807,28 @@
         }
       }
     },
+    "The app is covered when it is opened and whenever it leaves the front, until the device is unlocked. Credentials are kept in the system keychain, one space per installation, and the access token only in memory. What is cached here is encrypted under a key of its own for each installation. An organisation is reached over HTTPS; a personal Mac over a Noise-encrypted session, on its network or through the relay, which no one in between can read. High-risk approvals are signed with a key that never leaves the Secure Enclave.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "打开 app 和每次回到前台时都要先解锁设备，否则只看到遮挡。凭据存在系统钥匙串里，每个安装各占一席；访问令牌只在内存里。这台手机上缓存的内容用每个安装自己的密钥加密。组织经 HTTPS 连接；个人 Mac 经 Noise 加密的会话连接（局域网直连或经中继），中间没有人能读。高危确认用一把从不离开 Secure Enclave 的密钥签名。"
+          }
+        }
+      }
+    },
+    "The bundle holds counts, positions, times and the names of states. No credential, token, host name, message, confirmed words or secret is in it.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "诊断包里只有计数、水位、时间和状态的名称。不含凭据、令牌、主机名、消息、确认的原文和 secret。"
+          }
+        }
+      }
+    },
     "The camera is off for LumenBox": {
       "extractionState": "manual",
       "localizations": {
@@ -3323,6 +3906,28 @@
         }
       }
     },
+    "The devices signed in to each organisation, and removing one.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "登录了各个组织的设备，以及移除某个设备。"
+          }
+        }
+      }
+    },
+    "The diagnostics bundle could not be written": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "诊断包没能写入"
+          }
+        }
+      }
+    },
     "The digits did not match. Try again.": {
       "extractionState": "manual",
       "localizations": {
@@ -3341,6 +3946,50 @@
           "stringUnit": {
             "state": "translated",
             "value": "安装"
+          }
+        }
+      }
+    },
+    "The installation now": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "这个安装现在"
+          }
+        }
+      }
+    },
+    "The installation's level": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "这个安装的通知级别"
+          }
+        }
+      }
+    },
+    "The language is the system's choice for this app, changed in its settings.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "语言跟随系统对这个 app 的选择，在系统设置里改。"
+          }
+        }
+      }
+    },
+    "The last push to reach this phone": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "最近一次到达这台手机的推送"
           }
         }
       }
@@ -3455,6 +4104,17 @@
         }
       }
     },
+    "The server cannot be reached. Check the network.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "连不上服务器，检查网络。"
+          }
+        }
+      }
+    },
     "The server did not accept this phone's confirmation key. Sign out and in again to register it.": {
       "extractionState": "manual",
       "localizations": {
@@ -3484,6 +4144,39 @@
           "stringUnit": {
             "state": "translated",
             "value": "登录未能完成。请重试。"
+          }
+        }
+      }
+    },
+    "The switch is every installation at once. Under it each keeps its own level, quiet hours and what the lock screen shows.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "这个开关管所有安装。它下面每个安装仍各有自己的通知级别、安静时段和锁屏显示内容。"
+          }
+        }
+      }
+    },
+    "The system was not asked yet.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "还没有向系统请求过。"
+          }
+        }
+      }
+    },
+    "The system's leave": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "系统通知权限"
           }
         }
       }
@@ -3561,6 +4254,17 @@
           "stringUnit": {
             "state": "translated",
             "value": "此二维码仅包含服务器地址，本身不授予任何访问权限。点击继续将使用该地址预填并打开组织登录。"
+          }
+        }
+      }
+    },
+    "This app cannot see whether a Focus holds its notifications. Look in Control Center.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "这个 app 看不到专注模式有没有拦住它的通知。请到控制中心查看。"
           }
         }
       }
@@ -3741,6 +4445,17 @@
         }
       }
     },
+    "This phone has no screen lock": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "这台手机没有锁屏密码"
+          }
+        }
+      }
+    },
     "This phone has no screen lock, which the organisation requires. Set one in %@, then try again.": {
       "extractionState": "manual",
       "localizations": {
@@ -3748,6 +4463,17 @@
           "stringUnit": {
             "state": "translated",
             "value": "这台手机没有设置锁屏密码，而组织要求必须有。请在 %@ 中设置后重试。"
+          }
+        }
+      }
+    },
+    "This phone's registration": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "推送令牌"
           }
         }
       }
@@ -3807,6 +4533,28 @@
         }
       }
     },
+    "Told %@": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@告诉过它"
+          }
+        }
+      }
+    },
+    "Troubleshooting": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "排障"
+          }
+        }
+      }
+    },
     "Try again": {
       "extractionState": "manual",
       "localizations": {
@@ -3825,6 +4573,28 @@
           "stringUnit": {
             "state": "translated",
             "value": "两位数字"
+          }
+        }
+      }
+    },
+    "Unlock": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "解锁"
+          }
+        }
+      }
+    },
+    "Unlock LumenBox": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "解锁 LumenBox"
           }
         }
       }
@@ -4090,6 +4860,17 @@
         }
       }
     },
+    "What is left is the server's own: its last decision, and a test notification. Both wait for the server.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "剩下的在服务端：它最近一次的决定、发一条测试通知。这两项要等服务端。"
+          }
+        }
+      }
+    },
     "What the agent is told (optional)": {
       "extractionState": "manual",
       "localizations": {
@@ -4097,6 +4878,17 @@
           "stringUnit": {
             "state": "translated",
             "value": "告诉智能体的话（可选）"
+          }
+        }
+      }
+    },
+    "What the installation was told": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "是否已告诉这个安装"
           }
         }
       }
@@ -4130,6 +4922,17 @@
           "stringUnit": {
             "state": "translated",
             "value": "显示哪些任务"
+          }
+        }
+      }
+    },
+    "Why didn't I get a notification?": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "为什么没收到通知？"
           }
         }
       }
@@ -4244,6 +5047,17 @@
         }
       }
     },
+    "Your sign-in has expired. Sign in again.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "登录过期了，去重新登录。"
+          }
+        }
+      }
+    },
     "a look": {
       "extractionState": "manual",
       "localizations": {
@@ -4284,6 +5098,17 @@
           "stringUnit": {
             "state": "translated",
             "value": "再回答一次"
+          }
+        }
+      }
+    },
+    "answered %lld": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "答了 %lld 次"
           }
         }
       }
@@ -4332,6 +5157,17 @@
         }
       }
     },
+    "not read out": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "没读出来"
+          }
+        }
+      }
+    },
     "on its network": {
       "extractionState": "manual",
       "localizations": {
@@ -4339,6 +5175,39 @@
           "stringUnit": {
             "state": "translated",
             "value": "在它的局域网上"
+          }
+        }
+      }
+    },
+    "read out": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已读出"
+          }
+        }
+      }
+    },
+    "tap to answer in %lld s": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "点开到答完的中位用时 %lld 秒"
+          }
+        }
+      }
+    },
+    "tapped %lld": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "点开 %lld 次"
           }
         }
       }
@@ -4361,6 +5230,17 @@
           "stringUnit": {
             "state": "translated",
             "value": "是否结束"
+          }
+        }
+      }
+    },
+    "woken %lld times": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "被叫醒 %lld 次"
           }
         }
       }

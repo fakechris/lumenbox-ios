@@ -473,14 +473,21 @@ public final class DevicePushSyncCoordinator: Sendable {
         _ connections: [InstallationConnection],
         transportForConnection: @escaping @Sendable (InstallationConnection) -> (any APITransport)?
     ) async -> Int {
-        var synced = 0
+        await syncAllReported(connections, transportForConnection: transportForConnection).values.count(where: { $0 })
+    }
+
+    /// The same, saying of each installation — by connection id — whether it took this phone's
+    /// push, so the app can say when an installation was last told (`PushToldLedger`, `INV-2701`).
+    public func syncAllReported(
+        _ connections: [InstallationConnection],
+        transportForConnection: @escaping @Sendable (InstallationConnection) -> (any APITransport)?
+    ) async -> [String: Bool] {
+        var taken: [String: Bool] = [:]
         for connection in connections {
             guard let transport = transportForConnection(connection) else { continue }
-            if (try? await syncConnectionPush(connection: connection, transport: transport)) == true {
-                synced += 1
-            }
+            taken[connection.id] = (try? await syncConnectionPush(connection: connection, transport: transport)) == true
         }
-        return synced
+        return taken
     }
 
     private func deleteConnectionPush(using transport: any APITransport) async throws -> Bool {

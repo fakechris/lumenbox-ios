@@ -303,6 +303,9 @@ public final class BoardFlow {
     public private(set) var deciding: String?
     /// What the server did with the last decision that reached it.
     public private(set) var lastDecision: DecisionAck?
+    /// Told, with the time, when a decision of the person's went through (`InboxFlow.onAnswered`,
+    /// `INV-2701`).
+    public var onDecided: (@MainActor (_ at: Date) -> Void)?
     /// Why the last decision did not go through.
     public private(set) var lastDecisionProblem: InstallationProblem?
 
@@ -339,6 +342,7 @@ public final class BoardFlow {
             ))
             if let problem = InstallationProblem.check(response) { throw problem }
             lastDecision = try JSONDecoder().decode(DecisionAck.self, from: response.body)
+            onDecided?(Date())
         } catch {
             let problem = InstallationProblem.of(error)
             if case .accessRemoved = problem { emptied(by: problem) }

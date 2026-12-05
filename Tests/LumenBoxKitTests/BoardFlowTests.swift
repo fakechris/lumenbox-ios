@@ -445,6 +445,34 @@ struct BoardFlowTests {
         #expect(untimed.note == "Later")
     }
 
+    @Test("A decision that went through is told with its time; one the server refused, or that could not be sent, is not")
+    func decisionsAreTold() async throws {
+        let world = try makeWorld()
+        defer { try? FileManager.default.removeItem(at: world.root) }
+        let running = work("w-1", title: "Release notes")
+        world.server.board = Board(columns: [BoardColumn(id: .known(.doing), title: "In progress", total: 1, cards: [running])])
+        let flow = makeFlow(world)
+        await flow.load()
+        let told = Told()
+        flow.onDecided = { at in told.times.append(at) }
+
+        #expect(await flow.decide(running, .done))
+        #expect(told.times.count == 1)
+
+        world.server.decisionRefusals["w-1"] = (status: 409, message: "Something still runs for it.")
+        #expect(await flow.decide(running, .stop) == false)
+        #expect(told.times.count == 1, "refused: no decision was made")
+
+        world.server.down = true
+        #expect(await flow.decide(running, .keepOpen) == false)
+        #expect(told.times.count == 1)
+    }
+
+    /// What the flow told, and when: for 我 to count loop ① (`INV-2701`).
+    private final class Told {
+        var times: [Date] = []
+    }
+
     @Test("Stopping what cannot be stopped from here: the server's sentence comes back, and nothing is dropped")
     func decisionRefused() async throws {
         let world = try makeWorld()

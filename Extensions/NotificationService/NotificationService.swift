@@ -8,6 +8,13 @@ import LumenBoxContract
 import LumenBoxPush
 import Dispatch
 
+/// Each wake this extension is called for, written down as it ends (`WakeLedger`, `INV-2701`) —
+/// when, for which connection, and whether the notification was read — for the app to say when
+/// this phone was last woken. Never a word of the notification.
+private let wakes = WakeLedger(
+    defaults: UserDefaults(suiteName: "group.com.lumenopen.lumenbox") ?? .standard
+)
+
 public final class NotificationService: UNNotificationServiceExtension {
     private static let appGroupIdentifier = "group.com.lumenopen.lumenbox"
     private let completionLock = NSLock()
@@ -21,11 +28,21 @@ public final class NotificationService: UNNotificationServiceExtension {
         let fallback = (request.content.mutableCopy() as? UNMutableNotificationContent) ?? UNMutableNotificationContent()
         fallback.title = WakeNotificationResolver.fallbackTitle
         fallback.body = String(localized: "An item needs your attention")
-        let completion = NotificationServiceCompletion(handler: contentHandler, fallback: fallback)
+        let reference = WakeNotificationReference(userInfo: request.content.userInfo)
+        let completion = NotificationServiceCompletion(
+            handler: contentHandler,
+            fallback: fallback,
+            onFinished: { isFallback in
+                if let reference {
+                    wakes.note(connId: reference.connId, outcome: isFallback ? .fallback : .read)
+                }
+            }
+        )
         completionLock.withLock { activeCompletion = completion }
         completion.scheduleTimeout()
 
-        guard let reference = WakeNotificationReference(userInfo: request.content.userInfo) else {
+        // Not one of this app's wakes, when it named none: nothing is written of it either.
+        guard let reference else {
             completion.finishFallback()
             return
         }
@@ -146,12 +163,20 @@ private struct PersonalWakeTransport: WakeNotificationTransport {
 private final class NotificationServiceCompletion: @unchecked Sendable {
     private let lock = NSLock()
     private let fallback: UNMutableNotificationContent
+    /// Told once, with whether the banner shown is the fallback — the timeout's, or nothing being
+    /// reached — as against one read from the installation.
+    private let onFinished: (_ isFallback: Bool) -> Void
     private var handler: ((UNNotificationContent) -> Void)?
     private var timeout: DispatchWorkItem?
 
-    init(handler: @escaping (UNNotificationContent) -> Void, fallback: UNMutableNotificationContent) {
+    init(
+        handler: @escaping (UNNotificationContent) -> Void,
+        fallback: UNMutableNotificationContent,
+        onFinished: @escaping (_ isFallback: Bool) -> Void
+    ) {
         self.handler = handler
         self.fallback = fallback
+        self.onFinished = onFinished
     }
 
     func scheduleTimeout() {
@@ -190,6 +215,10 @@ private final class NotificationServiceCompletion: @unchecked Sendable {
             timeout = nil
             return completionHandler
         }
-        completionHandler?(content)
+        guard let completionHandler else { return }
+        // The fallback's title is the resolver's own, whether this is its object or what it read
+        // as a fallback.
+        onFinished(content.title == fallback.title)
+        completionHandler(content)
     }
 }
