@@ -858,7 +858,7 @@ struct ConversationScreen: View {
         case .typeRefused:
             return Text("This kind of file cannot be sent here. An image must be PNG, JPEG, GIF, WebP or HEIC, and its bytes must be the image it says it is.")
         case .boxNotRunning:
-            return Text("The agent's box is not running, so a file cannot be put in it now. Start it and try again.")
+            return Text("The agent's sandbox is not running, so a file cannot be put in it now. Start it and try again.")
         }
     }
 
@@ -1063,11 +1063,15 @@ struct MessageView: View {
         case .known(.question):
             QuestionView(question: message.question, flow: flow)
         case .other:
+            // A kind this app was not built with: what the message itself says — its label and its
+            // words — and nothing of this app's own.
             VStack(alignment: .leading, spacing: 2) {
-                Text(message.label ?? message.text ?? "")
-                Text("Handle this where it lives: on the Mac, or in the browser.")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
+                if let label = message.label {
+                    Text(label)
+                }
+                if let text = message.text {
+                    Text(text)
+                }
             }
         }
     }

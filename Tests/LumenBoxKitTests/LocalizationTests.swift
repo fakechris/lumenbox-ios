@@ -211,7 +211,7 @@ struct LocalizationTests {
             let chinese = try #require(catalog.chinese[sentence], "not in the catalog: \(sentence)")
             #expect(chinese.hasPrefix(kind) && chinese.contains("%@"), "\(chinese)")
         }
-        for sentence in try Self.matches("\"(This kind of file cannot be sent here\\.[^\"]*|The agent's box is not running[^\"]*)\"", in: screen) {
+        for sentence in try Self.matches("\"(This kind of file cannot be sent here\\.[^\"]*|The agent's sandbox is not running[^\"]*)\"", in: screen) {
             let chinese = try #require(catalog.chinese[sentence], "not in the catalog: \(sentence)")
             #expect(!chinese.isEmpty, "\(sentence)")
         }

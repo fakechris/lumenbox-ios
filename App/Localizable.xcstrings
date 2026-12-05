@@ -225,7 +225,7 @@
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "本次会话内允许"
+            "value": "这次会话内都允许"
           }
         }
       }
@@ -269,7 +269,7 @@
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "本次会话内已允许"
+            "value": "这次会话内已允许"
           }
         }
       }
@@ -1224,17 +1224,6 @@
           "stringUnit": {
             "state": "translated",
             "value": "转给了另一个智能体"
-          }
-        }
-      }
-    },
-    "Handle this where it lives: on the Mac, or in the browser.": {
-      "extractionState": "manual",
-      "localizations": {
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "请到它的来源处处理：Mac 或浏览器。"
           }
         }
       }
@@ -3126,7 +3115,7 @@
         }
       }
     },
-    "Text is on the desktop's clipboard. Update the box there for it to paste directly.": {
+    "Text is on the desktop's clipboard. Update the sandbox there for it to paste directly.": {
       "extractionState": "manual",
       "localizations": {
         "zh-Hans": {
@@ -3268,7 +3257,7 @@
         }
       }
     },
-    "The agent's box is not running, so a file cannot be put in it now. Start it and try again.": {
+    "The agent's sandbox is not running, so a file cannot be put in it now. Start it and try again.": {
       "extractionState": "manual",
       "localizations": {
         "zh-Hans": {
@@ -3334,7 +3323,7 @@
         }
       }
     },
-    "The desktop is unavailable. Start the box or reconnect, then try again.": {
+    "The desktop is unavailable. Start the sandbox or reconnect, then try again.": {
       "extractionState": "manual",
       "localizations": {
         "zh-Hans": {
@@ -3598,13 +3587,13 @@
         }
       }
     },
-    "This cannot be done from the phone. Handle it where it lives: on the Mac, or in the browser.": {
+    "This cannot be done here: the item no longer offers it, or it is a kind this app was not built with. Nothing was changed.": {
       "extractionState": "manual",
       "localizations": {
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "这件事不能在手机上处理。请在它所在的地方处理：Mac 上或浏览器里。"
+            "value": "这里做不了：这条已经不再提供这个操作，或者它是这个 app 还不认识的一类。什么都没有改动。"
           }
         }
       }
@@ -3659,7 +3648,7 @@
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "这台设备将登出 %@。它的凭据，以及保存在这台手机上的会话、收件箱、工作与看板的加密副本都会被删除。服务器上的内容不受影响。"
+            "value": "这台设备将登出 %@。它的凭据，以及保存在这台手机上的对话、收件箱、工作与看板的加密副本都会被删除。服务器上的内容不受影响。"
           }
         }
       }
@@ -3758,7 +3747,7 @@
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "这台手机将忘记 %@。它的配对、凭据，以及保存在这台手机上的会话、收件箱、工作与看板的加密副本都会被删除。Mac 本身保持不变。"
+            "value": "这台手机将忘记 %@。它的配对、凭据，以及保存在这台手机上的对话、收件箱、工作与看板的加密副本都会被删除。Mac 本身保持不变。"
           }
         }
       }
