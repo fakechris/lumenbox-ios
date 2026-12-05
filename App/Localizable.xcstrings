@@ -615,6 +615,17 @@
         }
       }
     },
+    "Choose a conversation": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "选择一段对话"
+          }
+        }
+      }
+    },
     "Choose a desktop and select Watch. Disconnect is available while connecting.": {
       "localizations": {
         "zh-Hans": {
@@ -631,6 +642,17 @@
           "stringUnit": {
             "state": "translated",
             "value": "请选择要观看的桌面。"
+          }
+        }
+      }
+    },
+    "Choose an agent on the left. Its conversation opens here.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "在左边点击一个智能体，它的对话会显示在这里。"
           }
         }
       }

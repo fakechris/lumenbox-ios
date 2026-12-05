@@ -58,6 +58,12 @@ public enum RosterPresentation {
             .sorted(by: comesBefore)
     }
 
+    /// The conversation a tap on an agent's line opens: the agent's own (`kind: main`), when the
+    /// list has it.
+    public static func mainConversation(of agentId: String, in conversations: [Conversation]) -> Conversation? {
+        conversations.first { $0.agentId == agentId && $0.kind == .known(.main) }
+    }
+
     /// How one agent stands, and the conversation a tap on its line opens.
     private static func row(
         _ agent: Agent,
@@ -66,7 +72,7 @@ public enum RosterPresentation {
         doing: [String: Int],
         news: Set<String>
     ) -> RosterRow {
-        let main = conversations.first { $0.agentId == agent.id && $0.kind == .known(.main) }
+        let main = mainConversation(of: agent.id, in: conversations)
         let waiting = inbox.filter { $0.agentId == agent.id }
         let tightest = NeedsYouOrdering.tightest(of: waiting)
         let count = doing[agent.id] ?? 0
