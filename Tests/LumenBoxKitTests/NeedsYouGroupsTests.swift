@@ -220,6 +220,21 @@ struct NeedsYouGroupsTests {
         #expect(ids == ["top", "A", "C", "D", "B"], "each once")
     }
 
+    @Test func aSubtasksPageStandsTheTopLevelTaskFirstAndTheTopsOwnStandsWhatWasMadeForIt() {
+        let root = Self.work("top", parent: nil, top: "top")
+        let middle = Self.work("c-1", parent: "top", top: "top")
+        let leaf = Self.work("g-1", parent: "c-1", top: "top")
+        let tree = WorkTree.of(root: root, family: [middle, leaf])
+        // The top-level task's own page is that task: what stands there is what was made for it.
+        #expect(WorkTree.isTheTop(root, of: tree))
+        #expect(WorkTree.shown(on: root, tree: tree).map(\.id) == ["c-1"])
+        // A subtask's page, however deep it sits: the top-level task stands first — the whole
+        // tree, with the way back up to it.
+        #expect(!WorkTree.isTheTop(middle, of: tree))
+        #expect(WorkTree.shown(on: middle, tree: tree).map(\.id) == ["top"])
+        #expect(WorkTree.shown(on: leaf, tree: tree).map(\.id) == ["top"])
+    }
+
     // MARK: -
 
     private static func item(
