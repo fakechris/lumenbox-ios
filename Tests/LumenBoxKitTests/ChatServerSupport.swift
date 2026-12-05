@@ -170,6 +170,10 @@ final class ChatServer: StreamingTransport, @unchecked Sendable {
     var cardStatus: (status: Int, code: String)?
     /// What `GET /api/v1/work?topLevelId=…` answers, by the top-level work's id.
     var workFamily: [String: [Work]] = [:]
+    /// The pages behind `cursor=` of that, keyed `"<top>|<cursor>"`.
+    var workFamilyPages: [String: (work: [Work], next: String?)] = [:]
+    /// The cursor the first page of that ends with, by the top-level work's id.
+    var workFamilyNext: [String: String] = [:]
     /// What `POST /api/v1/work/{id}/decisions` is refused with, by work id: the status and the
     /// server's own sentence.
     var decisionRefusals: [String: (status: Int, message: String)] = [:]
@@ -309,9 +313,12 @@ final class ChatServer: StreamingTransport, @unchecked Sendable {
             }
         } else if path.hasPrefix("/api/v1/board") {
             page = board ?? Board(columns: [])
-        } else if path.hasPrefix("/api/v1/work?"), let top = Self.value(of: "topLevelId", in: String(path.dropFirst("/api/v1/work?".count))),
-                  let scripted = workFamily[top] {
-            page = WorkPage(items: scripted, nextCursor: nil)
+        } else if path.hasPrefix("/api/v1/work?"), let top = Self.value(of: "topLevelId", in: String(path.dropFirst("/api/v1/work?".count))) {
+            if let cursor = Self.value(of: "cursor", in: path), let scripted = workFamilyPages["\(top)|\(cursor)"] {
+                page = WorkPage(items: scripted.work, nextCursor: scripted.next)
+            } else {
+                page = WorkPage(items: workFamily[top] ?? [], nextCursor: workFamilyNext[top])
+            }
         } else if path.hasPrefix("/api/v1/work?") {
             page = WorkPage(items: work, nextCursor: path.contains("cursor=") ? nil : workCursor)
         } else if let id = Self.workAction(path, action: "history") {

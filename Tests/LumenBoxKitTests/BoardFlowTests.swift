@@ -25,6 +25,19 @@ private final class AfterTheGate: APITransport, @unchecked Sendable {
     }
 }
 
+/// True the first time it is asked, false after: for holding one request alone.
+private final class FirstOnly: @unchecked Sendable {
+    private let lock = NSLock()
+    private var taken = false
+
+    func take() -> Bool {
+        lock.withLock {
+            defer { taken = true }
+            return !taken
+        }
+    }
+}
+
 /// The board and the work of an installation on the phone (`INV-2247`), over a scripted `/api/v1`:
 /// read and cached, a card read on demand, and a deliverable's bytes fetched through its link and
 /// checked against its digest. And a card the agent drew, as far as a phone reads it.
@@ -190,6 +203,96 @@ struct BoardFlowTests {
         #expect(flow.lastProblem == nil)
         #expect(flow.phase == .ready)
         #expect(flow.board?.columns.first?.cards.map(\.id) == ["w-1"], "what the list read since stands")
+    }
+
+    @Test("A history read asked for as the page opened does not stand over the one asked for after a decision, whichever is answered last")
+    func historyAskedForFirstDoesNotStandOver() async throws {
+        let world = try makeWorld()
+        defer { try? FileManager.default.removeItem(at: world.root) }
+        func change(_ at: String, _ note: String) -> WorkChange {
+            WorkChange(at: at, byKind: .known(.person), byName: "Ada", state: .known(.open), note: note)
+        }
+        let before = change("2026-12-04T09:00:00Z", "asked")
+        let after = change("2026-12-04T10:00:00Z", "counted as done")
+        world.server.workHistory["w-1"] = [before]
+        // The reading asked for as the page opened is held with what it read then.
+        let gate = ChatGate()
+        world.server.holdNextHistoryRead = gate
+        let flow = makeFlow(world)
+
+        let opening = Task { await flow.loadHistory(of: "w-1") }
+        await gate.waitUntilArrived()
+        // The decision is taken, and its reading asked for and answered meanwhile.
+        world.server.workHistory["w-1"] = [before, after]
+        await flow.loadHistory(of: "w-1")
+        #expect(flow.history["w-1"] == [before, after])
+
+        await gate.release()
+        await opening.value
+        #expect(flow.history["w-1"] == [before, after], "the reading asked for first does not stand over it")
+        #expect(flow.historyProblems["w-1"] == nil)
+    }
+
+    @Test("A history read a later whole reading superseded leaves no failure behind either")
+    func historySupersededLeavesNoFailure() async throws {
+        let world = try makeWorld()
+        defer { try? FileManager.default.removeItem(at: world.root) }
+        let before = WorkChange(at: "2026-12-04T09:00:00Z", byKind: .known(.person), byName: "Ada", state: .known(.open))
+        world.server.workHistory["w-1"] = [before]
+        // The first reading reaches the server only once let go — by then it is down.
+        let gate = ChatGate()
+        let first = FirstOnly()
+        let server = world.server
+        let flow = BoardFlow(
+            connectionId: "org-acme", store: world.store,
+            transportProvider: {
+                AfterTheGate(server, gate: gate) { $0.path.hasPrefix("/api/v1/work/w-1/history") && first.take() } as any APITransport
+            }
+        )
+
+        let opening = Task { await flow.loadHistory(of: "w-1") }
+        await gate.waitUntilArrived()
+        await flow.loadHistory(of: "w-1")
+        #expect(flow.history["w-1"] == [before])
+        world.server.down = true
+        await gate.release()
+        await opening.value
+
+        #expect(flow.history["w-1"] == [before], "kept")
+        #expect(flow.historyProblems["w-1"] == nil, "the failure of a reading that no longer stands is not the page's to show")
+    }
+
+    @Test("A family read to its bound says that more is behind it, and reads on from there")
+    func familyCutAtItsBound() async throws {
+        let world = try makeWorld()
+        defer { try? FileManager.default.removeItem(at: world.root) }
+        let root = work("top", title: "Ship it", state: .open)
+        func child(_ at: Int) -> Work {
+            Work(
+                id: "c-\(at)", title: "Notes \(at)", state: .known(.doing), topLevelId: "top", parentId: "top", agentId: "ag-1",
+                waitsOnMe: true, waitKind: .known(.review), deliverableIds: [], createdAt: "2026-12-01T10:00:00Z", updatedAt: "2026-12-01T10:00:00Z"
+            )
+        }
+        world.server.workFamily["top"] = [root, child(0)]
+        world.server.workFamilyNext["top"] = "f-1"
+        for at in 1...25 {
+            world.server.workFamilyPages["top|f-\(at)"] = (work: [child(at)], next: at < 25 ? "f-\(at + 1)" : nil)
+        }
+        let flow = makeFlow(world)
+
+        let read = try #require(await flow.family(of: root))
+        // Twenty pages at most in one reading — and the twentieth says more is behind.
+        #expect(read.work.map(\.id) == ["top"] + (0..<20).map { "c-\($0)" })
+        #expect(read.more == "f-20", "said, instead of passing for the whole of it")
+
+        let rest = try #require(await flow.family(of: root, from: read.more))
+        #expect(rest.work.map(\.id) == (20...25).map { "c-\($0)" })
+        #expect(rest.more == nil)
+        #expect(world.server.reads("/api/v1/work?topLevelId=top").map(\.path).last == "/api/v1/work?topLevelId=top&limit=100&cursor=f-25")
+
+        // A family that fits is said to be whole: nothing is behind it.
+        world.server.workFamilyNext["top"] = nil
+        #expect(try #require(await flow.family(of: root)).more == nil)
     }
 
     @Test("A history goes with the board and the work when the device loses access")
@@ -373,7 +476,7 @@ struct BoardFlowTests {
         world.server.workFamily["top"] = [root, child]
         let flow = makeFlow(world)
 
-        #expect(await flow.family(of: root) == [root, child])
+        #expect(await flow.family(of: root) == BoardFlow.FamilyRead(work: [root, child], more: nil))
         #expect(world.server.reads("/api/v1/work?topLevelId=top").map(\.path) == ["/api/v1/work?topLevelId=top&limit=100"])
 
         let tree = WorkTree.of(root: root, family: [root, child])

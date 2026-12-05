@@ -218,6 +218,11 @@ public final class BoardFlow {
     /// Where a history's reading stopped with more behind it — its next page — when the bound was
     /// reached short of the end. Absent for a history read whole: nothing pretends it is whole.
     public private(set) var historyCursor: [String: String] = [:]
+    /// Which reading of each task's history stands: a whole reading asked for after another
+    /// supersedes it, whoever is answered last — the one asked for as the page opened must not
+    /// stand over the one asked for after a decision. A continuation is part of the reading it
+    /// continues.
+    private var historyReadings: [String: Int] = [:]
 
     public func loadHistory(of workId: String) async {
         await readHistory(of: workId, from: nil)
@@ -231,6 +236,13 @@ public final class BoardFlow {
 
     private func readHistory(of workId: String, from after: String?) async {
         let asked = revoked
+        let reading: Int
+        if after == nil {
+            reading = (historyReadings[workId] ?? 0) &+ 1
+            historyReadings[workId] = reading
+        } else {
+            reading = historyReadings[workId] ?? 0
+        }
         do {
             let transport = try await transportProvider()
             var all: [WorkChange] = []
@@ -246,10 +258,10 @@ public final class BoardFlow {
             } while cursor != nil && pages < 20
             // Answered after the device's access was removed on the way: not the person's to see.
             guard asked == revoked else { return }
-            // A continuation applies only while the stored cursor is still the one it read from:
-            // two "read more"s under way together, or a whole reading finished meanwhile, would
-            // add the same changes twice.
-            guard after == nil || historyCursor[workId] == after else { return }
+            // Only the reading that stands writes: a whole reading asked for after this one has
+            // superseded it, and a continuation belongs to the reading it continues — and to the
+            // cursor it set out from, which two "read more"s under way together share.
+            guard historyReadings[workId] == reading, after == nil || historyCursor[workId] == after else { return }
             history[workId] = (after == nil ? [] : history[workId] ?? []) + all
             historyCursor[workId] = cursor
             historyProblems[workId] = nil
@@ -261,18 +273,33 @@ public final class BoardFlow {
                 emptied(by: problem)
                 return
             }
-            guard asked == revoked else { return }
+            // The failure of a reading that no longer stands is not the page's to show.
+            guard asked == revoked, historyReadings[workId] == reading else { return }
             historyProblems[workId] = problem
         }
     }
 
-    /// A piece of work and everything made for it (`GET /work?topLevelId=`), every page — a bound
-    /// of twenty, so a server with always another page does not keep the phone reading — most
-    /// recently changed first. Nil when it could not be read.
-    public func family(of work: Work) async -> [Work]? {
+    /// What was read of the work made for a task: `work`, most recently changed first, and — when
+    /// the bound of twenty pages stopped the reading short of the end — where the rest is.
+    public struct FamilyRead: Equatable, Sendable {
+        public let work: [Work]
+        /// The cursor the rest is behind; nil when all of it was read.
+        public let more: String?
+
+        public init(work: [Work], more: String?) {
+            self.work = work
+            self.more = more
+        }
+    }
+
+    /// A piece of work and everything made for it (`GET /work?topLevelId=`) — from the start, or
+    /// from `after`, the cursor a reading stopped at — within a bound of twenty pages, so a server
+    /// with always another page does not keep the phone reading; `more` says when that bound left
+    /// some behind. Nil when it could not be read.
+    public func family(of work: Work, from after: String? = nil) async -> FamilyRead? {
         let asked = revoked
         var all: [Work] = []
-        var cursor: String?
+        var cursor = after
         var pages = 0
         do {
             let transport = try await transportProvider()
@@ -286,7 +313,7 @@ public final class BoardFlow {
                 pages += 1
             } while cursor != nil && pages < 20
             guard asked == revoked else { return nil }
-            return all
+            return FamilyRead(work: all, more: cursor)
         } catch {
             let problem = InstallationProblem.of(error)
             if case .accessRemoved = problem {

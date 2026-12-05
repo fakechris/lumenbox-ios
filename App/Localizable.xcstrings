@@ -815,6 +815,17 @@
         }
       }
     },
+    "Could not read the rest of what was made for this task.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "没能读取为这项任务拆出来的其余部分。"
+          }
+        }
+      }
+    },
     "Could not read the task": {
       "extractionState": "manual",
       "localizations": {
@@ -2935,6 +2946,17 @@
           "stringUnit": {
             "state": "translated",
             "value": "模拟预览 · 仅观看"
+          }
+        }
+      }
+    },
+    "Some of it is not shown yet.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "还有一部分没显示。"
           }
         }
       }
