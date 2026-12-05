@@ -105,11 +105,11 @@ struct NeedsYouScreen: View {
                 queuedFelt = flows.reduce(0) { $0 + $1.queued }
                 await load()
                 keepTheMark()
-                // Where a row goes depends on it; nothing is waited on for the list itself.
-                await withTaskGroup(of: Void.self) { group in
-                    for source in sources {
-                        group.addTask { await ensureConversations(source) }
-                    }
+                // Where a row goes depends on it; nothing is waited on for the list itself. One
+                // after another: the sources and the way to ask them are the main actor's own,
+                // and do not cross to a task of their own (`swiftc -typecheck`, Swift 6).
+                for source in sources {
+                    await ensureConversations(source)
                 }
             }
             .refreshable { await load() }
