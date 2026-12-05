@@ -1480,6 +1480,17 @@
         }
       }
     },
+    "Made for %@": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "为「%@」拆出的"
+          }
+        }
+      }
+    },
     "Made for this task": {
       "extractionState": "manual",
       "localizations": {
