@@ -761,8 +761,12 @@ struct PushCoordinatorTests {
             return true
         }
 
+        // The deadline fires on its own, the gate being held until after this: how long it took is
+        // bounded loosely, for a runner with every suite under way at once oversleeps a
+        // forty-millisecond deadline by more than a second (CI, `INV-2701`) — and the point is
+        // that it returns at all, not how promptly.
         #expect(!result)
-        #expect(clock.now - start < .seconds(1))
+        #expect(clock.now - start < .seconds(5))
         await gate.release()
     }
 
