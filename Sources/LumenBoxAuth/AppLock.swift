@@ -24,6 +24,10 @@ public final class AppLock {
     /// time it left the front — not after a prompt the app itself raised, for one dismissed would
     /// raise another the moment the app was in front again.
     private var asksOnFront = true
+    /// Counts the prompts: each one begun, and each time the lock was settled another way while
+    /// one was under way — by the app leaving the front, or by the lock being turned off or on.
+    /// An answer that comes back under an older count was settled over, and opens nothing.
+    private var attempt = 0
 
     private let defaults: UserDefaults
     private let authenticate: @Sendable (_ reason: String) async throws -> Void
@@ -39,6 +43,7 @@ public final class AppLock {
     /// On: covered at once, so the person sees what it will be like — and the view asks for them
     /// right after (`cameToFront`). Off: uncovered at once.
     public func setEnabled(_ on: Bool) {
+        attempt += 1
         enabled = on
         defaults.set(on, forKey: Self.defaultsKey)
         state = on ? .locked : .open
@@ -47,7 +52,8 @@ public final class AppLock {
 
     /// The app came to the front: ask at once when it is covered and this is a coming from
     /// behind (`wentToBack`), not the end of a prompt of its own. Dismissed or refused, it stays
-    /// covered until the person asks (`unlock`).
+    /// covered while the app stays in the front — until the person asks (`unlock`) — and is asked
+    /// for again when the app next comes back from behind.
     public func cameToFront(reason: String) async {
         guard enabled, state == .locked, asksOnFront else { return }
         await unlock(reason: reason)
@@ -57,6 +63,7 @@ public final class AppLock {
     /// asked for when it is back.
     public func wentToBack() {
         guard enabled else { return }
+        attempt += 1
         state = .locked
         asksOnFront = true
     }
@@ -64,12 +71,16 @@ public final class AppLock {
     /// Asks for the person: what the cover's own way asks with.
     public func unlock(reason: String) async {
         guard state == .locked else { return }
+        attempt += 1
+        let asking = attempt
         asksOnFront = false
         state = .asking
         do {
             try await authenticate(reason)
+            guard asking == attempt else { return }
             state = .open
         } catch {
+            guard asking == attempt else { return }
             state = .locked
         }
     }

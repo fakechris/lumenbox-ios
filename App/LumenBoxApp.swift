@@ -251,8 +251,13 @@ struct MainTabsView: View {
         // a push in the meantime could say only its own installation's share.
         .task(id: model.needsYouBox.count) { await model.syncBadge() }
         .onChange(of: scenePhase, initial: true) { _, phase in
-            // The app's own lock (`INV-2701`): asked for as it comes to the front, and covered —
-            // to be asked for on its return — as it leaves it.
+            // The app's own lock (`INV-2701`): asked for as it comes to the front from behind, and
+            // covered — to be asked for on its return — as it leaves the front for the background.
+            // In between is `.inactive` — the switcher's snapshot, Control Center, a prompt of the
+            // app's own — which is not a leaving: the cover is up while it lasts
+            // (`AppLockWindowKeeper`), and on coming back the app is uncovered without asking
+            // again. To ask there would be to ask again after every answer, the system's prompt
+            // making the app `.inactive` itself.
             if phase == .active {
                 Task { await appLock.cameToFront(reason: AppLock.reason) }
                 Task { await model.syncBadge() }

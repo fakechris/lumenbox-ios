@@ -30,14 +30,12 @@ public enum NotificationBlock: Equatable, Sendable {
     case permissionDenied
     /// No token from the push gateway: this phone is registered with none of the installations.
     case noPushToken
-    /// Not under the installation's present pairing.
+    /// Not told under the installation's present sign-in, or not told what is set on this phone now.
     case notTold
     /// Off for this installation.
     case off
     /// Quiet hours now, over at the time.
     case quietUntil(Date)
-    /// No push of this installation ever reached this phone's extension.
-    case neverWoken
     /// A personal Mac asleep: a banner says only its fallback, naming no item.
     case asleep
     /// Nothing answered: the same.
@@ -101,10 +99,14 @@ public struct DeliveryFacts: Equatable, Sendable {
     public var permission: Permission
     /// A token from the push gateway is held, so one was had from the system.
     public var hasPushToken: Bool
-    /// When the installation last took this phone's push under its present pairing.
+    /// When the installation last took this phone's push as it stands on this phone, under its
+    /// present sign-in: nil while what is set here was not yet taken there.
     public var toldAt: Date?
     public var level: PushNotificationLevel
     public var quietHours: QuietHoursPreference?
+    /// The last wake of this installation the phone still keeps (`WakeLedger`: thirty days, five
+    /// hundred at most). Nil is no record kept — which says neither that none came nor that one
+    /// did.
     public var lastWake: WakeRecord?
     public var reachability: Reachability
     public var now: Date
@@ -158,7 +160,9 @@ public enum NotificationDeliveryDiagnosis {
             LinkReport(link: .quietHours, verdict: quiet.map { .blocked(.quietUntil($0)) } ?? .passed, fix: quiet == nil ? nil : .changeQuietHours),
             // No API says whether a Focus is on: the person looks, in Control Center.
             LinkReport(link: .focus, verdict: .cannotSee, fix: .openSettings),
-            LinkReport(link: .lastWake, verdict: facts.lastWake == nil ? .blocked(.neverWoken) : .passed, fix: nil),
+            // A record kept is a wake that came. None kept is not that none came: what the phone
+            // keeps is thirty days and five hundred at most, and beyond it this app cannot see.
+            LinkReport(link: .lastWake, verdict: facts.lastWake == nil ? .cannotSee : .passed, fix: nil),
             LinkReport(link: .reachable, verdict: reach, fix: reach.isBlocked ? .reconnect : nil),
         ]
     }
@@ -170,30 +174,35 @@ public enum NotificationDeliveryDiagnosis {
     }
 
     /// Whether it is the installation's quiet hours at `now`, and until when: its own times, in its
-    /// own time zone, across midnight where they cross it.
+    /// own time zone, across midnight where they cross it — by the installation's calendar and its
+    /// clock times, so the night its clock moves moves the boundary with it, not an hour away
+    /// from it.
     public static func quietUntil(_ hours: QuietHoursPreference, now: Date) -> Date? {
         guard let zone = TimeZone(identifier: hours.timezone),
               let start = clock(hours.startLocalTime), let end = clock(hours.endLocalTime), start != end else { return nil }
         var calendar = Calendar(identifier: .gregorian)
         calendar.timeZone = zone
         let today = calendar.startOfDay(for: now)
-        let startToday = today.addingTimeInterval(start)
-        let endToday = today.addingTimeInterval(end)
-        if start < end {
+        guard let startToday = calendar.date(bySettingHour: start.hour, minute: start.minute, second: 0, of: today),
+              let endToday = calendar.date(bySettingHour: end.hour, minute: end.minute, second: 0, of: today) else { return nil }
+        // Which side of midnight the span falls on is the clock's to say, not the resolved dates':
+        // on the morning the clock jumps, a span it skips altogether resolves to no time at all.
+        if (start.hour, start.minute) < (end.hour, end.minute) {
+            guard startToday < endToday else { return nil }
             return now >= startToday && now < endToday ? endToday : nil
         }
-        // Across midnight: the evening's part, or the morning's.
-        if now >= startToday { return endToday.addingTimeInterval(86_400) }
+        // Across midnight: the evening's part, ending the next day by the calendar, or the morning's.
+        if now >= startToday { return calendar.date(byAdding: .day, value: 1, to: endToday) }
         if now < endToday { return endToday }
         return nil
     }
 
-    /// `HH:MM` as seconds from midnight.
-    private static func clock(_ time: String) -> TimeInterval? {
+    /// `HH:MM` on the installation's clock.
+    private static func clock(_ time: String) -> (hour: Int, minute: Int)? {
         let parts = time.split(separator: ":")
         guard parts.count == 2, let hour = Int(parts[0]), let minute = Int(parts[1]),
               (0..<24).contains(hour), (0..<60).contains(minute) else { return nil }
-        return TimeInterval(hour * 3_600 + minute * 60)
+        return (hour, minute)
     }
 }
 

@@ -2,6 +2,7 @@ import Foundation
 import Testing
 @testable import LumenBoxAuth
 @testable import LumenBoxPush
+import LumenBoxStorage
 
 /// The app behind the device's lock (`INV-2701`), and every installation's notifications at once.
 @Suite("The app's own lock and the notifications' one switch")
@@ -34,6 +35,33 @@ struct AppSettingsTests {
         let defaults = UserDefaults(suiteName: name)!
         defaults.removePersistentDomain(forName: name)
         return (defaults, name)
+    }
+
+    /// The system, holding each prompt until let go — as it does while the app is not there to
+    /// see it end. What is waited for is a prompt held now, never a prompt merely begun: a wait
+    /// answered by a prompt let go before would find nothing to let go of, and hang.
+    private actor Held {
+        private var hold: CheckedContinuation<Void, Never>?
+        private var waitingForAPrompt: [CheckedContinuation<Void, Never>] = []
+
+        func answer() async {
+            await withCheckedContinuation { continuation in
+                hold = continuation
+                waitingForAPrompt.forEach { $0.resume() }
+                waitingForAPrompt = []
+            }
+        }
+
+        /// Returns once a prompt is held.
+        func waitUntilHeld() async {
+            if hold != nil { return }
+            await withCheckedContinuation { waitingForAPrompt.append($0) }
+        }
+
+        func letGo() {
+            hold?.resume()
+            hold = nil
+        }
     }
 
     @MainActor
@@ -76,7 +104,7 @@ struct AppSettingsTests {
     }
 
     @MainActor
-    @Test("Refused or dismissed: it stays covered, and coming to the front again asks nothing — one dismissed would raise another — until asked")
+    @Test("Refused or dismissed: it stays covered, and — while the app stays in the front — coming to the front again asks nothing, one dismissed would raise another, until asked; leaving the front and returning asks again")
     func lockRefused() async {
         let (suite, name) = defaults()
         defer { suite.removePersistentDomain(forName: name) }
@@ -110,11 +138,60 @@ struct AppSettingsTests {
         system.willAnswer(Refused())
         await lock.cameToFront(reason: "Open LumenBox")
         #expect(lock.state == .locked)
-        // From behind once more: asked again.
+        // From behind once more: asked again — a refusal holds for as long as the app stays in
+        // the front, and no longer.
         lock.wentToBack()
         await lock.cameToFront(reason: "Open LumenBox")
         #expect(lock.state == .open)
         #expect(system.asks == 3)
+    }
+
+    @MainActor
+    @Test("An answer that comes back after the app left the front opens nothing: the prompt it answered was settled over")
+    func lateAnswerAfterLeaving() async {
+        let (suite, name) = defaults()
+        defer { suite.removePersistentDomain(forName: name) }
+        let system = Held()
+        let lock = AppLock(defaults: suite) { _ in await system.answer() }
+        lock.setEnabled(true)
+        let asking = Task { await lock.cameToFront(reason: "Open LumenBox") }
+        await system.waitUntilHeld()
+        #expect(lock.state == .asking)
+        // The app leaves the front while the system is asking: covered, and to be asked again on
+        // its return.
+        lock.wentToBack()
+        #expect(lock.state == .locked)
+        // The system says yes to the prompt that was under way.
+        await system.letGo()
+        _ = await asking.value
+        #expect(lock.state == .locked, "a yes that comes back late opens nothing")
+
+        // Back in front: asked again, and opened by that answer alone.
+        let again = Task { await lock.cameToFront(reason: "Open LumenBox") }
+        await system.waitUntilHeld()
+        #expect(lock.state == .asking)
+        await system.letGo()
+        _ = await again.value
+        #expect(lock.state == .open)
+    }
+
+    @MainActor
+    @Test("An answer to the prompt of before the lock was turned off and on again opens nothing either")
+    func lateAnswerAfterTurning() async {
+        let (suite, name) = defaults()
+        defer { suite.removePersistentDomain(forName: name) }
+        let system = Held()
+        let lock = AppLock(defaults: suite) { _ in await system.answer() }
+        lock.setEnabled(true)
+        let asking = Task { await lock.cameToFront(reason: "Open LumenBox") }
+        await system.waitUntilHeld()
+        lock.setEnabled(false)
+        #expect(lock.state == .open)
+        lock.setEnabled(true)
+        #expect(lock.state == .locked)
+        await system.letGo()
+        _ = await asking.value
+        #expect(lock.state == .locked)
     }
 
     @MainActor
@@ -148,17 +225,19 @@ struct AppSettingsTests {
         #expect(PushMasterSwitch.isOn(levels: [.needsYouAndCompletions]))
     }
 
-    @Test("Turning it off remembers each level by its pairing and turns everything off; turning it on gives them back")
+    @Test("Turning it off remembers each level by its pairing and its sign-in and turns everything off; turning it on gives them back")
     func switchOffAndOn() {
         let (suite, name) = defaults()
         defer { suite.removePersistentDomain(forName: name) }
         let master = PushMasterSwitch(defaults: suite)
-        let off = master.turningOff(["c-1": .needsYouAndCompletions, "c-2": .off])
-        #expect(off == ["c-1": .off, "c-2": .off])
+        let first = PushPairing(connId: "c-1", sessionID: UUID())
+        let second = PushPairing(connId: "c-2", sessionID: UUID())
+        let off = master.turningOff([first: .needsYouAndCompletions, second: .off])
+        #expect(off == [first: .off, second: .off])
         #expect(PushMasterSwitch.isOn(levels: Array(off.values)) == false)
         // Another turn, another instance over the same defaults: what was remembered is there.
-        let on = PushMasterSwitch(defaults: suite).turningOn(connIds: ["c-1", "c-2"])
-        #expect(on == ["c-1": .needsYouAndCompletions, "c-2": .off])
+        let on = PushMasterSwitch(defaults: suite).turningOn(pairings: [first, second])
+        #expect(on == [first: .needsYouAndCompletions, second: .off])
         #expect(PushMasterSwitch.isOn(levels: Array(on.values)))
     }
 
@@ -167,10 +246,13 @@ struct AppSettingsTests {
         let (suite, name) = defaults()
         defer { suite.removePersistentDomain(forName: name) }
         let master = PushMasterSwitch(defaults: suite)
-        #expect(master.turningOn(connIds: ["new"]) == ["new": ConnectionPushPreferences().level])
+        let new = PushPairing(connId: "new", sessionID: UUID())
+        #expect(master.turningOn(pairings: [new]) == [new: ConnectionPushPreferences().level])
 
-        _ = master.turningOff(["c-1": .off, "c-2": .needsYouOnly])
-        #expect(master.turningOn(connIds: ["c-1", "c-2"]) == ["c-1": .off, "c-2": .needsYouOnly])
+        let first = PushPairing(connId: "c-1", sessionID: UUID())
+        let second = PushPairing(connId: "c-2", sessionID: UUID())
+        _ = master.turningOff([first: .off, second: .needsYouOnly])
+        #expect(master.turningOn(pairings: [first, second]) == [first: .off, second: .needsYouOnly])
     }
 
     @Test("Everything off before: turning on must turn something on, so each has the default")
@@ -178,21 +260,97 @@ struct AppSettingsTests {
         let (suite, name) = defaults()
         defer { suite.removePersistentDomain(forName: name) }
         let master = PushMasterSwitch(defaults: suite)
-        _ = master.turningOff(["c-1": .off, "c-2": .off])
-        let all = master.turningOn(connIds: ["c-1", "c-2"])
+        let first = PushPairing(connId: "c-1", sessionID: UUID())
+        let second = PushPairing(connId: "c-2", sessionID: UUID())
+        _ = master.turningOff([first: .off, second: .off])
+        let all = master.turningOn(pairings: [first, second])
         let defaultLevel = ConnectionPushPreferences().level
-        #expect(all == ["c-1": defaultLevel, "c-2": defaultLevel])
+        #expect(all == [first: defaultLevel, second: defaultLevel])
     }
 
-    @Test("What was remembered for a connection no longer on the phone is forgotten; a connection paired again is not handed the one before's")
+    @Test("What was remembered for an installation no longer on the phone is forgotten; a Mac paired over another has another `connId`")
     func switchForgetting() {
         let (suite, name) = defaults()
         defer { suite.removePersistentDomain(forName: name) }
         let master = PushMasterSwitch(defaults: suite)
-        _ = master.turningOff(["c-1": .needsYouOnly, "c-2": .needsYouAndCompletions])
-        master.forgetting(but: ["c-1"])
-        #expect(master.turningOn(connIds: ["c-1", "c-2"]) == ["c-1": .needsYouOnly, "c-2": ConnectionPushPreferences().level])
-        // Keyed by the pairing: a Mac paired over another has another `connId`.
-        #expect(master.turningOn(connIds: ["c-3"]) == ["c-3": ConnectionPushPreferences().level])
+        let first = PushPairing(connId: "c-1", sessionID: UUID())
+        let gone = PushPairing(connId: "c-2", sessionID: UUID())
+        let other = PushPairing(connId: "c-3", sessionID: UUID())
+        _ = master.turningOff([first: .needsYouOnly, gone: .needsYouAndCompletions])
+        master.forgetting(but: [first, other])
+        #expect(master.turningOn(pairings: [first, gone, other]) == [first: .needsYouOnly, gone: ConnectionPushPreferences().level, other: ConnectionPushPreferences().level])
+    }
+
+    @Test("Signed in again in place — the same pairing under another sign-in — an organisation is not handed the level remembered for the one before")
+    func switchSignedInAgain() {
+        let (suite, name) = defaults()
+        defer { suite.removePersistentDomain(forName: name) }
+        let master = PushMasterSwitch(defaults: suite)
+        let before = PushPairing(connId: "c-org", sessionID: UUID())
+        let after = PushPairing(connId: "c-org", sessionID: UUID())
+        _ = master.turningOff([before: .needsYouOnly])
+        // The sign-in not changed: what was remembered is the organisation's own.
+        #expect(master.turningOn(pairings: [before]) == [before: .needsYouOnly])
+        #expect(master.turningOn(pairings: [after]) == [after: ConnectionPushPreferences().level], "the default, as for a new sign-in")
+        // Met under its new sign-in, the one before's goes.
+        master.forgetting(but: [after])
+        #expect(master.turningOn(pairings: [before]) == [before: ConnectionPushPreferences().level])
+    }
+
+    @Test("An organisation is keyed by its pairing and its sign-in, as it stands")
+    func pairing() {
+        let session = UUID()
+        let connection = InstallationConnection(
+            id: "org-pairing",
+            connId: "c_pairing",
+            kind: .organisation,
+            displayName: "Org",
+            serverOriginOrRelayURL: "https://org.example",
+            installationSessionID: session
+        )
+        #expect(PushPairing(connection) == PushPairing(connId: "c_pairing", sessionID: session))
+        // Signed in again: another pairing.
+        let again = InstallationConnection(
+            id: connection.id, connId: connection.connId, kind: connection.kind, displayName: connection.displayName,
+            serverOriginOrRelayURL: connection.serverOriginOrRelayURL, installationSessionID: UUID()
+        )
+        #expect(PushPairing(again) != PushPairing(connection))
+    }
+
+    @Test("What an installation took is kept under its sign-in, and covers only what stands on this phone: signed in again it is untold until told, and a change made since is not covered by what was taken before")
+    func told() {
+        let (suite, name) = defaults()
+        defer { suite.removePersistentDomain(forName: name) }
+        let told = PushToldLedger(defaults: suite)
+        let start = Date(timeIntervalSince1970: 1_800_000_000)
+        let pairing = PushPairing(connId: "c-org", sessionID: UUID())
+        let signedInAgain = PushPairing(connId: "c-org", sessionID: UUID())
+        let taken = ConnectionPushPreferences(level: .needsYouAndCompletions)
+        #expect(told.toldAt(pairing, preferences: taken) == nil, "never told")
+
+        told.note(pairing, took: taken, at: start)
+        #expect(told.toldAt(pairing, preferences: taken) == start)
+        #expect(told.toldAt(signedInAgain, preferences: taken) == nil, "signed in again: untold until told in that sign-in")
+        // Changed on this phone since, not yet taken: what was taken does not cover it.
+        #expect(told.toldAt(pairing, preferences: ConnectionPushPreferences(level: .off)) == nil)
+
+        // Read back by another instance over the same defaults.
+        #expect(PushToldLedger(defaults: suite).toldAt(pairing, preferences: taken) == start)
+
+        // Changed here: what was taken before is forgotten — so that a change back to it finds
+        // nothing standing, where the telling of the change failed on the way — and is not said
+        // again until told. Another installation's taking is not touched.
+        let other = PushPairing(connId: "c-other", sessionID: UUID())
+        told.note(other, took: taken, at: start)
+        told.forget(pairing)
+        #expect(told.toldAt(pairing, preferences: taken) == nil)
+        #expect(told.toldAt(other, preferences: taken) == start)
+        told.note(pairing, took: taken, at: start.addingTimeInterval(60))
+        #expect(told.toldAt(pairing, preferences: taken) == start.addingTimeInterval(60))
+
+        // Gone with the sign-in.
+        told.forgetting(but: [signedInAgain])
+        #expect(told.toldAt(pairing, preferences: taken) == nil)
+        #expect(told.toldAt(other, preferences: taken) == nil)
     }
 }

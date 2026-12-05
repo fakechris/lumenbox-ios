@@ -79,6 +79,11 @@ struct MeScreen: View {
         .onChange(of: model.installations) { _, _ in
             Task { await refresh() }
         }
+        // A level changed on an installation's own page does not touch `installations`: the one
+        // switch is read again as each change is saved, whenever the page that made it closes.
+        .onChange(of: pushDelegate.preferencesChanges) { _, _ in
+            pushOn = pushDelegate.pushIsOn
+        }
         .sheet(item: $pushPreferencesFor) { connection in
             NavigationStack {
                 PushPreferencesScreen(connection: connection, store: model.store, pushDelegate: pushDelegate)
@@ -396,7 +401,9 @@ struct MeScreen: View {
         } header: {
             Text("Security")
         } footer: {
-            Text("The app is covered when it is opened and whenever it leaves the front, until the device is unlocked. Credentials are kept in the system keychain, one space per installation, and the access token only in memory. What is cached here is encrypted under a key of its own for each installation. An organisation is reached over HTTPS; a personal Mac over a Noise-encrypted session, on its network or through the relay, which no one in between can read. High-risk approvals are signed with a key that never leaves the Secure Enclave.")
+            // Where the lock asks again is said plainly: a coming back from the background, not
+            // Control Center over the app (`MainTabsView`).
+            Text("The app is covered when it is opened and each time it comes back from the background, until the device is unlocked. Control Center pulled down over the app covers it only while it is down. Credentials are kept in the system keychain, one space per installation, and the access token only in memory. What is cached here is encrypted under a key of its own for each installation. An organisation is reached over HTTPS; a personal Mac over a Noise-encrypted session, on its network or through the relay, which no one in between can read. High-risk approvals are signed with a key that never leaves the Secure Enclave.")
         }
     }
 

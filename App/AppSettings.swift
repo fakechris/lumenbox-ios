@@ -47,11 +47,12 @@ enum Appearance {
         }
 
         /// What the app's text may grow from. The system's own size is not fought: the standard
-        /// takes it as it comes, and the others raise the floor under it.
+        /// takes it as it comes, and the others raise the floor under it — above the system's own
+        /// default (`.large`), or "Large" would change nothing where the phone is left as it is.
         var range: ClosedRange<DynamicTypeSize> {
             switch self {
             case .standard: .xSmall ... .accessibility5
-            case .large: .large ... .accessibility5
+            case .large: .xLarge ... .accessibility5
             case .larger: .xxxLarge ... .accessibility5
             }
         }
