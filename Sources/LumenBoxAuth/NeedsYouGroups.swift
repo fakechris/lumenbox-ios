@@ -174,6 +174,19 @@ public enum WorkTree {
         return node(root, under: under, seen: [root.id])
     }
 
+    /// Whether a task's page is the tree's own top — the top-level task the rest was made for.
+    public static func isTheTop(_ page: Work, of tree: Node) -> Bool {
+        page.id == tree.work.id
+    }
+
+    /// The first rows a task's page shows under what was made for it (`WorkTreeRows`). The page
+    /// is the top-level task's own: what was made for it, its children — the task itself is the
+    /// page. The page is a subtask's: the top-level task stands first, all under it — the subtask,
+    /// its siblings and the tasks between it and the top, which is the way back up.
+    public static func shown(on page: Work, tree: Node) -> [Node] {
+        isTheTop(page, of: tree) ? tree.children : [tree]
+    }
+
     private static func reach(_ work: Work, under: [String: [Work]], seen: inout Set<String>) {
         for child in under[work.id] ?? [] where !seen.contains(child.id) {
             seen.insert(child.id)

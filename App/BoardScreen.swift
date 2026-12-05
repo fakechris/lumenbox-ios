@@ -618,16 +618,17 @@ struct WorkScreen: View {
         }
     }
 
-    /// What was made for this task, each under the work it was made for (`GET /work?topLevelId=`);
-    /// when the reading was stopped at its bound, what is left out is said, and read on from here.
+    /// What was made for the task (`GET /work?topLevelId=`), each under the work it was made for —
+    /// and on a subtask's page the top-level task first, all under it (`WorkTree.shown`). When
+    /// the reading was stopped at its bound, what is left out is said, and read on from here.
     @ViewBuilder
     private var breakdown: some View {
         if let family {
             let tree = family.first(where: { $0.id == shown.topLevelId }).map { WorkTree.of(root: $0, family: family) }
             if tree?.children.isEmpty == false || familyMore != nil {
-                Section("Made for this task") {
+                Section {
                     if let tree, !tree.children.isEmpty {
-                        WorkTreeRows(nodes: tree.children, depth: 0, board: board, conversations: conversations)
+                        WorkTreeRows(nodes: WorkTree.shown(on: shown, tree: tree), depth: 0, board: board, conversations: conversations)
                     }
                     if familyMore != nil {
                         Text("Some of it is not shown yet.")
@@ -640,6 +641,14 @@ struct WorkScreen: View {
                         }
                         Button("Read more") { Task { await readMoreFamily() } }
                             .disabled(readingMore)
+                    }
+                } header: {
+                    // The page is the top-level task's own: what was made for it. A subtask's: the
+                    // top-level task is the first row, all under it, and is named.
+                    if let tree, !WorkTree.isTheTop(shown, of: tree) {
+                        Text(L10n.format("Made for %@", tree.work.title))
+                    } else {
+                        Text("Made for this task")
                     }
                 }
             }
