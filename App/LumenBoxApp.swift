@@ -83,6 +83,9 @@ struct MainTabsView: View {
     @Environment(AppModel.self) private var model
     @Environment(AppLock.self) private var appLock
     @Environment(\.scenePhase) private var scenePhase
+    /// Where a task's page sends its conversation (`INV-2688`): beside the roster in the regular
+    /// width, pushed on the page's own stack in the compact.
+    @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     @State private var tab: Tab = .conversations
     @State private var matters: MattersScreen.Segment = .needsYou
     /// What the matters tab is to find when it opens: an item the box on the first screen named,
@@ -320,6 +323,17 @@ struct MainTabsView: View {
             // Something waits: the tab opens on it, as on the Mac it is one step away.
             if tab == .matters, model.needsYouBox.isWaiting { matters = .needsYou }
         }
+        .environment(\.openTaskConversation, openTaskConversation)
+    }
+
+    /// Where a task's page sends the conversation its task was asked in (`INV-2688`): to the
+    /// conversation beside the roster, where there is room for both. Nil on a phone — there it is
+    /// pushed on the page's own stack.
+    private var openTaskConversation: (@MainActor (_ installationId: String, _ conversationId: String) -> Void)? {
+        guard horizontalSizeClass == .regular else { return nil }
+        return { installationId, conversationId in
+            showConversation(installationId, conversationId: conversationId, itemId: nil)
+        }
     }
 
     /// The box on the first screen was tapped: 事 opens on what waits, finding the item when one
@@ -414,14 +428,21 @@ struct MainTabsView: View {
             tasksShown = .list
             turnToMatters(.tasks)
         case .conversation(let installationId, let conversationId, let itemId):
-            model.selectInstallation(installationId)
-            conversationOpening = ConversationRoute(conversationId: conversationId, locate: itemId)
-            tab = .conversations
+            showConversation(installationId, conversationId: conversationId, itemId: itemId)
         case .needsYou(let installationId, let itemId, let gone):
             model.selectInstallation(installationId)
             locating = NeedsYouLocate(installationId: installationId, itemId: itemId, gone: gone)
             turnToMatters(.needsYou)
         }
+    }
+
+    /// A conversation lands on the first screen (`INV-2688`): the installation it is in becomes
+    /// the one shown, and it is shown there — beside the roster where there is room for both, else
+    /// pushed on the roster's stack; its dock finds and opens the item when one was named.
+    private func showConversation(_ installationId: String, conversationId: String, itemId: String?) {
+        model.selectInstallation(installationId)
+        conversationOpening = ConversationRoute(conversationId: conversationId, locate: itemId)
+        tab = .conversations
     }
 
     /// 事 opens on the segment a tapped banner goes to — which may be the tasks, with something

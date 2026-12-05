@@ -8,9 +8,12 @@ import SwiftUI
 /// installation named at the top, its agents one to a line, each saying how it stands. A line is
 /// an agent, never a conversation: a tap opens the agent's own conversation, and its others are a
 /// tap away from there.
+///
+/// Where there is room for both — an iPad in its regular width — the roster stands on the left and
+/// the conversation opened on the right (`INV-2688`); on a phone it is pushed on the roster's stack.
 struct RosterScreen: View {
     /// A conversation opened from outside the roster — one a tapped banner named (`INV-2687`):
-    /// pushed onto this stack, and let go.
+    /// shown here, and let go.
     @Binding var opening: ConversationRoute?
     /// The box was tapped, for an item no conversation here can hold: 事 opens on what waits,
     /// finding the item in the list.
@@ -18,37 +21,82 @@ struct RosterScreen: View {
 
     @Environment(AppModel.self) private var model
     @Environment(\.scenePhase) private var scenePhase
+    /// Regular — an iPad's width, and not in Split View or Slide Over: the roster with a
+    /// conversation beside it. Compact: the roster alone, a conversation pushed on it.
+    @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     /// The team the roster is narrowed to; empty for every team.
     @SceneStorage("roster.team") private var team = ""
     /// The installation whose changes are being read, while it is the one shown and the app is
     /// in front (`ConversationsFlow.watch()`).
     @State private var watching: String?
-    /// The conversations opened from here, the one on top showing (`ConversationRoute`).
+    /// The conversations opened from here on the stack, the one on top showing
+    /// (`ConversationRoute`); compact width only.
     @State private var path: [ConversationRoute] = []
+    /// The conversation beside the roster; regular width only (`ConversationSelection`).
+    @State private var selection = ConversationSelection()
+    /// Whether the roster's column stands beside the conversation's; the person may put it away.
+    @State private var columnVisibility: NavigationSplitViewVisibility = .all
 
     private var installation: InstallationConnection? { model.currentInstallation }
     private var manyInstallations: Bool { model.installations.count > 1 }
+    private var regular: Bool { horizontalSizeClass == .regular }
+    private var list: ConversationsFlow? { installation.map { model.conversations(for: $0) } }
+    /// The list as it stands, to know a conversation gone from it (`ConversationSelection.reconcile`).
+    private var conversationIds: [String] { list?.conversations.map(\.id) ?? [] }
 
     var body: some View {
-        NavigationStack(path: $path) {
-            roster
+        Group {
+            if regular {
+                NavigationSplitView(columnVisibility: $columnVisibility) {
+                    roster
+                } detail: {
+                    beside
+                }
+            } else {
+                NavigationStack(path: $path) {
+                    roster
+                        .navigationDestination(for: ConversationRoute.self) { route in
+                            destination(route)
+                        }
+                }
+            }
         }
         // Named before this screen stood — a tap that launched the app — or after: either way
-        // the conversation it named is the one on top.
+        // the conversation it named is the one shown.
         .onChange(of: opening, initial: true) { _, route in
             guard let route else { return }
-            path = [route]
+            show(route)
             opening = nil
         }
+        // The width changed under the person — an iPad's window made narrower or wider: the
+        // conversation they were in is the one they stay in.
+        .onChange(of: regular) { _, regular in
+            if regular {
+                if let top = path.last { selection.select(top.conversationId, locating: top.locate) }
+                path = []
+            } else {
+                if let choice = selection.choice {
+                    path = [ConversationRoute(conversationId: choice.conversationId, locate: choice.locating)]
+                }
+                selection.clear()
+            }
+        }
+        // Another installation is the one shown: what stood beside the roster was the one before's.
+        .onChange(of: installation?.id) { _, _ in selection.clear() }
+        // A conversation gone from the list — archived, or beyond the page's end — stands beside
+        // the roster no longer.
+        .onChange(of: conversationIds) { _, ids in selection.reconcile(with: ids) }
     }
 
     /// The list, and where it leads: an agent's conversation, with what the box named found.
     private var roster: some View {
-        List {
-            if let installation {
-                needsYou
-                macAsleep
-                agents(installation)
+        Group {
+            if regular {
+                // A line stands as chosen while the conversation beside the roster is one of its
+                // agent's (`chosen`).
+                List(selection: chosen) { rows }
+            } else {
+                List { rows }
             }
         }
         .navigationTitle("LumenBox")
@@ -67,13 +115,66 @@ struct RosterScreen: View {
         .onChange(of: scenePhase) { _, phase in
             if phase == .active { Task { await model.refreshFirstScreen() } }
         }
-        .navigationDestination(for: ConversationRoute.self) { route in
-            destination(route)
+    }
+
+    @ViewBuilder
+    private var rows: some View {
+        if let installation {
+            needsYou
+            macAsleep
+            agents(installation)
         }
     }
 
-    /// A conversation opened from here: the agent's, with its dock finding the item when one was
-    /// named (`INV-2698`).
+    /// The line chosen on the roster (`INV-2688`), by agent: while any of an agent's conversations
+    /// stands beside the roster, its line is the one chosen. A line chosen stands the agent's own
+    /// conversation there. The list choosing nothing — a line let go by its filter — is no choice
+    /// of the person's: what stands, stands.
+    private var chosen: Binding<String?> {
+        Binding(
+            get: {
+                guard let choice = selection.choice else { return nil }
+                return list?.conversations.first { $0.id == choice.conversationId }?.agentId
+            },
+            set: { agentId in
+                guard let agentId,
+                      let main = RosterPresentation.mainConversation(of: agentId, in: list?.conversations ?? []) else { return }
+                selection.select(main.id)
+            }
+        )
+    }
+
+    /// What stands beside the roster (`INV-2688`): the conversation chosen — each choosing of it
+    /// its own showing, keyed by the choice (`ConversationSelection.Choice`), so what it holds is
+    /// never another conversation's. Nothing chosen, or what was chosen gone from the list: where
+    /// to choose from.
+    @ViewBuilder
+    private var beside: some View {
+        if let list, let choice = selection.choice,
+           let conversation = list.conversations.first(where: { $0.id == choice.conversationId }) {
+            AgentConversationScreen(conversation: conversation, list: list, locate: choice.locating, onOpenOthers: openOthers)
+                .id(choice)
+        } else {
+            ContentUnavailableView(
+                "Choose a conversation",
+                systemImage: "bubble.left.and.bubble.right",
+                description: Text("Choose an agent on the left. Its conversation opens here.")
+            )
+        }
+    }
+
+    /// A conversation opened from here (`INV-2688`): beside the roster where there is room for
+    /// both, else pushed on the stack.
+    private func show(_ route: ConversationRoute) {
+        if regular {
+            selection.select(route.conversationId, locating: route.locate)
+        } else {
+            path = [route]
+        }
+    }
+
+    /// A conversation opened from here on the stack: the agent's, with its dock finding the item
+    /// when one was named (`INV-2698`).
     @ViewBuilder
     private func destination(_ route: ConversationRoute) -> some View {
         if let installation {
@@ -95,7 +196,7 @@ struct RosterScreen: View {
         }
         if let installation, entry.installationId == installation.id,
            let conversation = NeedDock.conversation(for: entry.item, in: model.conversations(for: installation).conversations) {
-            path = [ConversationRoute(conversationId: conversation.id, locate: entry.item.id)]
+            show(ConversationRoute(conversationId: conversation.id, locate: entry.item.id))
         } else {
             path = []
             openMatters(entry)
@@ -342,12 +443,18 @@ struct RosterScreen: View {
         }
         .accessibilityElement(children: .combine)
         .accessibilityValue(RosterStatusLine.text(row))
+        .accessibilityIdentifier("roster.agent." + row.agent.id)
         return Group {
             if let conversation = row.mainConversation {
-                NavigationLink(value: ConversationRoute(conversationId: conversation.id, locate: nil)) {
-                    content
+                if regular {
+                    // A tap chooses the line (`chosen`): the agent's own conversation stands
+                    // beside the roster.
+                    content.tag(row.agent.id)
+                } else {
+                    NavigationLink(value: ConversationRoute(conversationId: conversation.id, locate: nil)) {
+                        content
+                    }
                 }
-                .accessibilityIdentifier("roster.agent." + row.agent.id)
             } else {
                 content
             }
@@ -482,6 +589,22 @@ struct RosterNeedsYouBox: View {
 struct ConversationRoute: Hashable {
     let conversationId: String
     let locate: String?
+}
+
+/// Where a task's page sends the conversation its task was asked in (`INV-2688`). Where the roster
+/// has room beside it — an iPad in its regular width — the tabs turn to 对话 and the conversation
+/// stands there, in place of whatever the page had pushed over it; it takes the installation's id
+/// and the conversation's. Nil where there is room only to push it on the page's own stack, as on
+/// a phone — and in a sheet, which is its own place.
+private struct TaskConversationOpeningKey: EnvironmentKey {
+    static let defaultValue: (@MainActor (_ installationId: String, _ conversationId: String) -> Void)? = nil
+}
+
+extension EnvironmentValues {
+    var openTaskConversation: (@MainActor (_ installationId: String, _ conversationId: String) -> Void)? {
+        get { self[TaskConversationOpeningKey.self] }
+        set { self[TaskConversationOpeningKey.self] = newValue }
+    }
 }
 
 /// What the first of a line says it asks of the person, by the item's kind (`INV-2697`).

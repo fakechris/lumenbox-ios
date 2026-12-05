@@ -1231,6 +1231,9 @@ extension View {
                     AgentWorkScreen(work: work, board: board, conversations: list)
                 }
             }
+            // A sheet is its own place: the conversation a task's page names opens in it, pushed
+            // on the sheet's stack, as on a phone (`INV-2688`).
+            .environment(\.openTaskConversation, nil)
         }
         .sheet(item: preview) { file in
             DeliverablePreviewSheet(file: file)
