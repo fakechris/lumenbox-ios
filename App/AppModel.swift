@@ -218,11 +218,16 @@ final class AppModel {
         // list was read (`INV-2664`).
         let connectionId = connection.id
         flow.onCountChange = { [weak self] count in self?.needsYouCountChanged(connectionId, count) }
+        flow.onAnswered = { [weak self] at in self?.answered?(at) }
         // Every inbox made here is counted across installations (`needsYouBox`), so it is read whole.
         flow.readsBehindFirstPage = true
         inboxes[key] = flow
         return flow
     }
+
+    /// Told, with the time, when an answer of the person's went through here — in `Needs you`, a
+    /// conversation's dock, or a task's page — for the tabs to count loop ① on this phone (`INV-2701`).
+    var answered: (@MainActor (_ at: Date) -> Void)?
 
     /// What waits in an installation changed count: the list of installations shows the new number,
     /// and the personal Mac's own word on it follows, so its screens do too.
@@ -286,8 +291,28 @@ final class AppModel {
         if let flow = boards[key] { return flow }
         forgetStaleFlows(for: connection, keeping: key)
         let flow = BoardFlow(connectionId: connection.id, store: store, transportProvider: streamingTransport(for: connection))
+        flow.onDecided = { [weak self] at in self?.answered?(at) }
         boards[key] = flow
         return flow
+    }
+
+    /// How an organisation's server answers this phone now (`INV-2701`): its device list asked for,
+    /// and what that ended in — nothing thrown is reached, nothing that reached anything is the
+    /// network's, a credential no longer taken is the sign-in's (`InstallationStanding.of`).
+    func standing(of connection: InstallationConnection) async -> InstallationStanding {
+        do {
+            _ = try await session(for: connection).devices()
+            return .connected(.server)
+        } catch {
+            return InstallationStanding.of(error)
+        }
+    }
+
+    /// Where the installation's changes were read to (`durableSeq`), kept for the next launch;
+    /// nil with nothing read yet.
+    func syncPosition(of connection: InstallationConnection) -> Int64? {
+        guard let offline = try? store.offlineStore(forConnectionId: connection.id) else { return nil }
+        return (try? offline.durableSeq()) ?? nil
     }
 
     /// The installation the screens show (`INV-2697`): the one chosen last, while it is still on
