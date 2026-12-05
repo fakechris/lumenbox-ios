@@ -124,6 +124,212 @@ struct BoardScreen: View {
     }
 }
 
+/// The installation's tasks (`INV-2700`): as a list — what the person owes first of all, or
+/// everything, by an agent when one is named — or as the board, a column per state. The state is
+/// the contract's six and what is owed is `waitsOnMe`; the page's stage, read from the two
+/// together, is not worked out here.
+struct TasksScreen: View {
+    enum Shown: Hashable {
+        case list
+        case board
+    }
+
+    let flow: BoardFlow
+    let conversations: ConversationsFlow
+    /// The list or the board: the person's choice, kept while the tabs stand — and where a tapped
+    /// banner about a work that ended asks to land (`INV-2687`).
+    @Binding var shown: Shown
+    @State private var scope: TaskList.Scope = .owesMe
+    /// Nil for every agent.
+    @State private var agent: String?
+    @State private var readingMore = false
+
+    private var rows: [Work] { TaskList.shown(flow.work, scope: scope, agentId: agent) }
+
+    /// The agents with work in the list, each once, in the order the work names them.
+    /// Why no task could be read, when none were: the reading failed, or the board was read and
+    /// the tasks were not.
+    private var workProblem: InstallationProblem? {
+        if case .failed(let problem) = flow.phase { return problem }
+        return flow.lastProblem
+    }
+
+    private var agents: [(id: String, name: String)] {
+        var seen: Set<String> = []
+        return flow.work.compactMap { piece in
+            guard let id = piece.agentId, !seen.contains(id) else { return nil }
+            seen.insert(id)
+            return (id, piece.agentName ?? id)
+        }
+    }
+
+    var body: some View {
+        Group {
+            switch shown {
+            case .list: list
+            case .board: BoardScreen(flow: flow, conversations: conversations)
+            }
+        }
+        .toolbar {
+            ToolbarItem(placement: .topBarLeading) {
+                Picker("How tasks are shown", selection: $shown) {
+                    Text("List").tag(Shown.list)
+                    Text("Board").tag(Shown.board)
+                }
+                .pickerStyle(.segmented)
+                .accessibilityIdentifier("tasks.shown")
+            }
+        }
+    }
+
+    private var list: some View {
+        List {
+            Section {
+                Picker("Which tasks", selection: $scope) {
+                    Text("Owes me").tag(TaskList.Scope.owesMe)
+                    Text("All").tag(TaskList.Scope.all)
+                }
+                .pickerStyle(.segmented)
+                .accessibilityIdentifier("tasks.scope")
+                Menu {
+                    Button("Every agent") { agent = nil }
+                    ForEach(agents, id: \.id) { known in
+                        Button(known.name) { agent = known.id }
+                    }
+                } label: {
+                    LabeledContent("Agent") {
+                        Text(agents.first { $0.id == agent }?.name ?? String(localized: "Every agent"))
+                    }
+                }
+                .accessibilityIdentifier("tasks.agent")
+            }
+            ForEach(rows) { piece in
+                NavigationLink {
+                    WorkScreen(work: piece, board: flow, conversations: conversations)
+                } label: {
+                    TaskRow(work: piece)
+                }
+            }
+            // What came before is on the next page — also when nothing on this one is shown.
+            if flow.nextCursor != nil, flow.phase == .ready {
+                Section {
+                    Button {
+                        Task {
+                            readingMore = true
+                            await flow.loadMore()
+                            readingMore = false
+                        }
+                    } label: {
+                        HStack {
+                            Text("Load more")
+                            Spacer()
+                            if readingMore { ProgressView() }
+                        }
+                    }
+                    .disabled(readingMore)
+                } footer: {
+                    if rows.isEmpty {
+                        Text("Nothing on this page is shown. More may be on the next.")
+                    } else {
+                        Text("What came before is on the next page.")
+                    }
+                }
+            }
+        }
+        .overlay {
+            // Only once every page is in: nothing shown yet may be on the next.
+            if rows.isEmpty, flow.nextCursor == nil {
+                if flow.work.isEmpty, let problem = workProblem {
+                    ContentUnavailableView {
+                        Label("Could not read the tasks", systemImage: "exclamationmark.rectangle")
+                    } description: {
+                        problem.message
+                    } actions: {
+                        Button("Try again") { Task { await flow.load() } }
+                            .buttonStyle(.borderedProminent)
+                    }
+                } else if flow.work.isEmpty, flow.phase != .ready {
+                    ProgressView()
+                } else {
+                    ContentUnavailableView(
+                        scope == .owesMe ? "No task waits on you." : "There are no tasks.",
+                        systemImage: "checkmark.circle"
+                    )
+                }
+            }
+        }
+        .navigationTitle("Tasks")
+        .navigationBarTitleDisplayMode(.inline)
+        .task { await flow.load() }
+        .refreshable { await flow.load() }
+    }
+}
+
+/// The contract's words for a task, in the person's language: its six states, and what the person
+/// owes on it.
+enum TaskWords {
+    static func state(_ state: OpenEnum<WorkState>) -> String {
+        switch state {
+        case .known(.open): String(localized: "Open")
+        case .known(.doing): String(localized: "In progress")
+        case .known(.blocked): String(localized: "Blocked")
+        case .known(.review): String(localized: "In review")
+        case .known(.done): String(localized: "Done")
+        case .known(.dropped): String(localized: "Dropped")
+        case .other(let raw): raw
+        }
+    }
+
+    /// What the person owes, to follow "Owes you:"; nil when nothing is owed or the kind is one
+    /// this app was not built with, whose name comes as it came.
+    static func owed(_ kind: OpenEnum<Work.WaitKind>?) -> String? {
+        guard let kind else { return nil }
+        return switch kind {
+        case .known(.question): String(localized: "an answer")
+        case .known(.review): String(localized: "a review")
+        case .known(.closeProposal): String(localized: "whether to finish")
+        case .known(.reauthorize): String(localized: "authorization again")
+        case .known(.flagged): String(localized: "a look")
+        case .known(.nudged): String(localized: "an answer again")
+        case .known(.waiting): String(localized: "you")
+        case .other(let raw): raw
+        }
+    }
+
+    static func owed(_ piece: Work) -> String? {
+        piece.waitsOnMe ? owed(piece.waitKind) : nil
+    }
+}
+
+/// One task as a row: what it is, how it stands, whose it is, when it is due, and what the person
+/// owes on it.
+struct TaskRow: View {
+    let work: Work
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 3) {
+            Text(work.title)
+                .font(.headline)
+            HStack(spacing: 6) {
+                Text(TaskWords.state(work.state))
+                if let agent = work.agentName {
+                    Text(agent)
+                }
+                if let due = work.due {
+                    Label(due, systemImage: "clock")
+                }
+            }
+            .font(.caption)
+            .foregroundStyle(.secondary)
+            if let owed = TaskWords.owed(work) {
+                Text(L10n.format("Owes you: %@", owed))
+                    .font(.caption)
+                    .foregroundStyle(.tint)
+            }
+        }
+    }
+}
+
 /// A task on the stack of 事, named by its id: where a tapped banner about one goes (`INV-2687`).
 struct TaskRoute: Hashable {
     let installationId: String
@@ -180,26 +386,63 @@ struct WorkScreen: View {
     @State private var opening: String?
     @State private var preview: PreparedPreviewFile?
     @State private var problem: InstallationProblem?
+    /// The note said with a decision, and the decision under way: nil, a put-off with its time, or a stop being confirmed.
+    @State private var note = ""
+    @State private var puttingOff = false
+    @State private var until = Date().addingTimeInterval(24 * 60 * 60)
+    @State private var confirmingStop = false
+    /// Why the last decision from here did not go through, and — taken all the same — why the
+    /// task could not be read again after it.
+    @State private var decisionProblem: InstallationProblem?
+    @State private var refreshProblem: InstallationProblem?
+    @Environment(\.dismiss) private var dismiss
+    /// The work made for this task's, nil until read or when it could not be (`familyFailed`).
+    @State private var family: [Work]?
+    /// Where the rest of it is, when the bound stopped the reading short of the end.
+    @State private var familyMore: String?
+    @State private var familyFailed = false
+    @State private var readingMore = false
+    @State private var familyMoreFailed = false
+    /// The device's access was removed: nothing of the task is the person's to see while the page
+    /// goes (`BoardFlow.emptied`).
+    @State private var emptied = false
 
     private var shown: Work { current ?? work }
+    private var deciding: Bool { board.deciding == work.id }
 
     var body: some View {
         List {
-            Section {
-                LabeledContent("State") { Text(shown.state.rawValue) }
-                if let agent = shown.agentName {
-                    LabeledContent("Agent") { Text(agent) }
-                }
-                if let due = shown.due {
-                    LabeledContent("Due") { Text(due) }
-                }
-                if shown.waitsOnMe {
-                    Label("This waits on you.", systemImage: "hand.raised")
-                }
-                if let conversation = shown.conversationId {
-                    NavigationLink("Open the conversation") {
-                        ConversationScreen(flow: conversations.conversation(conversation), list: conversations)
-                    }
+            if emptied {
+                Text("This device no longer has access to the organisation.")
+            } else {
+                page
+            }
+        }
+        .navigationTitle(emptied ? "" : shown.title)
+        .navigationBarTitleDisplayMode(.inline)
+        .onChange(of: board.phase, initial: true) { _, phase in
+            // What this page holds — the task, what was made for it, what happened to it — is not
+            // the person's to see any more: the board is emptied, and the page goes with it.
+            if case .failed(.accessRemoved) = phase {
+                family = nil
+                emptied = true
+                dismiss()
+            }
+        }
+    }
+
+    private var page: some View {
+        Group {
+            standing
+            if case .known(let state) = shown.state, !state.isFinished {
+                decisions
+            } else if decisionProblem != nil || refreshProblem != nil {
+                // Finished — by the decision, or before it — and what did not go through is said
+                // all the same: the server's refusal for one.
+                Section {
+                    problemsAfterTheDecision
+                } footer: {
+                    Text("A decision is final: a stopped task is dropped, and nothing is taken back.")
                 }
             }
             if let summary = shown.summary, !summary.isEmpty {
@@ -245,9 +488,9 @@ struct WorkScreen: View {
                         .foregroundStyle(.secondary)
                 }
             }
+            breakdown
+            history
         }
-        .navigationTitle(shown.title)
-        .navigationBarTitleDisplayMode(.inline)
         // The board's record takes the page's place only where it says a later moment than the one
         // the page was opened with — the board's list may hold an older one than the roster gave —
         // and where it says the same one, each fills the other in (`AgentWork.reconciled`).
@@ -255,9 +498,19 @@ struct WorkScreen: View {
             guard let read = await board.card(work.id) else { return }
             current = AgentWork.reconciled(work, with: read)
         }
+        .task(id: shown.id) { await board.loadHistory(of: work.id) }
+        .task(id: shown.topLevelId) { await readFamily() }
         .sheet(item: $preview) { file in
             QuickLookPreview(file: file)
                 .ignoresSafeArea()
+        }
+        // A stop drops the task and cannot be taken back: confirmed first.
+        .confirmationDialog("Stop this task?", isPresented: $confirmingStop, titleVisibility: .visible) {
+            Button("Stop", role: .destructive) {
+                Task { await decide(.stop) }
+            }
+        } message: {
+            Text("It is dropped, and what runs for it is cancelled.")
         }
         .alert(
             "Could not open it",
@@ -267,6 +520,238 @@ struct WorkScreen: View {
             Button("OK", role: .cancel) {}
         } message: { problem in
             problem.message
+        }
+    }
+
+    /// How the task stands: its state, what the person owes on it, whose it is — a tap on the agent
+    /// goes back to the conversation it was asked in — and when it is due.
+    @ViewBuilder
+    private var standing: some View {
+        Section {
+            LabeledContent("State") { Text(TaskWords.state(shown.state)) }
+            if let owed = TaskWords.owed(shown) {
+                Label(L10n.format("Owes you: %@", owed), systemImage: "hand.raised")
+            }
+            if let agent = shown.agentName {
+                if let conversation = shown.conversationId {
+                    NavigationLink {
+                        ConversationScreen(flow: conversations.conversation(conversation), list: conversations)
+                    } label: {
+                        LabeledContent("Agent") { Text(agent) }
+                    }
+                    .accessibilityIdentifier("task.conversation")
+                } else {
+                    LabeledContent("Agent") { Text(agent) }
+                }
+            }
+            if let due = shown.due {
+                LabeledContent("Due") { Text(due) }
+            }
+        }
+    }
+
+    /// What to do about it, decided here (`POST /work/{id}/decisions`): counted as done, kept
+    /// open, put off until a time, or stopped. A stop is confirmed first: it drops the task, and
+    /// there is no taking a decision back. The server's refusal is said as the server said it —
+    /// `decision-refused` when something runs for it that cannot be stopped from here.
+    @ViewBuilder
+    private var decisions: some View {
+        Section {
+            TextField("A note, if any", text: $note, axis: .vertical)
+                .lineLimit(1...3)
+            Button {
+                Task { await decide(.done) }
+            } label: {
+                Label("Count as done", systemImage: "checkmark.circle")
+            }
+            .disabled(deciding)
+            Button {
+                Task { await decide(.keepOpen) }
+            } label: {
+                Label("Keep open", systemImage: "arrow.uturn.backward")
+            }
+            .disabled(deciding)
+            Button {
+                puttingOff.toggle()
+            } label: {
+                Label("Put off…", systemImage: "clock")
+            }
+            .disabled(deciding)
+            if puttingOff {
+                DatePicker("Ask again", selection: $until, in: Date()..., displayedComponents: [.date, .hourAndMinute])
+                Button {
+                    Task { await decide(.putOff) }
+                } label: {
+                    Label("Ask again then", systemImage: "clock.arrow.circlepath")
+                }
+                .disabled(deciding)
+            }
+            Button("Stop", role: .destructive) { confirmingStop = true }
+                .disabled(deciding)
+            if deciding {
+                ProgressView()
+            }
+            problemsAfterTheDecision
+        } footer: {
+            Text("A decision is final: a stopped task is dropped, and nothing is taken back.")
+        }
+    }
+
+    /// What did not go through with the last decision: the server's refusal, and — taken all the
+    /// same — why the task could not be read again after it.
+    @ViewBuilder
+    private var problemsAfterTheDecision: some View {
+        if let decisionProblem {
+            decisionProblem.message
+                .font(.footnote)
+                .foregroundStyle(.red)
+        }
+        if let refreshProblem {
+            Text("The task could not be read again after the decision.")
+                .font(.footnote)
+                .foregroundStyle(.secondary)
+            refreshProblem.message
+                .font(.footnote)
+                .foregroundStyle(.secondary)
+            Button("Try again") { Task { await readAgain() } }
+                .disabled(deciding)
+        }
+    }
+
+    /// What was made for the task (`GET /work?topLevelId=`), each under the work it was made for —
+    /// and on a subtask's page the top-level task first, all under it (`WorkTree.shown`). When
+    /// the reading was stopped at its bound, what is left out is said, and read on from here.
+    @ViewBuilder
+    private var breakdown: some View {
+        if let family {
+            let tree = family.first(where: { $0.id == shown.topLevelId }).map { WorkTree.of(root: $0, family: family) }
+            if tree?.children.isEmpty == false || familyMore != nil {
+                Section {
+                    if let tree, !tree.children.isEmpty {
+                        WorkTreeRows(nodes: WorkTree.shown(on: shown, tree: tree), depth: 0, board: board, conversations: conversations)
+                    }
+                    if familyMore != nil {
+                        Text("Some of it is not shown yet.")
+                            .font(.footnote)
+                            .foregroundStyle(.secondary)
+                        if familyMoreFailed {
+                            Text("Could not read the rest of what was made for this task.")
+                                .font(.footnote)
+                                .foregroundStyle(.secondary)
+                        }
+                        Button("Read more") { Task { await readMoreFamily() } }
+                            .disabled(readingMore)
+                    }
+                } header: {
+                    // The page is the top-level task's own: what was made for it. A subtask's: the
+                    // top-level task is the first row, all under it, and is named.
+                    if let tree, !WorkTree.isTheTop(shown, of: tree) {
+                        Text(L10n.format("Made for %@", tree.work.title))
+                    } else {
+                        Text("Made for this task")
+                    }
+                }
+            }
+        } else if familyFailed {
+            Section {
+                Text("Could not read what was made for this task.")
+                    .foregroundStyle(.secondary)
+                Button("Try again") { Task { await readFamily() } }
+            }
+        }
+    }
+
+    /// What happened to it, oldest first (`GET /work/{id}/history`).
+    @ViewBuilder
+    private var history: some View {
+        Section("History") {
+            if let changes = board.history[shown.id] {
+                ForEach(Array(changes.enumerated()), id: \.offset) { _, change in
+                    HistoryRow(change: change)
+                }
+                if changes.isEmpty {
+                    Text("Nothing yet.")
+                        .foregroundStyle(.secondary)
+                }
+                if board.historyCursor[shown.id] != nil {
+                    // Oldest first: what is left out is the latest.
+                    Text("The latest changes are not shown yet.")
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
+                    Button("Read more") { Task { await board.loadMoreHistory(of: shown.id) } }
+                }
+                if let failure = board.historyProblems[shown.id] {
+                    // What was read stays, and what did not is said beside it: the latest changes
+                    // after a decision, or the pages behind the bound.
+                    failure.message
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
+                    if board.historyCursor[shown.id] == nil {
+                        Button("Try again") { Task { await board.loadHistory(of: shown.id) } }
+                    }
+                }
+            } else if let failure = board.historyProblems[shown.id] {
+                failure.message
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+                Button("Try again") { Task { await board.loadHistory(of: shown.id) } }
+            } else {
+                ProgressView()
+            }
+        }
+    }
+
+    private func decide(_ decision: WorkDecision.Decision) async {
+        let went = await board.decide(
+            shown,
+            decision,
+            until: decision == .putOff ? until : nil,
+            note: note.isEmpty ? nil : note
+        )
+        decisionProblem = board.lastDecisionProblem
+        // What was held said the state before: the card was read again with the decision, and so
+        // is what happened to it — whether the decision went through or was refused.
+        current = await board.card(work.id)
+        refreshProblem = board.lastRefreshProblem
+        await board.loadHistory(of: work.id)
+        if went {
+            puttingOff = false
+            ChatHaptics.success()
+        } else {
+            ChatHaptics.failure()
+        }
+    }
+
+    /// The card once more, without the decision again: it may have been taken though the card
+    /// could not be read after it.
+    private func readAgain() async {
+        current = await board.refresh(work.id)
+        refreshProblem = board.lastRefreshProblem
+    }
+
+    private func readFamily() async {
+        if let read = await board.family(of: shown) {
+            family = read.work
+            familyMore = read.more
+            familyMoreFailed = false
+            familyFailed = false
+        } else {
+            familyFailed = true
+        }
+    }
+
+    /// The rest of it, from where the reading stopped: added to what is there, each once.
+    private func readMoreFamily() async {
+        guard let familyMore, !readingMore else { return }
+        readingMore = true
+        defer { readingMore = false }
+        if let read = await board.family(of: shown, from: familyMore) {
+            let known = Set(family?.map(\.id) ?? [])
+            family = (family ?? []) + read.work.filter { !known.contains($0.id) }
+            self.familyMore = read.more
+            familyMoreFailed = false
+        } else {
+            familyMoreFailed = true
         }
     }
 
@@ -284,6 +769,74 @@ struct WorkScreen: View {
         } catch {
             problem = .unexpected
         }
+    }
+}
+
+/// Tasks under the work that made them, each a row leading to its page, indented by its depth.
+struct WorkTreeRows: View {
+    let nodes: [WorkTree.Node]
+    let depth: Int
+    let board: BoardFlow
+    let conversations: ConversationsFlow
+
+    var body: some View {
+        ForEach(nodes) { node in
+            NavigationLink {
+                WorkScreen(work: node.work, board: board, conversations: conversations)
+            } label: {
+                TaskRow(work: node.work)
+            }
+            .padding(.leading, CGFloat(depth) * 18)
+            if !node.children.isEmpty {
+                WorkTreeRows(nodes: node.children, depth: depth + 1, board: board, conversations: conversations)
+            }
+        }
+    }
+}
+
+/// One line of a task's history: who changed it, when, and what changed.
+struct HistoryRow: View {
+    let change: WorkChange
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 2) {
+            HStack(alignment: .firstTextBaseline) {
+                Text(who)
+                    .font(.subheadline.weight(.medium))
+                Spacer()
+                Text(when)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+            if let state = change.state {
+                Text(L10n.format("Moved to %@", TaskWords.state(state)))
+                    .font(.subheadline)
+            }
+            if change.agentId != nil {
+                Text("Handed to another agent")
+                    .font(.subheadline)
+            }
+            if let note = change.note, !note.isEmpty {
+                Text(note)
+                    .font(.subheadline)
+                    .foregroundStyle(.secondary)
+            }
+        }
+    }
+
+    /// Who: by name when the record has one, else by what they are.
+    private var who: String {
+        if let name = change.byName, !name.isEmpty { return name }
+        return switch change.byKind {
+        case .known(.person): String(localized: "Someone")
+        case .known(.agent): String(localized: "An agent")
+        case .known(.system), .other: String(localized: "The installation")
+        }
+    }
+
+    private var when: String {
+        guard let date = APITime.parse(change.at) else { return change.at }
+        return date.formatted(.relative(presentation: .named))
     }
 }
 

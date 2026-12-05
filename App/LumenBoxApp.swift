@@ -77,6 +77,8 @@ struct MainTabsView: View {
     @State private var conversationOpening: ConversationRoute?
     /// A task a tapped banner goes to, pushed onto the matters stack.
     @State private var taskOpening: TaskRoute?
+    /// The tasks as the list or as the board: the person's choice, kept while the tabs stand.
+    @State private var tasksShown: TasksScreen.Shown = .list
     /// The tab was turned to 事 for a tapped banner to land: its own rule — what waits, when it is
     /// turned to — does not apply to that turn.
     @State private var tabTurnedForARoute = false
@@ -260,6 +262,10 @@ struct MainTabsView: View {
                     segment: $matters,
                     locating: $locating,
                     openingTask: $taskOpening,
+                    tasksShown: $tasksShown,
+                    openConversation: { installationId, conversationId, itemId in
+                        land(.conversation(installationId: installationId, conversationId: conversationId, itemId: itemId))
+                    },
                     pushDelegate: pushDelegate
                 )
             }
@@ -369,10 +375,13 @@ struct MainTabsView: View {
             break
         case .board(let installationId):
             model.selectInstallation(installationId)
+            // A work that ended: the board, whatever the person last looked at.
+            tasksShown = .board
             turnToMatters(.tasks)
         case .task(let installationId, let workId):
             model.selectInstallation(installationId)
             taskOpening = TaskRoute(installationId: installationId, workId: workId)
+            tasksShown = .list
             turnToMatters(.tasks)
         case .conversation(let installationId, let conversationId, let itemId):
             model.selectInstallation(installationId)

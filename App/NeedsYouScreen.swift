@@ -31,15 +31,28 @@ import LumenBoxContract
 import SwiftUI
 
 /// What waits on the person, and their answers (`docs/106 §4.2`, `docs/110 §1`, `§4`): each item
-/// as a card with what may be done with it from a phone. One installation's inbox, or every
-/// installation's counted together (`INV-2697`) — each item then says where it waits. The order is
-/// the one every list of what waits reads (`NeedsYouOrdering`), the box on the first screen
-/// included. Everything shown here is a flow's; what it says is `App/Localizable.xcstrings`.
+/// as a card with what may be done with it from a phone, in the five groups the Mac's page reads
+/// them in (`NeedsYouGroup`, `INV-2700`). One installation's inbox, or every installation's counted
+/// together (`INV-2697`) — each item then says where it waits. The order is the one every list of
+/// what waits reads (`NeedsYouOrdering`), the box on the first screen included. Everything shown
+/// here is a flow's; what it says is `App/Localizable.xcstrings`.
 struct NeedsYouScreen: View {
     /// One per installation when there are several; one otherwise.
     let sources: [NeedsYouSource]
     /// The item to find and mark, when one was named; let go once it has been marked.
     @Binding var locating: NeedsYouLocate?
+    /// An installation's conversations, as this phone holds them: where an item's answer goes
+    /// decides where its row goes (`NeedsYouOpening`).
+    let conversations: (NeedsYouSource) -> [Conversation]
+    /// The same, read first when they are not at hand. The list is every installation's, and only
+    /// the installation shown has its conversations read by the first screen.
+    let ensureConversations: (NeedsYouSource) async -> Void
+    /// A row was tapped for an item settled in a conversation: the person is taken there, and the
+    /// conversation's dock finds the item.
+    let openConversation: (_ installationId: String, _ conversationId: String, _ itemId: String) -> Void
+    /// A row was tapped for an item about a task with no conversation to stand in: the task's page
+    /// is opened.
+    let openTask: (_ installationId: String, _ workId: String) -> Void
 
     /// An editor, and the item and the inbox it is for.
     struct Editing: Identifiable {
@@ -58,6 +71,9 @@ struct NeedsYouScreen: View {
     @State private var problemShown = false
     @State private var readingMore = false
     @State private var queuedFelt = 0
+    /// The items opened in place — settled nowhere else, they show what they hold and their buttons
+    /// once tapped.
+    @State private var expanded: Set<String> = []
     /// When the mark goes. A later target of the mark cancels the time set for the one before.
     @State private var markTimer: Task<Void, Never>?
 
@@ -89,6 +105,12 @@ struct NeedsYouScreen: View {
                 queuedFelt = flows.reduce(0) { $0 + $1.queued }
                 await load()
                 keepTheMark()
+                // Where a row goes depends on it; nothing is waited on for the list itself. One
+                // after another: the sources and the way to ask them are the main actor's own,
+                // and do not cross to a task of their own (`swiftc -typecheck`, Swift 6).
+                for source in sources {
+                    await ensureConversations(source)
+                }
             }
             .refreshable { await load() }
             .onChange(of: locating) { _, _ in keepTheMark() }
@@ -241,17 +263,70 @@ struct NeedsYouScreen: View {
 
     @ViewBuilder
     private var cards: some View {
-        ForEach(box.entries) { entry in
-            if let source = source(of: entry) {
-                InboxItemCard(
-                    item: entry.item,
-                    flow: source.flow,
-                    open: open,
-                    installationName: one == nil ? entry.installationName : nil,
-                    readOnly: source.readOnly
-                )
-                .id(entry.id)
-                .listRowBackground(located == entry.id ? Color.accentColor.opacity(0.14) : nil)
+        ForEach(NeedsYouGroup.grouped(box.entries, item: \.item), id: \.group) { section in
+            heading(section.group)
+            ForEach(section.rows) { entry in
+                if let source = source(of: entry) {
+                    InboxItemCard(
+                        item: entry.item,
+                        flow: source.flow,
+                        open: open,
+                        opening: NeedsYouOpening.of(entry.item, in: conversations(source)),
+                        tap: { tap(entry, in: source) },
+                        installationName: one == nil ? entry.installationName : nil,
+                        readOnly: source.readOnly,
+                        expanded: expanded.contains(entry.id)
+                    )
+                    .id(entry.id)
+                    .listRowBackground(located == entry.id ? Color.accentColor.opacity(0.14) : nil)
+                }
+            }
+        }
+    }
+
+    /// The name of a group of what waits, as the Mac's page names it — the only thing between its
+    /// rows and the last group's.
+    private func heading(_ group: NeedsYouGroup) -> some View {
+        Section {
+            Text(Self.name(of: group))
+                .font(.subheadline.weight(.semibold))
+                .foregroundStyle(.secondary)
+                .listRowBackground(Color.clear)
+                .listSectionSeparator(.hidden)
+        }
+    }
+
+    private static func name(of group: NeedsYouGroup) -> String {
+        switch group {
+        case .answer: String(localized: "Waiting for your answer")
+        case .approve: String(localized: "Waiting for your approval")
+        case .review: String(localized: "Ready for your review")
+        case .stuck: String(localized: "Stuck")
+        case .other: String(localized: "Other things to handle")
+        }
+    }
+
+    /// A row was tapped: it goes where its item is settled (`NeedsYouOpening`), or opens where it
+    /// lies when it is settled nowhere else. Where it is settled is asked once the installation's
+    /// conversations are at hand — an item is not opened in its row for their not having been read.
+    private func tap(_ entry: NeedsYouBox.Entry, in source: NeedsYouSource) {
+        Task {
+            await ensureConversations(source)
+            open(entry, in: source)
+        }
+    }
+
+    private func open(_ entry: NeedsYouBox.Entry, in source: NeedsYouSource) {
+        switch NeedsYouOpening.of(entry.item, in: conversations(source)) {
+        case .conversation(let conversationId):
+            openConversation(entry.installationId, conversationId, entry.item.id)
+        case .task(let workId):
+            openTask(entry.installationId, workId)
+        case .here:
+            if expanded.contains(entry.id) {
+                expanded.remove(entry.id)
+            } else {
+                expanded.insert(entry.id)
             }
         }
     }
@@ -333,53 +408,99 @@ extension InboxFlow.Phase {
     }
 }
 
-/// One item: what it is, and what may be done with it from here.
+/// One item: what it is, and what may be done with it from here (`INV-2700`). Its first row goes
+/// where the item is settled — the conversation whose dock holds it, or its task's page — or opens
+/// the item in its place when it is settled nowhere else. What may be done is what the item offers
+/// (`NeedDock.offers`), never what its kind alone would; offered nothing, there is nothing to
+/// press, and the item says what its own `title` and `detail` say.
 struct InboxItemCard: View {
     let item: InboxItem
     let flow: InboxFlow
     let open: (NeedsYouScreen.Editor, InboxItem, InboxFlow) -> Void
+    /// Where the first row goes when tapped.
+    let opening: NeedsYouOpening
+    let tap: () -> Void
     /// Where it waits, when more than one installation's items are in the list.
     var installationName: String? = nil
     /// Nothing can be asked of the installation now: shown as it stands, with nothing to answer.
     var readOnly = false
+    /// Opened in place: an item settled nowhere else shows what it holds and its buttons only once
+    /// tapped.
+    var expanded = false
 
     /// While any answer is under way: one at a time, so no other takes over its place.
     private var busy: Bool { flow.answering != nil }
+    /// What may be done with it here, each only when the item offers it.
+    private var offers: [NeedDock.Offer] { NeedDock.offers(of: item) }
+    private var inPlace: Bool { opening == .here }
+    /// What it holds and its buttons are shown; shut only for an item answered in its row, until tapped.
+    private var opened: Bool { !inPlace || expanded }
 
     private var prompt: String { String(localized: "Allow this action") }
     private var sendPrompt: String { String(localized: "Send this message") }
 
     var body: some View {
         Section {
-            VStack(alignment: .leading, spacing: 6) {
-                header
+            firstRow
+            if opened {
                 InboxItemBody(item: item)
                 if busy { ProgressView().padding(.top, 4) }
+                if !readOnly { buttons }
             }
-            if !readOnly { actions }
         }
     }
 
-    @ViewBuilder
-    private var header: some View {
-        Text(item.title)
-            .font(.headline)
-        Text(item.detail)
-        if let agent = item.agentName {
-            Text(L10n.format("Agent: %@", agent))
-                .font(.caption)
-                .foregroundStyle(.secondary)
+    /// The row: what it asks, of what, and what is worth knowing before — the item's own words.
+    private var firstRow: some View {
+        Button(action: tap) {
+            HStack(alignment: .top, spacing: 8) {
+                VStack(alignment: .leading, spacing: 6) {
+                    HStack(alignment: .firstTextBaseline, spacing: 6) {
+                        if let asking = NeedsYouVerb.firstWords(of: item) {
+                            Text(asking)
+                                .font(.subheadline.weight(.semibold))
+                                .foregroundStyle(.secondary)
+                        }
+                        Text(item.title)
+                            .font(.headline)
+                            .foregroundStyle(.primary)
+                        if item.stepUpRequired {
+                            Image(systemName: "lock")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                                .accessibilityLabel("Needs you to confirm it is you")
+                        }
+                    }
+                    Text(item.detail)
+                        .foregroundStyle(.primary)
+                    HStack(spacing: 8) {
+                        if let agent = item.agentName {
+                            Text(L10n.format("Agent: %@", agent))
+                        }
+                        if let installationName {
+                            Text(installationName)
+                        }
+                        if let deadline = item.deadline {
+                            Label(L10n.format("Until %@", Self.when(deadline)), systemImage: "clock")
+                        }
+                    }
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                }
+                Spacer(minLength: 0)
+                // A way onward — or, for an item answered in its row, the way to open it. Something
+                // only to know, offered nothing, has neither.
+                if !inPlace || !offers.isEmpty {
+                    Image(systemName: inPlace ? "chevron.down" : "chevron.right")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(.tertiary)
+                        .padding(.top, 4)
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .contentShape(Rectangle())
         }
-        if let installationName {
-            Text(installationName)
-                .font(.caption)
-                .foregroundStyle(.secondary)
-        }
-        if let deadline = item.deadline {
-            Label(L10n.format("Until %@", Self.when(deadline)), systemImage: "clock")
-                .font(.caption)
-                .foregroundStyle(.secondary)
-        }
+        .buttonStyle(.plain)
     }
 }
 
@@ -424,137 +545,73 @@ struct InboxItemBody: View {
             if let proposal = item.closeProposal {
                 Text(proposal.reason)
             }
-        case .other:
-            EmptyView()
-        default:
+        case .other, .known:
+            // The title and detail say it: the server's words, in the person's language.
             EmptyView()
         }
     }
 }
 
 extension InboxItemCard {
-    /// What may be done with it here, each only when the item offers it.
+    /// What may be done with it here, each for what the item offers and in the order it offers it.
     @ViewBuilder
-    private var actions: some View {
-        approvalButtons
-        if item.allows(.deny) {
-            Button("Refuse…", role: .destructive) { open(.denyReason, item, flow) }
-                .disabled(busy)
-        }
-        answerButtons
-        draftButtons
-        secretButtons
-        ForEach(workDecisions, id: \.self) { decision in
-            Button(Self.title(of: decision)) { open(.work, item, flow) }
-                .disabled(busy)
-        }
-        guidance
-    }
-
-    @ViewBuilder
-    private var approvalButtons: some View {
-        if item.allows(.allow), let scopes = item.approval?.scopes {
-            let symbol = item.stepUpRequired ? "faceid" : "checkmark.circle"
-            if scopes.contains(.known(.once)) {
+    private var buttons: some View {
+        ForEach(offers) { offer in
+            switch offer {
+            case .allow(let scope):
                 Button {
-                    Task { await flow.allow(item, scope: .once, prompt: prompt) }
+                    Task { await flow.allow(item, scope: scope, prompt: prompt) }
                 } label: {
-                    Label("Allow once", systemImage: symbol)
+                    Label(Self.name(of: scope), systemImage: item.stepUpRequired ? "faceid" : "checkmark.circle")
                 }
                 .disabled(busy)
-            }
-            if scopes.contains(.known(.session)) {
-                Button {
-                    Task { await flow.allow(item, scope: .session, prompt: prompt) }
-                } label: {
-                    Label("Allow for this session", systemImage: symbol)
-                }
-                .disabled(busy)
-            }
-        }
-    }
-
-    @ViewBuilder
-    private var answerButtons: some View {
-        if item.allows(.answer) {
-            ForEach(item.question?.options ?? [], id: \.self) { option in
+            case .refuse:
+                Button("Refuse…", role: .destructive) { open(.denyReason, item, flow) }
+                    .disabled(busy)
+            case .option(let option):
                 Button(option) {
                     Task { await flow.answer(item, with: option) }
                 }
                 .disabled(busy)
-            }
-            Button("Answer…") { open(.answer, item, flow) }
+            case .answer:
+                Button("Answer…") { open(.answer, item, flow) }
+                    .disabled(busy)
+            case .send:
+                Button {
+                    Task { await flow.sendDraft(item, prompt: sendPrompt) }
+                } label: {
+                    Label("Send", systemImage: "faceid")
+                }
                 .disabled(busy)
-        }
-    }
-
-    @ViewBuilder
-    private var draftButtons: some View {
-        if item.allows(.approve) {
-            Button {
-                Task { await flow.sendDraft(item, prompt: sendPrompt) }
-            } label: {
-                Label("Send", systemImage: "faceid")
-            }
-            .disabled(busy)
-        }
-        if item.allows(.edit) {
-            Button("Edit…") { open(.edit, item, flow) }
+            case .edit:
+                Button("Edit…") { open(.edit, item, flow) }
+                    .disabled(busy)
+            case .reject:
+                Button("Reject…", role: .destructive) { open(.reject, item, flow) }
+                    .disabled(busy)
+            case .provide:
+                Button {
+                    open(.save, item, flow)
+                } label: {
+                    Label("Provide…", systemImage: "faceid")
+                }
                 .disabled(busy)
-        }
-        if item.allows(.reject) {
-            Button("Reject…", role: .destructive) { open(.reject, item, flow) }
+            case .dismiss:
+                Button("Dismiss", role: .destructive) {
+                    Task { await flow.dismissSecret(item) }
+                }
                 .disabled(busy)
-        }
-    }
-
-    @ViewBuilder
-    private var secretButtons: some View {
-        if item.allows(.save) {
-            Button {
-                open(.save, item, flow)
-            } label: {
-                Label("Provide…", systemImage: "faceid")
+            case .decide(let decision):
+                Button(Self.title(of: decision)) { open(.work, item, flow) }
+                    .disabled(busy)
             }
-            .disabled(busy)
-        }
-        if item.allows(.dismiss) {
-            Button("Dismiss", role: .destructive) {
-                Task { await flow.dismissSecret(item) }
-            }
-            .disabled(busy)
         }
     }
 
-    /// A kind this app was not built with, or one with nothing to do from here: it is still
-    /// shown, and handled where it lives.
-    @ViewBuilder
-    private var guidance: some View {
-        if item.decision, workDecisions.isEmpty, !item.allows(.answer), !item.allows(.allow), !item.allows(.approve), !item.allows(.save) {
-            Text(isOtherKind
-                 ? "This kind of item is new to this app. Handle it where it lives: on the Mac, or in the browser."
-                 : "This one is handled where it lives: on the Mac, or in the browser.")
-                .font(.footnote)
-                .foregroundStyle(.secondary)
-        }
-    }
-
-    private var isOtherKind: Bool {
-        if case .other = item.kind { return true }
-        return false
-    }
-
-    /// The decisions about the work this item offers, in the order the item lists them.
-    private var workDecisions: [WorkDecision.Decision] {
-        item.actions.compactMap { action in
-            guard case .known(let action) = action else { return nil }
-            switch action {
-            case .done: return .done
-            case .keepOpen: return .keepOpen
-            case .putOff: return .putOff
-            case .stop: return .stop
-            default: return nil
-            }
+    private static func name(of scope: ApprovalGrantScope) -> String {
+        switch scope {
+        case .once: String(localized: "Allow once")
+        case .session: String(localized: "Allow for this session")
         }
     }
 

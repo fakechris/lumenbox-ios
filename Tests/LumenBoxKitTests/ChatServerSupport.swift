@@ -85,6 +85,13 @@ actor ChatGate {
         await withCheckedContinuation { arrivalWaiters.append($0) }
     }
 
+    /// Waits until `count` requests have arrived.
+    func waitUntilArrived(_ count: Int) async {
+        while arrivedCount < count {
+            await withCheckedContinuation { arrivalWaiters.append($0) }
+        }
+    }
+
     func release() {
         open = true
         let pending = waiters
@@ -150,6 +157,26 @@ final class ChatServer: StreamingTransport, @unchecked Sendable {
     var board: Board?
     var work: [Work] = []
     var workCursor: String?
+    /// What `GET /api/v1/work/{id}/history` answers, by work id (`INV-2700`); with a page behind
+    /// it in `workHistoryBehind`, the first page says so with a cursor.
+    var workHistory: [String: [WorkChange]] = [:]
+    var workHistoryBehind: [String: [WorkChange]] = [:]
+    /// Pages of a history behind its first, by `"<work id>|<cursor>"`: the changes, and the cursor
+    /// of the page behind that one. A first page whose id has an `h-1` page says that cursor.
+    var workHistoryPages: [String: (changes: [WorkChange], next: String?)] = [:]
+    /// Optional one-shot gate that holds the next GET `…/history` request.
+    var holdNextHistoryRead: ChatGate?
+    /// A refusal for `GET /api/v1/work/{id}` — one card read on its own — while lists still work.
+    var cardStatus: (status: Int, code: String)?
+    /// What `GET /api/v1/work?topLevelId=…` answers, by the top-level work's id.
+    var workFamily: [String: [Work]] = [:]
+    /// The pages behind `cursor=` of that, keyed `"<top>|<cursor>"`.
+    var workFamilyPages: [String: (work: [Work], next: String?)] = [:]
+    /// The cursor the first page of that ends with, by the top-level work's id.
+    var workFamilyNext: [String: String] = [:]
+    /// What `POST /api/v1/work/{id}/decisions` is refused with, by work id: the status and the
+    /// server's own sentence.
+    var decisionRefusals: [String: (status: Int, message: String)] = [:]
     var deliverables: [String: Deliverable] = [:]
     var content: [String: Data] = [:]
     var down = false
@@ -199,6 +226,12 @@ final class ChatServer: StreamingTransport, @unchecked Sendable {
         }
         if request.method == "GET", request.path.hasPrefix("/api/v1/work?"),
            let gate = lock.withLock({ let g = holdNextWorkRead; holdNextWorkRead = nil; return g }) {
+            let snapshot = try read(request)
+            await gate.wait()
+            return snapshot
+        }
+        if request.method == "GET", Self.workAction(request.path, action: "history") != nil,
+           let gate = lock.withLock({ let g = holdNextHistoryRead; holdNextHistoryRead = nil; return g }) {
             let snapshot = try read(request)
             await gate.wait()
             return snapshot
@@ -280,9 +313,34 @@ final class ChatServer: StreamingTransport, @unchecked Sendable {
             }
         } else if path.hasPrefix("/api/v1/board") {
             page = board ?? Board(columns: [])
+        } else if path.hasPrefix("/api/v1/work?"), let top = Self.value(of: "topLevelId", in: String(path.dropFirst("/api/v1/work?".count))) {
+            if let cursor = Self.value(of: "cursor", in: path), let scripted = workFamilyPages["\(top)|\(cursor)"] {
+                page = WorkPage(items: scripted.work, nextCursor: scripted.next)
+            } else {
+                page = WorkPage(items: workFamily[top] ?? [], nextCursor: workFamilyNext[top])
+            }
         } else if path.hasPrefix("/api/v1/work?") {
             page = WorkPage(items: work, nextCursor: path.contains("cursor=") ? nil : workCursor)
+        } else if let id = Self.workAction(path, action: "history") {
+            let query = path.split(separator: "?", maxSplits: 1).last.map(String.init) ?? ""
+            let cursor = path.contains("?") ? Self.value(of: "cursor", in: query) : nil
+            if let cursor, let scripted = workHistoryPages["\(id)|\(cursor)"] {
+                page = WorkChangePage(items: scripted.changes, nextCursor: scripted.next)
+            } else if cursor == "history-2" {
+                page = WorkChangePage(items: workHistoryBehind[id] ?? [], nextCursor: nil)
+            } else if cursor != nil {
+                return TransportResponse(statusCode: 404, body: Data(envelope("api-not-found").utf8))
+            } else {
+                guard let scripted = workHistory[id] else {
+                    return TransportResponse(statusCode: 404, body: Data(envelope("api-not-found").utf8))
+                }
+                let behind = workHistoryPages["\(id)|h-1"] != nil ? "h-1" : (workHistoryBehind[id] == nil ? nil : "history-2")
+                page = WorkChangePage(items: scripted, nextCursor: behind)
+            }
         } else if path.hasPrefix("/api/v1/work/") {
+            if let refused = cardStatus {
+                return TransportResponse(statusCode: refused.status, body: Data(envelope(refused.code).utf8))
+            }
             guard let found = work.first(where: { $0.id == String(path.dropFirst("/api/v1/work/".count)) }) else {
                 return TransportResponse(statusCode: 404, body: Data(envelope("api-not-found").utf8))
             }
@@ -328,10 +386,35 @@ final class ChatServer: StreamingTransport, @unchecked Sendable {
                 return TransportResponse(statusCode: refusal.status, body: Data(envelope(refusal.code).utf8))
             }
             body = SendNow(messageId: sentId, conversationId: id)
+        } else if let id = Self.workAction(request.path, action: "decisions") {
+            if let refusal = decisionRefusals[id] {
+                return TransportResponse(
+                    statusCode: refusal.status,
+                    body: Data(envelope("decision-refused", message: refusal.message).utf8)
+                )
+            }
+            let decision = try JSONDecoder().decode(WorkDecision.self, from: request.body ?? Data())
+            let outcome: DecisionAck.Outcome
+            switch decision.decision {
+            case .known(.done): outcome = .done
+            case .known(.keepOpen): outcome = .keptOpen
+            case .known(.putOff): outcome = .putOff
+            case .known(.stop): outcome = .stopped
+            case .other: outcome = .done
+            }
+            body = DecisionAck(id: id, outcome: .known(outcome), at: "2026-12-04T12:00:00Z")
         } else {
             return TransportResponse(statusCode: 404, body: Data(envelope("api-not-found").utf8))
         }
         return TransportResponse(statusCode: 200, body: try JSONEncoder().encode(body))
+    }
+
+    /// The work id of an exact `/api/v1/work/{id}/{action}` path.
+    static func workAction(_ path: String, action: String) -> String? {
+        let bare = path.split(separator: "?", maxSplits: 1).first.map(String.init) ?? path
+        let pieces = bare.split(separator: "/").map(String.init)
+        guard pieces.count == 5, pieces[0] == "api", pieces[1] == "v1", pieces[2] == "work", pieces[4] == action else { return nil }
+        return pieces[3].removingPercentEncoding ?? pieces[3]
     }
 
     /// The conversation id of an exact `/api/v1/conversations/{id}/{action}` path.
@@ -460,8 +543,8 @@ func changeEvent(_ change: ChangeRecord) -> ServerEvent {
 }
 
 /// An error envelope as the server writes it, for a refusal's body.
-func envelope(_ code: String) -> String {
-    let data = (try? JSONSerialization.data(withJSONObject: ["code": code, "error": "refused for the test", "requestId": "r-1"])) ?? Data("{}".utf8)
+func envelope(_ code: String, message: String = "refused for the test") -> String {
+    let data = (try? JSONSerialization.data(withJSONObject: ["code": code, "error": message, "requestId": "r-1"])) ?? Data("{}".utf8)
     return String(decoding: data, as: UTF8.self)
 }
 

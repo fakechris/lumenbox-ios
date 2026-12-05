@@ -486,15 +486,34 @@ struct ConversationRoute: Hashable {
 
 /// What the first of a line says it asks of the person, by the item's kind (`INV-2697`).
 enum NeedsYouVerb {
+    /// For a kind this app was not built with, one that asks nothing in particular.
     static func of(_ item: InboxItem) -> String {
-        switch item.kind {
-        case .known(.approval): String(localized: "Please confirm")
-        case .known(.outbox): String(localized: "Please confirm sending")
-        case .known(.question): String(localized: "Please answer")
-        case .known(.secret): String(localized: "Please provide")
-        case .known(.closeProposal): String(localized: "Please decide")
-        case .known(.review): String(localized: "Please review")
-        default: String(localized: "Please look")
+        firstWords(of: item) ?? String(localized: "Please look")
+    }
+
+    /// The first words of an item's row: what its kind asks (`NeedsYouAsking`). Nil for a kind
+    /// this app was not built with — its row says what the item's own title says.
+    static func firstWords(of item: InboxItem) -> String? {
+        NeedsYouAsking.of(item.kind).map(text)
+    }
+
+    private static func text(_ asking: NeedsYouAsking) -> String {
+        switch asking {
+        case .confirm: String(localized: "Please confirm")
+        case .confirmSending: String(localized: "Please confirm sending")
+        case .answer: String(localized: "Please answer")
+        case .provide: String(localized: "Please provide")
+        case .decideWhetherToEnd: String(localized: "Please decide whether to finish")
+        case .accept: String(localized: "Please review")
+        case .nudgedTwice: String(localized: "Nudged twice")
+        case .authorizeAgain: String(localized: "Please authorize again")
+        case .look: String(localized: "Please look")
+        case .resume: String(localized: "Paused. Continue?")
+        case .failed: String(localized: "Failed")
+        case .undeliverable: String(localized: "Message not delivered")
+        case .nobodyAnswered: String(localized: "Nobody answered")
+        case .verify: String(localized: "Please verify")
+        case .verifyOrgKnowledge: String(localized: "Please verify the organisation's knowledge")
         }
     }
 }

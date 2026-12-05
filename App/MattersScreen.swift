@@ -14,6 +14,11 @@ struct MattersScreen: View {
     @Binding var locating: NeedsYouLocate?
     /// A task opened by its id, as a tapped banner names one (`INV-2687`): pushed onto this stack.
     @Binding var openingTask: TaskRoute?
+    /// Whether the tasks are the list or the board.
+    @Binding var tasksShown: TasksScreen.Shown
+    /// A row of what waits was tapped for an item settled in a conversation (`INV-2700`): the tabs
+    /// take the person there, and the conversation's dock finds the item.
+    let openConversation: (_ installationId: String, _ conversationId: String, _ itemId: String) -> Void
     let pushDelegate: PushNotificationDelegate
 
     @Environment(AppModel.self) private var model
@@ -27,12 +32,28 @@ struct MattersScreen: View {
         Group {
             switch segment {
             case .needsYou:
-                NeedsYouScreen(sources: model.needsYouSources, locating: $locating)
+                NeedsYouScreen(
+                    sources: model.needsYouSources,
+                    locating: $locating,
+                    conversations: { model.conversations(for: $0.installation).conversations },
+                    ensureConversations: { source in
+                        let list = model.conversations(for: source.installation)
+                        // Only where something waits whose way on depends on it.
+                        guard list.phase != .ready,
+                              source.flow.items.contains(where: { $0.agentId != nil || $0.conversationId != nil }) else { return }
+                        await list.load()
+                    },
+                    openConversation: openConversation,
+                    openTask: { installationId, workId in
+                        openingTask = TaskRoute(installationId: installationId, workId: workId)
+                    }
+                )
             case .tasks:
                 if let installation = model.currentInstallation {
-                    BoardScreen(
+                    TasksScreen(
                         flow: model.board(for: installation),
-                        conversations: model.conversations(for: installation)
+                        conversations: model.conversations(for: installation),
+                        shown: $tasksShown
                     )
                 }
             }

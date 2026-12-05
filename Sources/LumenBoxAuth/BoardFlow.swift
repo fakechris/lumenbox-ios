@@ -35,6 +35,15 @@ public final class BoardFlow {
     public private(set) var lastProblem: InstallationProblem?
     /// Which reading of the work stands (`load()`): a page asked for by an earlier one is dropped.
     private var generation = 0
+    /// Counts each card read on its own (`reread`), and when: a list asked for before one of
+    /// those reads, and answered after it, says the state before — a decision may have been taken
+    /// while it was on its way — so the card read since is kept (`latest(_:since:)`).
+    private var clock = 0
+    private var rereadAt: [String: Int] = [:]
+    /// Counts the times the device's access was removed (`emptied`), and nothing else: a history
+    /// or a family answered after one began is not the person's to see, while a reading that only
+    /// crossed a refresh on the way (`load()`, which moves `generation`) is kept.
+    private var revoked = 0
     /// Deliverables' bytes read in this visit, the oldest first. What was handed over does not
     /// change (`DeliverableRef`: copied when it was handed over), so bytes once checked against a
     /// record's digest are that deliverable's — an image drawn inline in a conversation is read
@@ -74,6 +83,7 @@ public final class BoardFlow {
     public func load() async {
         generation += 1
         let asked = generation
+        let before = clock
         if board == nil, work.isEmpty {
             board = cachedBoard()
             work = cachedWork()
@@ -84,14 +94,21 @@ public final class BoardFlow {
             transport = try await transportProvider()
             let fetchedBoard = try JSONDecoder().decode(Board.self, from: try await get("/api/v1/board?limit=200", over: transport))
             guard asked == generation else { return }
-            board = fetchedBoard
+            board = Board(columns: fetchedBoard.columns.map { column in
+                BoardColumn(
+                    id: column.id,
+                    title: column.title,
+                    total: column.total,
+                    cards: column.cards.map { latest($0, since: before) }
+                )
+            })
             phase = .ready
             lastProblem = nil
             remember()
         } catch {
             guard asked == generation else { return }
             let problem = InstallationProblem.of(error)
-            if case .accessRemoved = problem { board = nil; work = []; nextCursor = nil }
+            if case .accessRemoved = problem { emptied(by: problem) }
             if board == nil { phase = .failed(problem) }
             lastProblem = problem
             return
@@ -99,18 +116,13 @@ public final class BoardFlow {
         do {
             let page = try JSONDecoder().decode(WorkPage.self, from: try await get("/api/v1/work?limit=100", over: transport))
             guard asked == generation else { return }
-            work = page.items
+            work = page.items.map { latest($0, since: before) }
             nextCursor = page.nextCursor
             remember()
         } catch {
             guard asked == generation else { return }
             let problem = InstallationProblem.of(error)
-            if case .accessRemoved = problem {
-                board = nil
-                work = []
-                nextCursor = nil
-                phase = .failed(problem)
-            }
+            if case .accessRemoved = problem { emptied(by: problem) }
             lastProblem = problem
         }
     }
@@ -119,23 +131,18 @@ public final class BoardFlow {
     public func loadMore() async {
         guard let cursor = nextCursor else { return }
         let asked = generation
+        let before = clock
         do {
             let transport = try await transportProvider()
             let page = try JSONDecoder().decode(WorkPage.self, from: try await get("/api/v1/work?limit=100&cursor=\(Self.query(cursor))", over: transport))
             guard asked == generation else { return }
             let known = Set(work.map(\.id))
-            work += page.items.filter { !known.contains($0.id) }
+            work += page.items.filter { !known.contains($0.id) }.map { latest($0, since: before) }
             nextCursor = page.nextCursor
             remember()
         } catch let problem as InstallationProblem {
             guard asked == generation else { return }
-            if case .accessRemoved = problem {
-                generation += 1
-                board = nil
-                work = []
-                nextCursor = nil
-                phase = .failed(problem)
-            }
+            if case .accessRemoved = problem { emptied(by: problem) }
             lastProblem = problem
         } catch {
             // Asked for again.
@@ -145,28 +152,253 @@ public final class BoardFlow {
     /// One card: as the lists hold it, else read (`GET /work/{id}`), kept with the rest, and cached.
     public func card(_ id: String) async -> Work? {
         if let known = work.first(where: { $0.id == id }) { return known }
+        return await reread(id)
+    }
+
+    /// Why the last card read on its own did not go through (`refresh`): the decision it followed
+    /// may have been taken all the same.
+    public private(set) var lastRefreshProblem: InstallationProblem?
+
+    /// One card read now (`GET /work/{id}`), in place of what was held — after a decision, when
+    /// what was held says the state before it.
+    public func refresh(_ id: String) async -> Work? {
+        await reread(id)
+    }
+
+    private func reread(_ id: String) async -> Work? {
         let asked = generation
         do {
             let transport = try await transportProvider()
             let read = try JSONDecoder().decode(Work.self, from: try await get("/api/v1/work/\(Self.component(id))", over: transport))
             guard asked == generation else { return nil }
-            if let existing = work.first(where: { $0.id == id }) { return existing }
-            work.append(read)
+            clock += 1
+            rereadAt[id] = clock
+            lastRefreshProblem = nil
+            if let held = work.firstIndex(where: { $0.id == id }) {
+                work[held] = read
+            } else {
+                work.append(read)
+            }
+            // The card on the board is the same work: it says the later moment too, in the column
+            // it was read in — the board itself says where it stands now when read again.
+            board = board.map { held in
+                Board(columns: held.columns.map { column in
+                    BoardColumn(
+                        id: column.id,
+                        title: column.title,
+                        total: column.total,
+                        cards: column.cards.map { $0.id == read.id ? read : $0 }
+                    )
+                })
+            }
             remember()
             return read
         } catch {
+            // A reading a `load()` superseded changes nothing — neither a card nor a failure,
+            // which would say of a card the list has since read again that it was not read.
             guard asked == generation else { return nil }
             let problem = InstallationProblem.of(error)
-            if case .accessRemoved = problem {
-                generation += 1
-                board = nil
-                work = []
-                nextCursor = nil
-                phase = .failed(problem)
-            }
+            lastRefreshProblem = problem
+            if case .accessRemoved = problem { emptied(by: problem) }
             lastProblem = problem
             return nil
         }
+    }
+
+    // MARK: - A task's page (`INV-2700`)
+
+    /// What happened to a piece of work, oldest first, by its id (`GET /work/{id}/history`): who
+    /// moved it, to which state, and what they said. Every page — the newest changes are on the
+    /// last — within a bound of twenty, so a server with always another page does not keep the
+    /// phone reading — and where that bound is reached with more behind, `historyCursor` says so
+    /// and `loadMoreHistory` reads on.
+    public private(set) var history: [String: [WorkChange]] = [:]
+    /// Why the last reading of a piece's history did not go through, by its id.
+    public private(set) var historyProblems: [String: InstallationProblem] = [:]
+    /// Where a history's reading stopped with more behind it — its next page — when the bound was
+    /// reached short of the end. Absent for a history read whole: nothing pretends it is whole.
+    public private(set) var historyCursor: [String: String] = [:]
+    /// Which reading of each task's history stands: a whole reading asked for after another
+    /// supersedes it, whoever is answered last — the one asked for as the page opened must not
+    /// stand over the one asked for after a decision. A continuation is part of the reading it
+    /// continues.
+    private var historyReadings: [String: Int] = [:]
+
+    public func loadHistory(of workId: String) async {
+        await readHistory(of: workId, from: nil)
+    }
+
+    /// The pages behind where a reading of a history stopped (`historyCursor`), within the same
+    /// bound again.
+    public func loadMoreHistory(of workId: String) async {
+        await readHistory(of: workId, from: historyCursor[workId])
+    }
+
+    private func readHistory(of workId: String, from after: String?) async {
+        let asked = revoked
+        let reading: Int
+        if after == nil {
+            reading = (historyReadings[workId] ?? 0) &+ 1
+            historyReadings[workId] = reading
+        } else {
+            reading = historyReadings[workId] ?? 0
+        }
+        do {
+            let transport = try await transportProvider()
+            var all: [WorkChange] = []
+            var cursor = after
+            var pages = 0
+            repeat {
+                var path = "/api/v1/work/\(Self.component(workId))/history?limit=100"
+                if let cursor { path += "&cursor=\(Self.query(cursor))" }
+                let page = try JSONDecoder().decode(WorkChangePage.self, from: try await get(path, over: transport))
+                all += page.items
+                cursor = page.nextCursor
+                pages += 1
+            } while cursor != nil && pages < 20
+            // Answered after the device's access was removed on the way: not the person's to see.
+            guard asked == revoked else { return }
+            // Only the reading that stands writes: a whole reading asked for after this one has
+            // superseded it, and a continuation belongs to the reading it continues — and to the
+            // cursor it set out from, which two "read more"s under way together share.
+            guard historyReadings[workId] == reading, after == nil || historyCursor[workId] == after else { return }
+            history[workId] = (after == nil ? [] : history[workId] ?? []) + all
+            historyCursor[workId] = cursor
+            historyProblems[workId] = nil
+        } catch {
+            let problem = InstallationProblem.of(error)
+            // The reading itself says the access is gone: everything goes, and nothing of it is
+            // kept — not the reason, which the flow says as a whole.
+            if case .accessRemoved = problem {
+                emptied(by: problem)
+                return
+            }
+            // The failure of a reading that no longer stands is not the page's to show.
+            guard asked == revoked, historyReadings[workId] == reading else { return }
+            historyProblems[workId] = problem
+        }
+    }
+
+    /// What was read of the work made for a task: `work`, most recently changed first, and — when
+    /// the bound of twenty pages stopped the reading short of the end — where the rest is.
+    public struct FamilyRead: Equatable, Sendable {
+        public let work: [Work]
+        /// The cursor the rest is behind; nil when all of it was read.
+        public let more: String?
+
+        public init(work: [Work], more: String?) {
+            self.work = work
+            self.more = more
+        }
+    }
+
+    /// A piece of work and everything made for it (`GET /work?topLevelId=`) — from the start, or
+    /// from `after`, the cursor a reading stopped at — within a bound of twenty pages, so a server
+    /// with always another page does not keep the phone reading; `more` says when that bound left
+    /// some behind. Nil when it could not be read.
+    public func family(of work: Work, from after: String? = nil) async -> FamilyRead? {
+        let asked = revoked
+        var all: [Work] = []
+        var cursor = after
+        var pages = 0
+        do {
+            let transport = try await transportProvider()
+            repeat {
+                var path = "/api/v1/work?topLevelId=\(Self.query(work.topLevelId))&limit=100"
+                if let cursor { path += "&cursor=\(Self.query(cursor))" }
+                let page = try JSONDecoder().decode(WorkPage.self, from: try await get(path, over: transport))
+                let known = Set(all.map(\.id))
+                all += page.items.filter { !known.contains($0.id) }
+                cursor = page.nextCursor
+                pages += 1
+            } while cursor != nil && pages < 20
+            guard asked == revoked else { return nil }
+            return FamilyRead(work: all, more: cursor)
+        } catch {
+            let problem = InstallationProblem.of(error)
+            if case .accessRemoved = problem {
+                emptied(by: problem)
+                return nil
+            }
+            guard asked == revoked else { return nil }
+            lastProblem = problem
+            return nil
+        }
+    }
+
+    /// The decision under way — one piece of work at a time.
+    public private(set) var deciding: String?
+    /// What the server did with the last decision that reached it.
+    public private(set) var lastDecision: DecisionAck?
+    /// Why the last decision did not go through.
+    public private(set) var lastDecisionProblem: InstallationProblem?
+
+    /// A decision about a piece of work (`POST /work/{id}/decisions`): counted as done, kept open,
+    /// put off until a time, or stopped and dropped. The server's refusal comes back as it said it
+    /// — `decision-refused`: something runs for it that cannot be stopped from here, and nothing
+    /// was dropped. Either way the card is read again: what was held says the state before.
+    public func decide(
+        _ work: Work,
+        _ decision: WorkDecision.Decision,
+        until: Date? = nil,
+        note: String? = nil
+    ) async -> Bool {
+        guard deciding == nil else {
+            lastDecisionProblem = .busy
+            return false
+        }
+        deciding = work.id
+        defer { deciding = nil }
+        lastDecisionProblem = nil
+        // Put off with no time named: asked again tomorrow.
+        let putOffUntil = decision == .putOff ? until ?? Date().addingTimeInterval(24 * 60 * 60) : nil
+        do {
+            let transport = try await transportProvider()
+            let body = try JSONEncoder().encode(
+                WorkDecision(decision: .known(decision), until: putOffUntil.map(InboxFlow.timestamp), note: note)
+            )
+            let response = try await transport.send(TransportRequest(
+                method: "POST",
+                path: "/api/v1/work/\(Self.component(work.id))/decisions",
+                headers: ["content-type": "application/json", "accept": "application/json"],
+                body: body,
+                idempotencyKey: UUID().uuidString.lowercased()
+            ))
+            if let problem = InstallationProblem.check(response) { throw problem }
+            lastDecision = try JSONDecoder().decode(DecisionAck.self, from: response.body)
+        } catch {
+            let problem = InstallationProblem.of(error)
+            if case .accessRemoved = problem { emptied(by: problem) }
+            lastDecisionProblem = problem
+            _ = await reread(work.id)
+            return false
+        }
+        _ = await reread(work.id)
+        return true
+    }
+
+    /// The record as read in a list asked for at `before`, unless that work's card was read on
+    /// its own since: that one says a later moment.
+    private func latest(_ read: Work, since before: Int) -> Work {
+        guard let at = rereadAt[read.id], at > before, let held = work.first(where: { $0.id == read.id }) else {
+            return read
+        }
+        return held
+    }
+
+    /// The device's access is gone: what was read — the board, the work, every task's history —
+    /// is not the person's to see any more, and whatever was asked for before is dropped on its
+    /// way back.
+    private func emptied(by problem: InstallationProblem) {
+        generation += 1
+        revoked += 1
+        board = nil
+        work = []
+        nextCursor = nil
+        history = [:]
+        historyCursor = [:]
+        historyProblems = [:]
+        phase = .failed(problem)
     }
 
     // MARK: - Deliverables
