@@ -36,10 +36,14 @@ final class PushNotificationDelegate: NSObject, UIApplicationDelegate, UNUserNot
     private var coordinatorStore: InstallationStore?
     private var connections: [InstallationConnection] = []
     private var transports: [String: any APITransport] = [:]
-    /// When each connection last took this phone's push, and what each had before every
-    /// installation was turned off together (`INV-2701`): this app's own.
+    /// When each installation last took this phone's push, and what it took — and what each had
+    /// before every installation was turned off together (`INV-2701`): this app's own.
     private let told: PushToldLedger
     private let master: PushMasterSwitch
+    /// Counted each time an installation's preferences were changed from its own page
+    /// (`INV-2701`): 我 reads the one switch and each level again, for such a change does not
+    /// touch `connections`.
+    private(set) var preferencesChanges = 0
     /// The wakes the extension was called for, and the taps and answers of loop ① (`INV-2701`): in
     /// the App Group's defaults, the one place the extension and the app both write.
     @ObservationIgnored private let wakes: WakeLedger
@@ -122,9 +126,11 @@ final class PushNotificationDelegate: NSObject, UIApplicationDelegate, UNUserNot
         }
         self.connections = connections
         self.transports = transports
-        let connIds = connections.map(\.connId)
-        master.forgetting(but: connIds)
-        told.forgetting(but: connIds)
+        // Under the sign-in each is in now: an organisation signed in again since is not handed
+        // what was kept for the one before (`PushPairing`).
+        let pairings = connections.map(PushPairing.init)
+        master.forgetting(but: pairings)
+        told.forgetting(but: pairings)
         await syncConnections()
     }
 
@@ -132,18 +138,19 @@ final class PushNotificationDelegate: NSObject, UIApplicationDelegate, UNUserNot
         for connection: InstallationConnection,
         preferences: ConnectionPushPreferences
     ) async throws -> Bool {
+        defer { preferencesChanges += 1 }
         guard let syncCoordinator else { return false }
         guard let transport = transports[connection.id] else {
             _ = try syncCoordinator.savePreferencesLocal(for: connection, preferences: preferences)
             return false
         }
-        let taken = try await syncCoordinator.syncConnectionPush(
+        guard let taken = try await syncCoordinator.syncConnectionPushReported(
             connection: connection,
             transport: transport,
             preferencesOverride: preferences
-        )
-        if taken { told.note(connId: connection.connId, at: Date()) }
-        return taken
+        ) else { return false }
+        told.note(PushPairing(connection), took: taken, at: Date())
+        return true
     }
 
     func preferences(for connection: InstallationConnection) -> ConnectionPushPreferences {
@@ -159,9 +166,12 @@ final class PushNotificationDelegate: NSObject, UIApplicationDelegate, UNUserNot
             )
             return false
         }
-        return await PushOperationDeadline.run(timeout: .seconds(3), fallback: false) {
+        let disabled = await PushOperationDeadline.run(timeout: .seconds(3), fallback: false) {
             (try? await syncCoordinator.disableConnectionPush(connection: connection, transport: transport)) == true
         }
+        // Told off: the installation took the removal, which is what stands here now.
+        if disabled { told.note(PushPairing(connection), took: ConnectionPushPreferences(level: .off), at: Date()) }
+        return disabled
     }
 
     @discardableResult
@@ -211,17 +221,18 @@ final class PushNotificationDelegate: NSObject, UIApplicationDelegate, UNUserNot
         await syncConnections()
     }
 
-    private func syncConnections() async {
+    /// Tells each of `connections` — every one by default — what stands on this phone, and puts
+    /// down when each took it, as each does.
+    private func syncConnections(_ connections: [InstallationConnection]? = nil) async {
         guard let syncCoordinator else { return }
-        let connections = self.connections
+        let connections = connections ?? self.connections
         let transports = self.transports
-        let taken = await syncCoordinator.syncAllReported(connections) { connection in
-            transports[connection.id]
-        }
-        let at = Date()
-        for connection in connections where taken[connection.id] == true {
-            told.note(connId: connection.connId, at: at)
-        }
+        let told = self.told
+        await syncCoordinator.syncAllReported(
+            connections,
+            transportForConnection: { transports[$0.id] },
+            onTaken: { connection, preferences, at in told.note(PushPairing(connection), took: preferences, at: at) }
+        )
     }
 
     // MARK: - 我: notifications (`INV-2701`)
@@ -236,9 +247,10 @@ final class PushNotificationDelegate: NSObject, UIApplicationDelegate, UNUserNot
         PushMasterSwitch.isOn(levels: connections.map { preferences(for: $0).level })
     }
 
-    /// When an installation last took this phone's push under its present pairing; nil never.
+    /// When an installation last took this phone's push as it stands on this phone, under its
+    /// present sign-in; nil while a change made here was not yet taken there.
     func toldAt(_ connection: InstallationConnection) -> Date? {
-        told.toldAt(connId: connection.connId)
+        told.toldAt(PushPairing(connection), preferences: preferences(for: connection))
     }
 
     /// The wakes the extension was called for, the last thirty days, oldest first.
@@ -263,24 +275,32 @@ final class PushNotificationDelegate: NSObject, UIApplicationDelegate, UNUserNot
     }
 
     /// Every installation at once (`PushMasterSwitch`): off remembers each one's level on the way
-    /// and turns everything off; on gives them back. What cannot reach its installation is kept
-    /// here for it, as it is from its own page.
+    /// and turns everything off; on gives them back. Every level is saved on this phone first —
+    /// all of them, before anything is awaited — and then each installation is told; what cannot
+    /// reach its installation is kept here for it, as it is from its own page. Only the level is
+    /// the switch's: each one's quiet hours stay its own.
     func setPush(_ on: Bool) async {
+        guard let syncCoordinator else { return }
         let connections = self.connections
+        let current = Dictionary(connections.map { (PushPairing($0), $0) }, uniquingKeysWith: { first, _ in first })
         let levels = on
-            ? master.turningOn(connIds: connections.map(\.connId))
+            ? master.turningOn(pairings: Array(current.keys))
             : master.turningOff(Dictionary(
-                connections.map { ($0.connId, preferences(for: $0).level) },
+                current.map { ($0.key, preferences(for: $0.value).level) },
                 uniquingKeysWith: { first, _ in first }
             ))
-        for connection in connections {
-            guard let level = levels[connection.connId] else { continue }
-            let quietHours = preferences(for: connection).quietHours
-            _ = try? await updatePreferences(
-                for: connection,
-                preferences: ConnectionPushPreferences(level: level, quietHours: quietHours)
-            )
+        let wanted = current.compactMap { pairing, connection in
+            levels[pairing].map { preference in
+                (connection, ConnectionPushPreferences(level: preference, quietHours: preferences(for: connection).quietHours))
+            }
         }
+        let transports = self.transports
+        let told = self.told
+        await syncCoordinator.syncAllAfterSaving(
+            wanted,
+            transportForConnection: { transports[$0.id] },
+            onTaken: { connection, preferences, at in told.note(PushPairing(connection), took: preferences, at: at) }
+        )
     }
 
     private var isPushFixture: Bool {

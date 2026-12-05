@@ -67,9 +67,11 @@ struct NotificationDeliveryDiagnosisTests {
         #expect(quiet[4] == LinkReport(link: .quietHours, verdict: .blocked(.quietUntil(three)), fix: .changeQuietHours))
         #expect(NotificationDeliveryDiagnosis.stoppedAt(in: quiet) == .quietHours)
 
-        let neverWoken = NotificationDeliveryDiagnosis.report(passed(lastWake: nil))
-        #expect(neverWoken[6] == LinkReport(link: .lastWake, verdict: .blocked(.neverWoken), fix: nil))
-        #expect(NotificationDeliveryDiagnosis.stoppedAt(in: neverWoken) == .lastWake)
+        // No wake kept is not a block: thirty days and five hundred at most are kept, so of
+        // whether one came before that, nothing can be said — and nothing stops there.
+        let noRecord = NotificationDeliveryDiagnosis.report(passed(lastWake: nil))
+        #expect(noRecord[6] == LinkReport(link: .lastWake, verdict: .cannotSee, fix: nil))
+        #expect(NotificationDeliveryDiagnosis.stoppedAt(in: noRecord) == nil)
 
         let asleep = NotificationDeliveryDiagnosis.report(passed(reachability: .asleep))
         #expect(asleep[7] == LinkReport(link: .reachable, verdict: .blocked(.asleep), fix: .reconnect))
@@ -82,13 +84,14 @@ struct NotificationDeliveryDiagnosisTests {
         #expect(NotificationDeliveryDiagnosis.report(passed(reachability: .notChecked))[7].verdict == .passed)
     }
 
-    @Test("Where it stops is the first link blocked, in the links' order")
+    @Test("Where it stops is the first link blocked, in the links' order; a link this app cannot see blocks nothing")
     func firstBlocked() {
         let reports = NotificationDeliveryDiagnosis.report(passed(
             permission: .denied, hasPushToken: false, toldAt: nil, level: .off, lastWake: nil, reachability: .unreachable
         ))
         #expect(NotificationDeliveryDiagnosis.stoppedAt(in: reports) == .permission)
-        #expect(reports.filter(\.isBlocked).map(\.link) == [.permission, .pushToken, .toldInstallation, .level, .lastWake, .reachable])
+        #expect(reports.filter(\.isBlocked).map(\.link) == [.permission, .pushToken, .toldInstallation, .level, .reachable])
+        #expect(reports.filter { $0.verdict == .cannotSee }.map(\.link) == [.focus, .lastWake])
     }
 
     @Test("Quiet hours keep their own time zone and cross midnight; where none are set, or none can be read, there are none")
@@ -124,5 +127,31 @@ struct NotificationDeliveryDiagnosisTests {
         #expect(NotificationDeliveryDiagnosis.quietUntil(unreadable, now: at(2)) == nil)
         let nowhere = QuietHoursPreference(startLocalTime: "22:00", endLocalTime: "07:00", timezone: "Mars/Olympus")
         #expect(NotificationDeliveryDiagnosis.quietUntil(nowhere, now: at(2)) == nil)
+    }
+
+    @Test("Quiet hours are the installation's clock times through the nights its clock moves: New York, spring forward and fall back")
+    func quietHoursAcrossTheClockChange() {
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = TimeZone(identifier: "America/New_York")!
+        func at(_ month: Int, _ day: Int, _ hour: Int, _ minute: Int = 0) -> Date {
+            calendar.date(from: DateComponents(year: 2026, month: month, day: day, hour: hour, minute: minute))!
+        }
+
+        let afternoon = QuietHoursPreference(startLocalTime: "13:00", endLocalTime: "15:00", timezone: "America/New_York")
+        // The eighth of March: the clock jumps from two to three in the night, so midnight plus
+        // thirteen hours gone by is two in the afternoon — and not one.
+        #expect(NotificationDeliveryDiagnosis.quietUntil(afternoon, now: at(3, 8, 13, 30)) == at(3, 8, 15), "half past one is in")
+        #expect(NotificationDeliveryDiagnosis.quietUntil(afternoon, now: at(3, 8, 12, 30)) == nil)
+        #expect(NotificationDeliveryDiagnosis.quietUntil(afternoon, now: at(3, 8, 15, 30)) == nil, "and out at three")
+        // The first of November: it falls back, and the afternoon is the same by the clock.
+        #expect(NotificationDeliveryDiagnosis.quietUntil(afternoon, now: at(11, 1, 13, 30)) == at(11, 1, 15))
+        #expect(NotificationDeliveryDiagnosis.quietUntil(afternoon, now: at(11, 1, 12, 30)) == nil)
+
+        let night = QuietHoursPreference(startLocalTime: "22:00", endLocalTime: "07:00", timezone: "America/New_York")
+        // Across the short night: over at seven the next morning, not at eight.
+        #expect(NotificationDeliveryDiagnosis.quietUntil(night, now: at(3, 7, 23)) == at(3, 8, 7))
+        // Across the long night: nine hours, over at seven all the same.
+        #expect(NotificationDeliveryDiagnosis.quietUntil(night, now: at(10, 31, 23)) == at(11, 1, 7))
+        #expect(NotificationDeliveryDiagnosis.quietUntil(night, now: at(11, 1, 6, 30)) == at(11, 1, 7), "half past six that morning is in")
     }
 }

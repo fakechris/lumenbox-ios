@@ -56,7 +56,7 @@ public final class NotificationService: UNNotificationServiceExtension {
 
         let resolutionTask = Task {
             let resolved = await resolver.resolve(reference.wake, timeout: .seconds(20))
-            completion.finish(completion.content(for: resolved, of: reference))
+            completion.finish(completion.content(for: resolved, of: reference), isFallback: resolved.usedFallback)
         }
         completionLock.withLock { activeResolutionTask = resolutionTask }
     }
@@ -163,8 +163,10 @@ private struct PersonalWakeTransport: WakeNotificationTransport {
 private final class NotificationServiceCompletion: @unchecked Sendable {
     private let lock = NSLock()
     private let fallback: UNMutableNotificationContent
-    /// Told once, with whether the banner shown is the fallback — the timeout's, or nothing being
-    /// reached — as against one read from the installation.
+    /// Told once, with whether the banner shown is the fallback: by the resolver's own word where
+    /// one was read — it may fall back on an installation that answers, and a read banner may
+    /// bear any title, the fallback's included — and so always for the timeout's, or nothing being
+    /// reached.
     private let onFinished: (_ isFallback: Bool) -> Void
     private var handler: ((UNNotificationContent) -> Void)?
     private var timeout: DispatchWorkItem?
@@ -204,10 +206,12 @@ private final class NotificationServiceCompletion: @unchecked Sendable {
     }
 
     func finishFallback() {
-        finish(fallback)
+        finish(fallback, isFallback: true)
     }
 
-    func finish(_ content: UNNotificationContent) {
+    /// Handing the system its banner, once; `isFallback` says whether it is the fallback, for the
+    /// ledger (`WakeLedger`) — said by whoever knows, never read off the title.
+    func finish(_ content: UNNotificationContent, isFallback: Bool) {
         let completionHandler = lock.withLock { () -> ((UNNotificationContent) -> Void)? in
             guard let completionHandler = self.handler else { return nil }
             self.handler = nil
@@ -216,9 +220,7 @@ private final class NotificationServiceCompletion: @unchecked Sendable {
             return completionHandler
         }
         guard let completionHandler else { return }
-        // The fallback's title is the resolver's own, whether this is its object or what it read
-        // as a fallback.
-        onFinished(content.title == fallback.title)
+        onFinished(isFallback)
         completionHandler(content)
     }
 }

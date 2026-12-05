@@ -17,9 +17,19 @@ struct NotificationDeliveryScreen: View {
     @Environment(AppModel.self) private var model
     @Environment(\.openURL) private var openURL
     @State private var chosenId: String?
-    @State private var facts: DeliveryFacts?
-    @State private var reading = false
+    /// What was read last, and for which installation: shown only while that one is the one
+    /// chosen, so an installation's facts are never said of another.
+    @State private var reading: Reading?
+    @State private var isReading = false
+    /// Counted with each reading begun: one that answers under an older count was passed over —
+    /// the installation was changed, or it was asked again — and overwrites nothing.
+    @State private var readingsBegun = 0
     @State private var openingPreferences = false
+
+    private struct Reading {
+        let installationID: String
+        let facts: DeliveryFacts
+    }
 
     private var installation: InstallationConnection? {
         model.installations.first { $0.id == chosenId } ?? model.currentInstallation
@@ -34,8 +44,8 @@ struct NotificationDeliveryScreen: View {
                     }
                 }
             }
-            if let facts {
-                let reports = NotificationDeliveryDiagnosis.report(facts)
+            if let reading, reading.installationID == installation?.id {
+                let reports = NotificationDeliveryDiagnosis.report(reading.facts)
                 Section {
                     switch NotificationDeliveryDiagnosis.stoppedAt(in: reports) {
                     case let link?:
@@ -47,10 +57,11 @@ struct NotificationDeliveryScreen: View {
                             Image(systemName: "hand.raised")
                         }
                         .foregroundStyle(.orange)
-                        Text("Everything before it passed; nothing after it was reached.")
+                        Text("Every link before it that this app can see passed; nothing after it was reached.")
                     case nil:
-                        Label("Everything on this phone is in order.", systemImage: "checkmark.circle")
-                        Text("What is left is the server's own: its last decision, and a test notification. Both wait for the server.")
+                        // Nothing blocked is not everything in order: Focus is never this app's to see.
+                        Label("Nothing on this phone blocks a banner.", systemImage: "checkmark.circle")
+                        Text("Focus is not this app's to see: check Control Center. What else is left is the server's own: its last decision, and a test notification. Both wait for the server.")
                     }
                 }
                 Section {
@@ -61,7 +72,7 @@ struct NotificationDeliveryScreen: View {
             }
             Section {
                 Button("Read again") { Task { await read() } }
-                    .disabled(reading)
+                    .disabled(isReading)
             }
         }
         .navigationTitle("Why didn't I get a notification?")
@@ -75,14 +86,25 @@ struct NotificationDeliveryScreen: View {
     }
 
     /// What the app can find out now, link by link: the system's leave, this phone's token, what
-    /// the installation was told, and — asked for — whether it answers.
+    /// the installation was told, and — asked for — whether it answers. Kept only where it is
+    /// still the reading of the installation chosen, and the latest asked for.
     private func read() async {
         guard let installation else {
-            facts = nil
+            readingsBegun += 1
+            reading = nil
+            isReading = false
             return
         }
-        reading = true
-        defer { reading = false }
+        readingsBegun += 1
+        let begun = readingsBegun
+        isReading = true
+        let read = await facts(of: installation)
+        guard begun == readingsBegun else { return }
+        reading = Reading(installationID: installation.id, facts: read)
+        isReading = false
+    }
+
+    private func facts(of installation: InstallationConnection) async -> DeliveryFacts {
         let permission = await DeliveryFacts.Permission.now()
         let reachability: DeliveryFacts.Reachability
         if installation.kind == .personalMac {
@@ -96,7 +118,7 @@ struct NotificationDeliveryScreen: View {
             reachability = standing.isReachable ? .reachable : .unreachable
         }
         let preferences = pushDelegate.preferences(for: installation)
-        facts = DeliveryFacts(
+        return DeliveryFacts(
             permission: permission,
             hasPushToken: pushDelegate.hasPushToken,
             toldAt: pushDelegate.toldAt(installation),
@@ -122,8 +144,8 @@ struct NotificationDeliveryScreen: View {
                     Image(systemName: "questionmark.circle").foregroundStyle(.secondary)
                 }
             }
-            if let facts {
-                Text(LinkWords.detail(report, facts: facts, macName: installation?.displayName ?? ""))
+            if let reading {
+                Text(LinkWords.detail(report, facts: reading.facts, macName: installation?.displayName ?? ""))
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }
@@ -198,7 +220,14 @@ private enum LinkWords {
     static func detail(_ report: LinkReport, facts: DeliveryFacts, macName: String) -> String {
         switch report.verdict {
         case .cannotSee:
-            return String(localized: "This app cannot see whether a Focus holds its notifications. Look in Control Center.")
+            switch report.link {
+            // No record kept is not that none came: what the phone keeps is thirty days and five
+            // hundred at most, and beyond it this app cannot say.
+            case .lastWake:
+                return String(localized: "No wake of this installation is kept: this phone keeps thirty days, five hundred at most. Whether one came before that, this app cannot say.")
+            default:
+                return String(localized: "This app cannot see whether a Focus holds its notifications. Look in Control Center.")
+            }
         case .passed:
             switch report.link {
             case .permission: return String(localized: "Allowed.")
@@ -219,10 +248,9 @@ private enum LinkWords {
             case .permissionNotAsked: return String(localized: "The system was not asked yet.")
             case .permissionDenied: return String(localized: "Notifications are off for this app in Settings.")
             case .noPushToken: return String(localized: "No token from the push gateway: nothing can wake this phone.")
-            case .notTold: return String(localized: "Not told under this pairing.")
+            case .notTold: return String(localized: "Not told what this phone has set now.")
             case .off: return String(localized: "Off for this installation.")
             case .quietUntil(let until): return L10n.format("Quiet until %@", until.formatted(date: .omitted, time: .shortened))
-            case .neverWoken: return String(localized: "No push for this installation has reached this phone.")
             case .asleep: return L10n.format("%@ is asleep: a banner says only that something needs you.", macName)
             case .unreachable: return String(localized: "It cannot be reached: a banner says only that something needs you.")
             }
