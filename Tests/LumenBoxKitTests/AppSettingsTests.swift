@@ -37,22 +37,25 @@ struct AppSettingsTests {
         return (defaults, name)
     }
 
-    /// The system, holding each prompt until let go — as it does while the app is not there to see it end.
+    /// The system, holding each prompt until let go — as it does while the app is not there to
+    /// see it end. What is waited for is a prompt held now, never a prompt merely begun: a wait
+    /// answered by a prompt let go before would find nothing to let go of, and hang.
     private actor Held {
-        private var asking = false
-        private var waitingForTheAsk: [CheckedContinuation<Void, Never>] = []
         private var hold: CheckedContinuation<Void, Never>?
+        private var waitingForAPrompt: [CheckedContinuation<Void, Never>] = []
 
         func answer() async {
-            asking = true
-            waitingForTheAsk.forEach { $0.resume() }
-            waitingForTheAsk = []
-            await withCheckedContinuation { hold = $0 }
+            await withCheckedContinuation { continuation in
+                hold = continuation
+                waitingForAPrompt.forEach { $0.resume() }
+                waitingForAPrompt = []
+            }
         }
 
-        func waitUntilAsking() async {
-            if asking { return }
-            await withCheckedContinuation { waitingForTheAsk.append($0) }
+        /// Returns once a prompt is held.
+        func waitUntilHeld() async {
+            if hold != nil { return }
+            await withCheckedContinuation { waitingForAPrompt.append($0) }
         }
 
         func letGo() {
@@ -152,7 +155,7 @@ struct AppSettingsTests {
         let lock = AppLock(defaults: suite) { _ in await system.answer() }
         lock.setEnabled(true)
         let asking = Task { await lock.cameToFront(reason: "Open LumenBox") }
-        await system.waitUntilAsking()
+        await system.waitUntilHeld()
         #expect(lock.state == .asking)
         // The app leaves the front while the system is asking: covered, and to be asked again on
         // its return.
@@ -165,7 +168,7 @@ struct AppSettingsTests {
 
         // Back in front: asked again, and opened by that answer alone.
         let again = Task { await lock.cameToFront(reason: "Open LumenBox") }
-        await system.waitUntilAsking()
+        await system.waitUntilHeld()
         #expect(lock.state == .asking)
         await system.letGo()
         _ = await again.value
@@ -181,7 +184,7 @@ struct AppSettingsTests {
         let lock = AppLock(defaults: suite) { _ in await system.answer() }
         lock.setEnabled(true)
         let asking = Task { await lock.cameToFront(reason: "Open LumenBox") }
-        await system.waitUntilAsking()
+        await system.waitUntilHeld()
         lock.setEnabled(false)
         #expect(lock.state == .open)
         lock.setEnabled(true)
@@ -331,9 +334,23 @@ struct AppSettingsTests {
         // Changed on this phone since, not yet taken: what was taken does not cover it.
         #expect(told.toldAt(pairing, preferences: ConnectionPushPreferences(level: .off)) == nil)
 
-        // Read back by another instance over the same defaults, and gone with the sign-in.
+        // Read back by another instance over the same defaults.
         #expect(PushToldLedger(defaults: suite).toldAt(pairing, preferences: taken) == start)
+
+        // Changed here: what was taken before is forgotten — so that a change back to it finds
+        // nothing standing, where the telling of the change failed on the way — and is not said
+        // again until told. Another installation's taking is not touched.
+        let other = PushPairing(connId: "c-other", sessionID: UUID())
+        told.note(other, took: taken, at: start)
+        told.forget(pairing)
+        #expect(told.toldAt(pairing, preferences: taken) == nil)
+        #expect(told.toldAt(other, preferences: taken) == start)
+        told.note(pairing, took: taken, at: start.addingTimeInterval(60))
+        #expect(told.toldAt(pairing, preferences: taken) == start.addingTimeInterval(60))
+
+        // Gone with the sign-in.
         told.forgetting(but: [signedInAgain])
         #expect(told.toldAt(pairing, preferences: taken) == nil)
+        #expect(told.toldAt(other, preferences: taken) == nil)
     }
 }

@@ -308,6 +308,11 @@ public final class DevicePushSyncCoordinator: Sendable {
     private let store: InstallationStore
     private let gatewayClient: PushGatewayClient
     private let operationQueue = PushSyncOperationQueue()
+    /// Each installation's saves made outside the queue, counted (`INV-2701`). A change that
+    /// waits in the queue behind another operation is written only where nothing was saved for
+    /// the installation while it waited: what was saved later is the later wish — the one switch
+    /// saves every level before any of them is told, while a page's change may still be waiting.
+    private let savesOutsideQueue = SaveCounter()
 
     public init(store: InstallationStore, gatewayClient: PushGatewayClient) {
         self.store = store
@@ -345,12 +350,24 @@ public final class DevicePushSyncCoordinator: Sendable {
     ) throws {
         let offline = try store.offlineStore(forConnectionId: connectionID)
         try offline.put(preferences, table: Keys.preferencesTable, key: Keys.preferencesRow)
+        savesOutsideQueue.bump(connectionID)
     }
 
     @discardableResult
     public func savePreferencesLocal(
         for connection: InstallationConnection,
         preferences: ConnectionPushPreferences
+    ) throws -> Bool {
+        let saved = try write(preferences, for: connection)
+        if saved { savesOutsideQueue.bump(connection.id) }
+        return saved
+    }
+
+    /// The write itself, counted nowhere: inside the queue the order of the queue says which
+    /// change is the later one.
+    private func write(
+        _ preferences: ConnectionPushPreferences,
+        for connection: InstallationConnection
     ) throws -> Bool {
         try store.withOfflineStore(for: connection) { offline in
             try offline.put(preferences, table: Keys.preferencesTable, key: Keys.preferencesRow)
@@ -390,11 +407,15 @@ public final class DevicePushSyncCoordinator: Sendable {
         transport: any APITransport,
         preferencesOverride: ConnectionPushPreferences? = nil
     ) async throws -> ConnectionPushPreferences? {
-        try await operationQueue.run(connectionID: connection.id) {
+        // Counted before the change takes its place in the queue: a save made for the installation
+        // from then until its turn comes is a later one.
+        let savedBefore = preferencesOverride == nil ? nil : savesOutsideQueue.count(connection.id)
+        return try await operationQueue.run(connectionID: connection.id) {
             try await self.syncConnectionPushSerial(
                 connection: connection,
                 transport: transport,
-                preferencesOverride: preferencesOverride
+                preferencesOverride: preferencesOverride,
+                savedBefore: savedBefore
             )
         }
     }
@@ -402,12 +423,17 @@ public final class DevicePushSyncCoordinator: Sendable {
     private func syncConnectionPushSerial(
         connection: InstallationConnection,
         transport: any APITransport,
-        preferencesOverride: ConnectionPushPreferences?
+        preferencesOverride: ConnectionPushPreferences?,
+        savedBefore: UInt64?
     ) async throws -> ConnectionPushPreferences? {
         try Task.checkCancellation()
         guard store.isCurrentInstallation(connection) else { return nil }
-        if let preferencesOverride {
-            guard try savePreferencesLocal(for: connection, preferences: preferencesOverride) else { return nil }
+        if let preferencesOverride, let savedBefore {
+            // Overtaken while it waited — the one switch saved every level meanwhile — it is not
+            // written: what stands is the later save, and that is what is told below.
+            if savedBefore == savesOutsideQueue.count(connection.id) {
+                guard try write(preferencesOverride, for: connection) else { return nil }
+            }
         }
 
         while true {
@@ -471,10 +497,7 @@ public final class DevicePushSyncCoordinator: Sendable {
         try await operationQueue.run(connectionID: connection.id) {
             try Task.checkCancellation()
             guard self.store.isCurrentInstallation(connection) else { return false }
-            guard try self.savePreferencesLocal(
-                for: connection,
-                preferences: ConnectionPushPreferences(level: .off)
-            ) else { return false }
+            guard try self.write(ConnectionPushPreferences(level: .off), for: connection) else { return false }
             try Task.checkCancellation()
             guard self.store.isCurrentInstallation(connection) else { return false }
             let deleted = try await self.deleteConnectionPush(using: transport)
@@ -514,7 +537,8 @@ public final class DevicePushSyncCoordinator: Sendable {
     /// awaited, so that none is left half-done by an installation that does not answer, or by the
     /// app ending in between — and each is then told in turn. Says of each, by connection id,
     /// whether it took them. An installation that could not be saved is told nothing, and is left
-    /// out of what is said.
+    /// out of what is said. A change of the installation's own page still waiting in the queue
+    /// does not write its level back over what was saved here (`savesOutsideQueue`).
     @discardableResult
     public func syncAllAfterSaving(
         _ wanted: [(connection: InstallationConnection, preferences: ConnectionPushPreferences)],
@@ -540,6 +564,21 @@ public final class DevicePushSyncCoordinator: Sendable {
             throw PushSyncError.httpStatus(response.statusCode)
         }
         return true
+    }
+}
+
+/// How many times each installation's preferences were saved outside the queue
+/// (`DevicePushSyncCoordinator`): by any thread, read by any.
+private final class SaveCounter: @unchecked Sendable {
+    private let lock = NSLock()
+    private var counts: [String: UInt64] = [:]
+
+    func bump(_ connectionID: String) {
+        lock.withLock { counts[connectionID, default: 0] &+= 1 }
+    }
+
+    func count(_ connectionID: String) -> UInt64 {
+        lock.withLock { counts[connectionID, default: 0] }
     }
 }
 

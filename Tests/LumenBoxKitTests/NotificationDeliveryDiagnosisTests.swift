@@ -153,5 +153,14 @@ struct NotificationDeliveryDiagnosisTests {
         // Across the long night: nine hours, over at seven all the same.
         #expect(NotificationDeliveryDiagnosis.quietUntil(night, now: at(10, 31, 23)) == at(11, 1, 7))
         #expect(NotificationDeliveryDiagnosis.quietUntil(night, now: at(11, 1, 6, 30)) == at(11, 1, 7), "half past six that morning is in")
+
+        // A span the clock jumps over altogether — half past two to three is the half hour it
+        // skips — is no span that day: not, by its two ends landing on one time, a span across
+        // midnight ending the next morning. The day after, it is an ordinary half hour.
+        let skipped = QuietHoursPreference(startLocalTime: "02:30", endLocalTime: "03:00", timezone: "America/New_York")
+        #expect(NotificationDeliveryDiagnosis.quietUntil(skipped, now: at(3, 8, 12)) == nil)
+        #expect(NotificationDeliveryDiagnosis.quietUntil(skipped, now: at(3, 8, 1)) == nil)
+        #expect(NotificationDeliveryDiagnosis.quietUntil(skipped, now: at(3, 9, 2, 45)) == at(3, 9, 3))
+        #expect(NotificationDeliveryDiagnosis.quietUntil(skipped, now: at(3, 9, 3)) == nil)
     }
 }

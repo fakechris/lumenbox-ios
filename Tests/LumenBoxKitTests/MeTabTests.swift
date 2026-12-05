@@ -260,5 +260,14 @@ struct MeTabTests {
         #expect(!body.contains("updatePreferences("), "no installation waits for another to be saved")
         let toldAsTaken = "onTaken: { connection, preferences, at in told.note(PushPairing(connection), took: preferences, at: at) }"
         #expect(delegate.components(separatedBy: toldAsTaken).count >= 3, "for every installation, and for the one switch")
+        // Changed here: what the installation took before is forgotten first, before anything is
+        // awaited — on its page, by the one switch, and when it is told off — so that a telling
+        // which fails on the way (and may have been taken all the same) leaves nothing stale for
+        // a change back to find.
+        let page = "if preferences != self.preferences(for: connection) { told.forget(PushPairing(connection)) }"
+        #expect(delegate.contains(page))
+        #expect(body.contains("if preferences != standing { self.told.forget(pairing) }"))
+        let disabling = try #require(delegate.range(of: "func disablePush(for connection: InstallationConnection) async -> Bool {"))
+        #expect(delegate[disabling.upperBound...].prefix(500).contains("told.forget(PushPairing(connection))"))
     }
 }

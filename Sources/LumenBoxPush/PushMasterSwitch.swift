@@ -128,6 +128,18 @@ public final class PushToldLedger: @unchecked Sendable {
         }
     }
 
+    /// The installation is being told something else: what it took before stands for nothing from
+    /// here, until a sync succeeds and says what it took now. For one that fails on the way may
+    /// have been taken all the same, and a change back to what was taken before must not find
+    /// the old taking waiting.
+    public func forget(_ pairing: PushPairing) {
+        lock.withLock {
+            var told = Self.read(from: defaults)
+            told[pairing] = nil
+            Self.write(told, to: defaults)
+        }
+    }
+
     /// Forgets the installations no longer on the phone, and the sign-ins they are no longer in.
     public func forgetting(but pairings: [PushPairing]) {
         lock.withLock {

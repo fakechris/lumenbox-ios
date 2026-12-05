@@ -140,6 +140,12 @@ final class PushNotificationDelegate: NSObject, UIApplicationDelegate, UNUserNot
     ) async throws -> Bool {
         defer { preferencesChanges += 1 }
         guard let syncCoordinator else { return false }
+        // Changed here: what the installation took before is not what stands now, and is
+        // forgotten before anything is awaited — so that only a sync succeeding from here on
+        // says it was told (`PushToldLedger`). One that fails on the way may have been taken all
+        // the same, and a change back to what it took before must not find the old taking still
+        // standing.
+        if preferences != self.preferences(for: connection) { told.forget(PushPairing(connection)) }
         guard let transport = transports[connection.id] else {
             _ = try syncCoordinator.savePreferencesLocal(for: connection, preferences: preferences)
             return false
@@ -159,6 +165,8 @@ final class PushNotificationDelegate: NSObject, UIApplicationDelegate, UNUserNot
 
     func disablePush(for connection: InstallationConnection) async -> Bool {
         guard let syncCoordinator else { return false }
+        // Told off from here: what it took before stands no longer, whatever comes of the telling.
+        told.forget(PushPairing(connection))
         guard let transport = transports[connection.id] else {
             try? syncCoordinator.savePreferencesLocal(
                 for: connection,
@@ -290,8 +298,13 @@ final class PushNotificationDelegate: NSObject, UIApplicationDelegate, UNUserNot
                 uniquingKeysWith: { first, _ in first }
             ))
         let wanted = current.compactMap { pairing, connection in
-            levels[pairing].map { preference in
-                (connection, ConnectionPushPreferences(level: preference, quietHours: preferences(for: connection).quietHours))
+            levels[pairing].map { level in
+                let standing = self.preferences(for: connection)
+                let preferences = ConnectionPushPreferences(level: level, quietHours: standing.quietHours)
+                // Each one whose level changes is told something else from here: what it took
+                // before is forgotten first, as in `updatePreferences`.
+                if preferences != standing { self.told.forget(pairing) }
+                return (connection, preferences)
             }
         }
         let transports = self.transports

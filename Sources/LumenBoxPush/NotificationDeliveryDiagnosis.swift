@@ -185,7 +185,10 @@ public enum NotificationDeliveryDiagnosis {
         let today = calendar.startOfDay(for: now)
         guard let startToday = calendar.date(bySettingHour: start.hour, minute: start.minute, second: 0, of: today),
               let endToday = calendar.date(bySettingHour: end.hour, minute: end.minute, second: 0, of: today) else { return nil }
-        if startToday < endToday {
+        // Which side of midnight the span falls on is the clock's to say, not the resolved dates':
+        // on the morning the clock jumps, a span it skips altogether resolves to no time at all.
+        if (start.hour, start.minute) < (end.hour, end.minute) {
+            guard startToday < endToday else { return nil }
             return now >= startToday && now < endToday ? endToday : nil
         }
         // Across midnight: the evening's part, ending the next day by the calendar, or the morning's.

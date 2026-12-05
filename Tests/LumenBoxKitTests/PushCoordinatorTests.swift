@@ -112,6 +112,51 @@ private final class PushTestTransport: WakeNotificationTransport, @unchecked Sen
     }
 }
 
+/// Answers its first request only once let go — an installation slow to answer — and every one
+/// after that at once, with the same response.
+private final class FirstHeldTransport: APITransport, @unchecked Sendable {
+    private let lock = NSLock()
+    private let response: TransportResponse
+    private var held: CheckedContinuation<TransportResponse, Error>?
+    private var letGone = false
+    private var methods: [String] = []
+
+    init(response: TransportResponse) {
+        self.response = response
+    }
+
+    func send(_ request: TransportRequest) async throws -> TransportResponse {
+        let isFirst = lock.withLock {
+            methods.append(request.method)
+            return !letGone && held == nil
+        }
+        guard isFirst else { return response }
+        return try await withCheckedThrowingContinuation { continuation in
+            lock.withLock { held = continuation }
+        }
+    }
+
+    /// Whether the first request is in — and held — or was let go already.
+    func hasStarted() -> Bool {
+        lock.withLock { held != nil || letGone }
+    }
+
+    var sent: [String] {
+        lock.withLock { methods }
+    }
+
+    /// Lets the first request go; every one from here on is answered at once.
+    func letGo() {
+        let continuation = lock.withLock { () -> CheckedContinuation<TransportResponse, Error>? in
+            let gone = held
+            held = nil
+            letGone = true
+            return gone
+        }
+        continuation?.resume(returning: response)
+    }
+}
+
 private final class NonCooperativePushTestTransport: WakeNotificationTransport, @unchecked Sendable {
     private let lock = NSLock()
     private var continuation: CheckedContinuation<TransportResponse, Error>?
@@ -1018,6 +1063,56 @@ struct PushCoordinatorTests {
         #expect(takings.map(\.preferences) == [ConnectionPushPreferences(level: .off), ConnectionPushPreferences(level: .off)])
         let times = try #require(takings.count == 2 ? takings.map(\.at) : nil)
         #expect(times[1] >= times[0].addingTimeInterval(0.05), "each with the time of its own taking")
+    }
+
+    @Test func anOlderChangeStillWaitingInTheQueueDoesNotWriteItsLevelBackOverWhatTheOneSwitchSaved() async throws {
+        let made = try await twoOrganisations()
+        defer { try? FileManager.default.removeItem(at: made.root) }
+        let coordinator = made.coordinator
+        let slow = made.slow
+        // The installation answers a PUT with what it configured, and a removal with no body.
+        let held = FirstHeldTransport(response: TransportResponse(
+            statusCode: 200,
+            body: try JSONEncoder().encode(DevicePush(
+                deviceId: "device-1", connId: slow.connId, level: .known(.needsYouAndCompletions), updatedAt: "2026-12-03T00:00:00Z"
+            ))
+        ))
+
+        // A telling of this installation is under way, and the installation has not answered.
+        let underway = Task { try await coordinator.syncConnectionPushReported(connection: slow, transport: held) }
+        for _ in 0..<1_000 where !held.hasStarted() {
+            try await Task.sleep(for: .milliseconds(2))
+        }
+        try #require(held.hasStarted(), "the installation is being asked")
+
+        // A change on its page — it waits in the queue behind the telling under way — and then,
+        // before either has had its turn, the one switch turns everything off.
+        let page = Task {
+            try await coordinator.syncConnectionPushReported(
+                connection: slow,
+                transport: held,
+                preferencesOverride: ConnectionPushPreferences(level: .needsYouAndCompletions)
+            )
+        }
+        let switching = Task {
+            await coordinator.syncAllAfterSaving(
+                [(slow, ConnectionPushPreferences(level: .off))],
+                transportForConnection: { _ in held }
+            )
+        }
+        for _ in 0..<1_000 where coordinator.readPreferences(for: slow).level != .off {
+            try await Task.sleep(for: .milliseconds(2))
+        }
+        #expect(coordinator.readPreferences(for: slow) == ConnectionPushPreferences(level: .off), "saved before anything was awaited")
+
+        // Let the installation answer: the change that waited must not write its level back.
+        held.letGo()
+        _ = try? await underway.value
+        _ = try? await page.value
+        #expect(await switching.value == [slow.id: true])
+        #expect(coordinator.readPreferences(for: slow) == ConnectionPushPreferences(level: .off), "off on this phone")
+        #expect(held.sent.first == "PUT", "one asking before the switch was turned")
+        #expect(held.sent.dropFirst().allSatisfy { $0 == "DELETE" }, "and only removals after it: \(held.sent)")
     }
 
     @Test func notificationCleanupSelectsOnlyRemovedConnectionRequests() {
