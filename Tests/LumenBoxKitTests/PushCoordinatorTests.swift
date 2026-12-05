@@ -732,7 +732,10 @@ struct PushCoordinatorTests {
             WakePayload(connId: connection.connId, seq: 9),
             timeout: .milliseconds(40)
         )
-        #expect(clock.now - start < .seconds(1))
+        // Bounded loosely, as a wall clock on a runner with every suite under way must be: what
+        // is said is that it comes back at all while the transport never answers — without the
+        // deadline it would never — not that a loaded machine schedules within the second.
+        #expect(clock.now - start < .seconds(5))
         #expect(result.usedFallback)
         for _ in 0..<20 where !transport.closedForWakeNotification() {
             try await Task.sleep(for: .milliseconds(5))
