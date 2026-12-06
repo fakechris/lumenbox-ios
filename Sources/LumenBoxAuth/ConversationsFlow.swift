@@ -60,11 +60,16 @@ public final class ConversationsFlow {
     private var watchTask: Task<Void, Never>?
     /// Which watching stands: a new one starts with each `watch()`.
     private var watchRun = 0
-    /// Which reading of the list stands (`load()`): an older page asked for before a reload is dropped.
+    /// Which reading of the list stands (`load()`): an older page asked for before a reload is dropped,
+    /// and the reading or the page it superseded waits for the one that stands (`settled`).
     private var generation = 0
-    /// Whether the list is being read whole (`load()`), which reads the first page after the ledger:
-    /// nothing is read behind its back meanwhile.
+    /// Whether the reading of the list that stands is under way (`load()`), which reads the first
+    /// page after the ledger: nothing is read behind its back meanwhile. A reading another
+    /// superseded does not end it.
     private var reading = false
+    /// The readings, and the pages behind the first, that a whole read superseded, each waiting for
+    /// the one that stands to end.
+    private var superseded: [CheckedContinuation<Void, Never>] = []
     /// Rises with every `conversation` change the ledger or the events stream tells of. The list is
     /// behind while `directoryRead` is lower than it.
     private var directoryChanges = 0
@@ -140,13 +145,28 @@ public final class ConversationsFlow {
 
     /// The ledger is read first, so the list that follows is the one after what changed; then the
     /// list, written down. With nothing to reach, what was last read shows.
+    ///
+    /// Another whole read beginning while this one is on its way makes this one's page say nothing:
+    /// this one then returns once that one has ended, to the list as it left it — read, or not read.
     public func load() async {
         generation += 1
         let asked = generation
         reading = true
+        await readWhole(asked)
+        await settled()
+    }
+
+    /// `load()`'s reading, the one numbered `asked` (`generation`). The reading that stands ends it;
+    /// one another superseded ends nothing here (`settled` waits for that other).
+    private func readWhole(_ asked: Int) async {
         defer {
-            reading = false
-            readDirectorySoon()
+            if asked == generation {
+                reading = false
+                let waiting = superseded
+                superseded = []
+                waiting.forEach { $0.resume() }
+                readDirectorySoon()
+            }
         }
         if conversations.isEmpty {
             conversations = cachedConversations()
@@ -178,7 +198,8 @@ public final class ConversationsFlow {
         }
     }
 
-    /// The next page.
+    /// The next page. A page that comes back after a whole read of the list began says nothing, and
+    /// returns once that read has ended.
     public func loadMore() async {
         guard let cursor = nextCursor else { return }
         let asked = generation
@@ -186,7 +207,7 @@ public final class ConversationsFlow {
         guard let transport = try? await transportProvider() else { return }
         do {
             let page = try JSONDecoder().decode(ConversationPage.self, from: try await get("/api/v1/conversations?limit=50&cursor=\(Self.query(cursor))", over: transport))
-            guard asked == generation else { return }
+            guard asked == generation else { await settled(); return }
             // What the list has already is not this page's to say again — least of all whether it may
             // be written, which a first page read again may have changed while this one was on its way.
             let known = Set(conversations.map(\.id)).union(gone.subtracting(knownGone))
@@ -197,11 +218,19 @@ public final class ConversationsFlow {
             loadedBehind = true
             remember()
         } catch let problem as InstallationProblem {
-            guard asked == generation else { return }
+            guard asked == generation else { await settled(); return }
             failed(problem)
         } catch {
             // Asked for again.
+            await settled()
         }
+    }
+
+    /// Waits, where a whole read of the list is under way, for it to end: what was asked for before
+    /// it began returns to the list as that read left it. None under way: nothing to wait for.
+    private func settled() async {
+        guard reading else { return }
+        await withCheckedContinuation { superseded.append($0) }
     }
 
     /// What changed since the ledger was last read (`GET /changes`), for a phone waking, starting or

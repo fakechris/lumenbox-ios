@@ -200,12 +200,14 @@ struct RosterScreen: View {
     /// it is now — a route from elsewhere may have made another installation the one shown in this
     /// very change (`showConversation`). And a task's page names its conversation by its id alone,
     /// which the list may not have read: there it is asked for (`ConversationSelection.ask`), and
-    /// the list is read on for it.
+    /// the list is read on for it. On the stack it takes the place of what was asked for before —
+    /// the width having turned compact meanwhile — were that found after.
     private func show(_ route: ConversationRoute) {
         if regular {
             selection.installationChanged(to: installation?.id)
             selection.ask(route.conversationId, locating: route.locate, read: conversationIds, moreBehind: moreBehind)
         } else {
+            selection.unask()
             path = [route]
         }
     }
@@ -219,7 +221,9 @@ struct RosterScreen: View {
     /// after every page, the last one too — once the list has the conversation it stands beside the
     /// roster, or, the width being compact by then, goes on the stack — until there is no page
     /// behind, or a page did not come. Asked for no longer meanwhile — a line tapped, the
-    /// installation changed, another asked for — the reading ends and says nothing.
+    /// installation changed, another asked for, a conversation opened on the stack — the reading
+    /// ends and says nothing. A read of the list that another superseded returns once that one has
+    /// ended (`ConversationsFlow.load`): nothing is said to have not come while one is on its way.
     private func readWhatWasAsked() async {
         guard case .reading(let conversationId, let locating)? = selection.asked, let list else { return }
         if list.firstPageReads == 0 {
@@ -243,8 +247,12 @@ struct RosterScreen: View {
             case .missing:
                 return
             case .readOn:
+                let reads = list.firstPageReads
                 let behind = list.nextCursor
                 await list.loadMore()
+                // The list was read whole meanwhile, and the page behind was let go: asked again
+                // from where the list stands.
+                if list.firstPageReads != reads { continue }
                 // The page did not come: the cursor did not move, and asking again would ask for
                 // the same page.
                 if list.nextCursor == behind {

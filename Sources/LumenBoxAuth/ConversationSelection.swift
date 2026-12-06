@@ -97,6 +97,14 @@ public final class ConversationSelection {
         asked = .unreadable
     }
 
+    /// Asks for nothing: what was asked for is asked for no longer, and nothing else moves — neither
+    /// what stands there nor the reading's end, come late. A conversation opened on the stack
+    /// meanwhile, where there is no room beside the roster (`RosterScreen.show`): what was asked
+    /// for would stand in that one's place were it found after.
+    public func unask() {
+        asked = nil
+    }
+
     /// Another installation is the one shown: what stood beside the roster, and what was asked
     /// for, belonged to the one before. The same installation changes nothing — so that a route
     /// from elsewhere that made another installation the one shown (`showConversation`) is kept

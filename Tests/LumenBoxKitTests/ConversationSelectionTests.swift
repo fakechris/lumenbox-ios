@@ -141,6 +141,29 @@ struct ConversationSelectionTests {
         #expect(selection.asked == .reading(conversationId: "chat-9", locating: nil))
     }
 
+    @Test("Asked for nothing — a conversation opened on the stack meanwhile: the asking ends, and nothing else moves")
+    func unasking() {
+        let selection = ConversationSelection()
+        selection.unask()
+        #expect(selection.asked == nil, "nothing asked for: nothing changes")
+
+        // The list is being read for another, and a conversation is opened on the stack instead:
+        // asked for no longer, or it would stand in that one's place were it found after.
+        #expect(selection.ask("chat-9", read: ["main-1"], moreBehind: true) == .readOn)
+        selection.unask()
+        #expect(selection.asked == nil)
+        #expect(selection.conversationId == nil, "nothing is chosen by it")
+        // The reading's end, come late: nothing is said.
+        selection.askingUnreadable()
+        #expect(selection.asked == nil)
+
+        // What stands there stands.
+        selection.select("main-1", locating: "question:q-1")
+        selection.unask()
+        #expect(selection.conversationId == "main-1")
+        #expect(selection.locating == "question:q-1")
+    }
+
     @Test("Another installation is the one shown: what stood there, and what was asked for, was the one before's — whichever comes first, the change or a route that made it the one shown")
     func anotherInstallationIsShown() {
         let selection = ConversationSelection()

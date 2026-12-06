@@ -197,6 +197,23 @@ struct RosterSplitTests {
             }
             return
             """))
+        // A page behind the first that a whole read of the list let go — the list was read whole
+        // meanwhile, and that read has ended (`ConversationsFlow.loadMore`): asked again from where
+        // the list stands, before the page is said to have not come.
+        let letGo = try Self.position(of: "if list.firstPageReads != reads { continue }", in: reading)
+        let notCame = try Self.position(of: "if list.nextCursor == behind {", in: reading)
+        #expect(page < letGo && letGo < notCame)
+        #expect(Self.says(reading, "let reads = list.firstPageReads\nlet behind = list.nextCursor\nawait list.loadMore()"))
+
+        // A conversation opened on the stack meanwhile — the width having turned compact while the
+        // list was read for another — ends the asking: found after, it would stand in that one's place.
+        let door = try Self.part(roster, from: "private func show(_ route: ConversationRoute) {", until: "/// Whether the list may have a page behind")
+        #expect(Self.says(door, """
+            } else {
+                selection.unask()
+                path = [route]
+            }
+            """))
         // A page that did not come ends the reading, said so.
         #expect(Self.says(reading, """
             if list.nextCursor == behind {
