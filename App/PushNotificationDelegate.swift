@@ -36,6 +36,18 @@ final class PushNotificationDelegate: NSObject, UIApplicationDelegate, UNUserNot
     private var coordinatorStore: InstallationStore?
     private var connections: [InstallationConnection] = []
     private var transports: [String: any APITransport] = [:]
+    /// When each installation last took this phone's push, and what it took — and what each had
+    /// before every installation was turned off together (`INV-2701`): this app's own.
+    private let told: PushToldLedger
+    private let master: PushMasterSwitch
+    /// Counted each time an installation's preferences were changed from its own page
+    /// (`INV-2701`): 我 reads the one switch and each level again, for such a change does not
+    /// touch `connections`.
+    private(set) var preferencesChanges = 0
+    /// The wakes the extension was called for, and the taps and answers of loop ① (`INV-2701`): in
+    /// the App Group's defaults, the one place the extension and the app both write.
+    @ObservationIgnored private let wakes: WakeLedger
+    @ObservationIgnored private let loop: LoopLedger
     var cleanupWarningConnection: String?
     /// The sign-in each installation was last seen in, and when it began (`PushSessionLedger`),
     /// kept between launches: a banner tapped at the next launch still finds the count.
@@ -53,6 +65,11 @@ final class PushNotificationDelegate: NSObject, UIApplicationDelegate, UNUserNot
         sessions = UserDefaults.standard.data(forKey: Self.sessionsKey)
             .flatMap { try? JSONDecoder().decode(PushSessionLedger.self, from: $0) }
             ?? PushSessionLedger()
+        told = PushToldLedger(defaults: .standard)
+        master = PushMasterSwitch(defaults: .standard)
+        let group = UserDefaults(suiteName: AppModel.groupIdentifier) ?? .standard
+        wakes = WakeLedger(defaults: group)
+        loop = LoopLedger(defaults: group)
         super.init()
     }
 
@@ -109,6 +126,11 @@ final class PushNotificationDelegate: NSObject, UIApplicationDelegate, UNUserNot
         }
         self.connections = connections
         self.transports = transports
+        // Under the sign-in each is in now: an organisation signed in again since is not handed
+        // what was kept for the one before (`PushPairing`).
+        let pairings = connections.map(PushPairing.init)
+        master.forgetting(but: pairings)
+        told.forgetting(but: pairings)
         await syncConnections()
     }
 
@@ -116,16 +138,25 @@ final class PushNotificationDelegate: NSObject, UIApplicationDelegate, UNUserNot
         for connection: InstallationConnection,
         preferences: ConnectionPushPreferences
     ) async throws -> Bool {
+        defer { preferencesChanges += 1 }
         guard let syncCoordinator else { return false }
+        // Changed here: what the installation took before is not what stands now, and is
+        // forgotten before anything is awaited — so that only a sync succeeding from here on
+        // says it was told (`PushToldLedger`). One that fails on the way may have been taken all
+        // the same, and a change back to what it took before must not find the old taking still
+        // standing.
+        if preferences != self.preferences(for: connection) { told.forget(PushPairing(connection)) }
         guard let transport = transports[connection.id] else {
             _ = try syncCoordinator.savePreferencesLocal(for: connection, preferences: preferences)
             return false
         }
-        return try await syncCoordinator.syncConnectionPush(
+        guard let taken = try await syncCoordinator.syncConnectionPushReported(
             connection: connection,
             transport: transport,
             preferencesOverride: preferences
-        )
+        ) else { return false }
+        told.note(PushPairing(connection), took: taken, at: Date())
+        return true
     }
 
     func preferences(for connection: InstallationConnection) -> ConnectionPushPreferences {
@@ -134,6 +165,8 @@ final class PushNotificationDelegate: NSObject, UIApplicationDelegate, UNUserNot
 
     func disablePush(for connection: InstallationConnection) async -> Bool {
         guard let syncCoordinator else { return false }
+        // Told off from here: what it took before stands no longer, whatever comes of the telling.
+        told.forget(PushPairing(connection))
         guard let transport = transports[connection.id] else {
             try? syncCoordinator.savePreferencesLocal(
                 for: connection,
@@ -141,9 +174,12 @@ final class PushNotificationDelegate: NSObject, UIApplicationDelegate, UNUserNot
             )
             return false
         }
-        return await PushOperationDeadline.run(timeout: .seconds(3), fallback: false) {
+        let disabled = await PushOperationDeadline.run(timeout: .seconds(3), fallback: false) {
             (try? await syncCoordinator.disableConnectionPush(connection: connection, transport: transport)) == true
         }
+        // Told off: the installation took the removal, which is what stands here now.
+        if disabled { told.note(PushPairing(connection), took: ConnectionPushPreferences(level: .off), at: Date()) }
+        return disabled
     }
 
     @discardableResult
@@ -193,13 +229,91 @@ final class PushNotificationDelegate: NSObject, UIApplicationDelegate, UNUserNot
         await syncConnections()
     }
 
-    private func syncConnections() async {
+    /// Tells each of `connections` — every one by default — what stands on this phone, and puts
+    /// down when each took it, as each does.
+    private func syncConnections(_ connections: [InstallationConnection]? = nil) async {
+        guard let syncCoordinator else { return }
+        let connections = connections ?? self.connections
+        let transports = self.transports
+        let told = self.told
+        await syncCoordinator.syncAllReported(
+            connections,
+            transportForConnection: { transports[$0.id] },
+            onTaken: { connection, preferences, at in told.note(PushPairing(connection), took: preferences, at: at) }
+        )
+    }
+
+    // MARK: - 我: notifications (`INV-2701`)
+
+    /// A token from the push gateway is held: this phone is registered for pushes.
+    var hasPushToken: Bool {
+        gateway.cachedCapabilityToken() != nil
+    }
+
+    /// On while an installation on this phone is told to wake it.
+    var pushIsOn: Bool {
+        PushMasterSwitch.isOn(levels: connections.map { preferences(for: $0).level })
+    }
+
+    /// When an installation last took this phone's push as it stands on this phone, under its
+    /// present sign-in; nil while a change made here was not yet taken there.
+    func toldAt(_ connection: InstallationConnection) -> Date? {
+        told.toldAt(PushPairing(connection), preferences: preferences(for: connection))
+    }
+
+    /// The wakes the extension was called for, the last thirty days, oldest first.
+    var wakeRecords: [WakeRecord] {
+        wakes.records()
+    }
+
+    /// A banner was tapped, or something waiting was answered (`InboxFlow.onAnswered`): counted
+    /// for loop ① by the time alone (`LoopLedger`).
+    func noteLoop(_ kind: LoopEvent.Kind, at date: Date = Date()) {
+        loop.note(kind, at: date)
+    }
+
+    /// Asks the installation to take this phone's push as it stands (`INV-2701`): what "tell it
+    /// again" does, when it was not told, or was told in the pairing before.
+    func tellAgain(_ connection: InstallationConnection) async {
+        _ = try? await updatePreferences(for: connection, preferences: preferences(for: connection))
+    }
+
+    func loopStatistics(now: Date = Date()) -> LoopStatistics {
+        LoopStatistics.make(wakes: wakes.records(), events: loop.events(), now: now)
+    }
+
+    /// Every installation at once (`PushMasterSwitch`): off remembers each one's level on the way
+    /// and turns everything off; on gives them back. Every level is saved on this phone first —
+    /// all of them, before anything is awaited — and then each installation is told; what cannot
+    /// reach its installation is kept here for it, as it is from its own page. Only the level is
+    /// the switch's: each one's quiet hours stay its own.
+    func setPush(_ on: Bool) async {
         guard let syncCoordinator else { return }
         let connections = self.connections
-        let transports = self.transports
-        _ = await syncCoordinator.syncAllConnections(connections) { connection in
-            transports[connection.id]
+        let current = Dictionary(connections.map { (PushPairing($0), $0) }, uniquingKeysWith: { first, _ in first })
+        let levels = on
+            ? master.turningOn(pairings: Array(current.keys))
+            : master.turningOff(Dictionary(
+                current.map { ($0.key, preferences(for: $0.value).level) },
+                uniquingKeysWith: { first, _ in first }
+            ))
+        let wanted = current.compactMap { pairing, connection in
+            levels[pairing].map { level in
+                let standing = self.preferences(for: connection)
+                let preferences = ConnectionPushPreferences(level: level, quietHours: standing.quietHours)
+                // Each one whose level changes is told something else from here: what it took
+                // before is forgotten first, as in `updatePreferences`.
+                if preferences != standing { self.told.forget(pairing) }
+                return (connection, preferences)
+            }
         }
+        let transports = self.transports
+        let told = self.told
+        await syncCoordinator.syncAllAfterSaving(
+            wanted,
+            transportForConnection: { transports[$0.id] },
+            onTaken: { connection, preferences, at in told.note(PushPairing(connection), took: preferences, at: at) }
+        )
     }
 
     private var isPushFixture: Bool {
@@ -225,6 +339,8 @@ final class PushNotificationDelegate: NSObject, UIApplicationDelegate, UNUserNot
     }
 
     private func opened(_ tap: PushNotificationTap) async {
+        // Loop ① begins with the tap (`LoopLedger`): an answer that follows is timed from here.
+        loop.note(.tap)
         guard let openNotification else {
             pendingTap = tap
             return

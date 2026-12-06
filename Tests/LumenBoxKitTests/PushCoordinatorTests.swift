@@ -1,6 +1,6 @@
 import Foundation
 import LumenBoxContract
-import LumenBoxPush
+@testable import LumenBoxPush
 import LumenBoxStorage
 import LumenBoxTransport
 import Testing
@@ -8,6 +8,30 @@ import Testing
 private struct GatewayCall: Sendable {
     let origin: String
     let request: TransportRequest
+}
+
+/// What was said of a taking, and in what order it was said against what the installations were asked.
+private final class TakenLog: @unchecked Sendable {
+    private let lock = NSLock()
+    private var recorded: [(connection: String, preferences: ConnectionPushPreferences, at: Date)] = []
+    private var order: [String] = []
+
+    func taken(_ connection: InstallationConnection, _ preferences: ConnectionPushPreferences, at: Date) {
+        lock.withLock {
+            recorded.append((connection.id, preferences, at))
+            order.append("\(connection.id) taken")
+        }
+    }
+
+    func asked(_ id: String) {
+        lock.withLock { order.append("\(id) asked") }
+    }
+
+    var entries: [(connection: String, preferences: ConnectionPushPreferences, at: Date)] {
+        lock.withLock { recorded }
+    }
+
+    var said: [String] { lock.withLock { order } }
 }
 
 private actor GatewayRecorder {
@@ -85,6 +109,51 @@ private final class PushTestTransport: WakeNotificationTransport, @unchecked Sen
 
     func closedForWakeNotification() -> Bool {
         lock.withLock { closeCount > 0 }
+    }
+}
+
+/// Answers its first request only once let go — an installation slow to answer — and every one
+/// after that at once, with the same response.
+private final class FirstHeldTransport: APITransport, @unchecked Sendable {
+    private let lock = NSLock()
+    private let response: TransportResponse
+    private var held: CheckedContinuation<TransportResponse, Error>?
+    private var letGone = false
+    private var methods: [String] = []
+
+    init(response: TransportResponse) {
+        self.response = response
+    }
+
+    func send(_ request: TransportRequest) async throws -> TransportResponse {
+        let isFirst = lock.withLock {
+            methods.append(request.method)
+            return !letGone && held == nil
+        }
+        guard isFirst else { return response }
+        return try await withCheckedThrowingContinuation { continuation in
+            lock.withLock { held = continuation }
+        }
+    }
+
+    /// Whether the first request is in — and held — or was let go already.
+    func hasStarted() -> Bool {
+        lock.withLock { held != nil || letGone }
+    }
+
+    var sent: [String] {
+        lock.withLock { methods }
+    }
+
+    /// Lets the first request go; every one from here on is answered at once.
+    func letGo() {
+        let continuation = lock.withLock { () -> CheckedContinuation<TransportResponse, Error>? in
+            let gone = held
+            held = nil
+            letGone = true
+            return gone
+        }
+        continuation?.resume(returning: response)
     }
 }
 
@@ -708,7 +777,10 @@ struct PushCoordinatorTests {
             WakePayload(connId: connection.connId, seq: 9),
             timeout: .milliseconds(40)
         )
-        #expect(clock.now - start < .seconds(1))
+        // Bounded loosely, as a wall clock on a runner with every suite under way must be: what
+        // is said is that it comes back at all while the transport never answers — without the
+        // deadline it would never — not that a loaded machine schedules within the second.
+        #expect(clock.now - start < .seconds(5))
         #expect(result.usedFallback)
         for _ in 0..<20 where !transport.closedForWakeNotification() {
             try await Task.sleep(for: .milliseconds(5))
@@ -761,8 +833,12 @@ struct PushCoordinatorTests {
             return true
         }
 
+        // The deadline fires on its own, the gate being held until after this: how long it took is
+        // bounded loosely, for a runner with every suite under way at once oversleeps a
+        // forty-millisecond deadline by more than a second (CI, `INV-2701`) — and the point is
+        // that it returns at all, not how promptly.
         #expect(!result)
-        #expect(clock.now - start < .seconds(1))
+        #expect(clock.now - start < .seconds(5))
         await gate.release()
     }
 
@@ -872,6 +948,179 @@ struct PushCoordinatorTests {
         let finalRequest = try JSONDecoder().decode(DevicePushRequest.self, from: #require(last.body))
         #expect(try #require(finalRequest.level) == .known(.needsYouAndCompletions))
         #expect(coordinator.readPreferences(connectionID: connection.id).level == .needsYouAndCompletions)
+    }
+
+    /// A store with two organisations and a push token for the phone: `slow` first, `quick` second.
+    private func twoOrganisations() async throws -> (
+        root: URL, coordinator: DevicePushSyncCoordinator, slow: InstallationConnection, quick: InstallationConnection
+    ) {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let keychain = InMemoryKeychainStore()
+        let store = try InstallationStore(keychain: keychain, rootDirectory: root)
+        func organisation(_ id: String) -> InstallationConnection {
+            InstallationConnection(
+                id: id, connId: "c_\(id)", kind: .organisation, displayName: id, serverOriginOrRelayURL: "https://\(id).example"
+            )
+        }
+        let slow = organisation("org-slow")
+        let quick = organisation("org-quick")
+        try store.addConnection(slow)
+        try store.addConnection(quick)
+        let capability = "LumenPushToken[AbCdEfGhIjKlMnOpQrSt12]"
+        let gateway = PushGatewayClient(
+            keychain: keychain,
+            unauthenticatedRoundTrip: { _, _ in
+                TransportResponse(statusCode: 200, body: try JSONEncoder().encode(GatewayResponse(pushToken: capability)))
+            }
+        )
+        _ = try await gateway.registerNativeToken(Data([0x10]))
+        return (root, DevicePushSyncCoordinator(store: store, gatewayClient: gateway), slow, quick)
+    }
+
+    @Test func theOneSwitchSavesEveryInstallationOnThePhoneBeforeAnyIsTold() async throws {
+        let made = try await twoOrganisations()
+        defer { try? FileManager.default.removeItem(at: made.root) }
+        let coordinator = made.coordinator
+        let slow = made.slow
+        let quick = made.quick
+        // What each had: the quiet hours stay the installation's own; the switch changes the level.
+        let hours = QuietHoursPreference(startLocalTime: "22:00", endLocalTime: "07:00", timezone: "Asia/Shanghai")
+        _ = try coordinator.savePreferencesLocal(
+            for: slow, preferences: ConnectionPushPreferences(level: .needsYouOnly, quietHours: hours)
+        )
+        _ = try coordinator.savePreferencesLocal(
+            for: quick, preferences: ConnectionPushPreferences(level: .needsYouAndCompletions)
+        )
+        // The first installation does not answer until let go.
+        let held = NonCooperativePushTestTransport()
+        let answering = PushTestTransport { _ in TransportResponse(statusCode: 200) }
+        let taken = TakenLog()
+        let switching = Task {
+            await coordinator.syncAllAfterSaving(
+                [
+                    (slow, ConnectionPushPreferences(level: .off, quietHours: hours)),
+                    (quick, ConnectionPushPreferences(level: .off)),
+                ],
+                transportForConnection: { connection in
+                    if connection.id == slow.id { return held }
+                    return answering
+                },
+                onTaken: { connection, preferences, at in taken.taken(connection, preferences, at: at) }
+            )
+        }
+        for _ in 0..<1_000 where !held.hasStarted() {
+            try await Task.sleep(for: .milliseconds(2))
+        }
+        try #require(held.hasStarted(), "the first installation is being asked")
+        // It is still waiting on its installation, and the second is already off on this phone —
+        // so is the first, with its quiet hours.
+        #expect(coordinator.readPreferences(for: quick) == ConnectionPushPreferences(level: .off))
+        #expect(coordinator.readPreferences(for: slow) == ConnectionPushPreferences(level: .off, quietHours: hours))
+        #expect(taken.entries.isEmpty, "nothing was told yet")
+        #expect(answering.requests().isEmpty, "and the second not asked before the first was done")
+
+        held.release()
+        #expect(await switching.value == [slow.id: true, quick.id: true])
+        // Each was told what was saved, and asked once: what was saved is what was sent.
+        #expect(held.requestCount() == 1)
+        #expect(answering.requests().map(\.method) == ["DELETE"])
+        #expect(taken.entries.map(\.connection) == [slow.id, quick.id])
+        #expect(taken.entries.map(\.preferences) == [ConnectionPushPreferences(level: .off, quietHours: hours), ConnectionPushPreferences(level: .off)])
+    }
+
+    @Test func anInstallationIsSaidToBeToldAsItTakesThePushAndNotWhenTheLastOneHas() async throws {
+        let made = try await twoOrganisations()
+        defer { try? FileManager.default.removeItem(at: made.root) }
+        let slow = made.slow
+        let quick = made.quick
+        // Both to be told they are off — told by the request's removal, which answers with no body.
+        for connection in [slow, quick] {
+            _ = try made.coordinator.savePreferencesLocal(for: connection, preferences: ConnectionPushPreferences(level: .off))
+        }
+        let said = TakenLog()
+        let atOnce = PushTestTransport { _ in
+            said.asked(slow.id)
+            return TransportResponse(statusCode: 200)
+        }
+        let afterAWhile = PushTestTransport { _ in
+            said.asked(quick.id)
+            try await Task.sleep(for: .milliseconds(80))
+            return TransportResponse(statusCode: 200)
+        }
+        let taken = await made.coordinator.syncAllReported(
+            [slow, quick],
+            transportForConnection: { connection in
+                if connection.id == slow.id { return atOnce }
+                return afterAWhile
+            },
+            onTaken: { connection, preferences, at in said.taken(connection, preferences, at: at) }
+        )
+        #expect(taken == [slow.id: true, quick.id: true])
+        // Said in the order it happened: the first installation took the push before the second was
+        // even asked — so it is on record, were the app to end while the second still waits.
+        #expect(said.said == ["\(slow.id) asked", "\(slow.id) taken", "\(quick.id) asked", "\(quick.id) taken"])
+        let takings = said.entries
+        #expect(takings.map(\.preferences) == [ConnectionPushPreferences(level: .off), ConnectionPushPreferences(level: .off)])
+        let times = try #require(takings.count == 2 ? takings.map(\.at) : nil)
+        #expect(times[1] >= times[0].addingTimeInterval(0.05), "each with the time of its own taking")
+    }
+
+    @Test func anOlderChangeStillWaitingInTheQueueDoesNotWriteItsLevelBackOverWhatTheOneSwitchSaved() async throws {
+        let made = try await twoOrganisations()
+        defer { try? FileManager.default.removeItem(at: made.root) }
+        let coordinator = made.coordinator
+        let slow = made.slow
+        // The installation answers a PUT with what it configured, and a removal with no body.
+        let held = FirstHeldTransport(response: TransportResponse(
+            statusCode: 200,
+            body: try JSONEncoder().encode(DevicePush(
+                deviceId: "device-1", connId: slow.connId, level: .known(.needsYouAndCompletions), updatedAt: "2026-12-03T00:00:00Z"
+            ))
+        ))
+
+        // A telling of this installation is under way, and the installation has not answered.
+        let underway = Task { try await coordinator.syncConnectionPushReported(connection: slow, transport: held) }
+        for _ in 0..<1_000 where !held.hasStarted() {
+            try await Task.sleep(for: .milliseconds(2))
+        }
+        try #require(held.hasStarted(), "the installation is being asked")
+
+        // A change on its page — it waits in the queue behind the telling under way — and then,
+        // before either has had its turn, the one switch turns everything off.
+        let page = Task {
+            try await coordinator.syncConnectionPushReported(
+                connection: slow,
+                transport: held,
+                preferencesOverride: ConnectionPushPreferences(level: .needsYouAndCompletions)
+            )
+        }
+        // The change has joined the queue — its place among the installation's saves already
+        // taken — before the switch is turned: said by the coordinator itself, not left to the
+        // order two tasks happen to start in.
+        for _ in 0..<1_000 {
+            if await coordinator.changesWaiting(for: slow) == 1 { break }
+            try await Task.sleep(for: .milliseconds(2))
+        }
+        try #require(await coordinator.changesWaiting(for: slow) == 1, "the page's change is waiting its turn")
+        let switching = Task {
+            await coordinator.syncAllAfterSaving(
+                [(slow, ConnectionPushPreferences(level: .off))],
+                transportForConnection: { _ in held }
+            )
+        }
+        for _ in 0..<1_000 where coordinator.readPreferences(for: slow).level != .off {
+            try await Task.sleep(for: .milliseconds(2))
+        }
+        #expect(coordinator.readPreferences(for: slow) == ConnectionPushPreferences(level: .off), "saved before anything was awaited")
+
+        // Let the installation answer: the change that waited must not write its level back.
+        held.letGo()
+        _ = try? await underway.value
+        _ = try? await page.value
+        #expect(await switching.value == [slow.id: true])
+        #expect(coordinator.readPreferences(for: slow) == ConnectionPushPreferences(level: .off), "off on this phone")
+        #expect(held.sent.first == "PUT", "one asking before the switch was turned")
+        #expect(held.sent.dropFirst().allSatisfy { $0 == "DELETE" }, "and only removals after it: \(held.sent)")
     }
 
     @Test func notificationCleanupSelectsOnlyRemovedConnectionRequests() {
