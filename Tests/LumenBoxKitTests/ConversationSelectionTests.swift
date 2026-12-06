@@ -76,4 +76,46 @@ struct ConversationSelectionTests {
         selection.reconcile(with: ["main-1", "chat-9", "chat-10"])
         #expect(selection.choice == chosen)
     }
+
+    @Test("Asked for by its id alone — as a task's page names it — a conversation the list has not read is not chosen until the list has it; read to its end without it, it is not to be had")
+    func askingForAnUnreadConversation() {
+        let selection = ConversationSelection()
+        // The list shows its first page, and has a page behind: nothing stands beside the roster yet.
+        #expect(selection.ask("chat-9", read: ["main-1", "chat-2"], moreToRead: true) == .readOn)
+        #expect(selection.conversationId == nil, "nothing is chosen that the list does not have: there would be nothing to stand there")
+
+        // The page behind was read, and has it: chosen — for the item its dock is to find, where
+        // one was named.
+        #expect(selection.ask("chat-9", locating: "question:q-9", read: ["main-1", "chat-2", "chat-9"], moreToRead: true) == .shown)
+        #expect(selection.conversationId == "chat-9")
+        #expect(selection.locating == "question:q-9")
+
+        // Among those the list has read, though it has a page behind: chosen now.
+        selection.clear()
+        #expect(selection.ask("main-1", read: ["main-1", "chat-2"], moreToRead: true) == .shown)
+        #expect(selection.conversationId == "main-1")
+
+        // The list read to its end without it.
+        selection.clear()
+        #expect(selection.ask("chat-404", read: ["main-1", "chat-2"], moreToRead: false) == .missing)
+        #expect(selection.conversationId == nil)
+    }
+
+    @Test("Another of the agent's conversations shown in the chosen one's place: the choice names it, the same showing, with nothing left to find")
+    func shownInItsPlace() {
+        let selection = ConversationSelection()
+        selection.showInstead("chat-2")
+        #expect(selection.conversationId == nil, "nothing stands there to show another in place of")
+
+        selection.select("main-1", locating: "question:q-1")
+        let chosen = selection.choice
+        selection.showInstead("chat-2")
+        #expect(selection.conversationId == "chat-2")
+        #expect(selection.locating == nil, "the item was the one before's to find")
+        #expect(selection.choice?.serial == chosen?.serial, "the same showing: what it holds it keeps")
+
+        // Gone from the list all the same: let go by the list.
+        selection.reconcile(with: ["main-1"])
+        #expect(selection.conversationId == nil)
+    }
 }

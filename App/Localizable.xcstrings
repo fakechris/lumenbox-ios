@@ -2946,6 +2946,17 @@
         }
       }
     },
+    "Reading the list for the conversation you asked for.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "正在读取对话列表，找到你要打开的那段对话。"
+          }
+        }
+      }
+    },
     "Reading…": {
       "extractionState": "manual",
       "localizations": {
@@ -3731,6 +3742,17 @@
         }
       }
     },
+    "That conversation is not in the list. It may have been archived.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "列表里没有这段对话，它可能已经归档。"
+          }
+        }
+      }
+    },
     "That did not go through. Try again.": {
       "extractionState": "manual",
       "localizations": {
@@ -4067,6 +4089,17 @@
           "stringUnit": {
             "state": "translated",
             "value": "最新的变动还没显示。"
+          }
+        }
+      }
+    },
+    "The list could not be read further. Check the connection and try again.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "无法继续读取对话列表。请检查连接后重试。"
           }
         }
       }

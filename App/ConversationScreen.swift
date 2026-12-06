@@ -16,21 +16,34 @@ struct AgentConversationScreen: View {
     var locate: String? = nil
     /// 「还有 n 条 ›」on the line a finished agent leaves: to the tightest of what waits elsewhere.
     var onOpenOthers: () -> Void = {}
+    /// Another of them was chosen, and where this screen was opened from is told (`RosterScreen`):
+    /// there the conversation the person is in is what a change of width keeps.
+    var onSwitched: (String) -> Void = { _ in }
     @State private var conversationId: String
     @Environment(AppModel.self) private var model
     @Environment(\.dismiss) private var dismiss
 
-    init(conversation: Conversation, list: ConversationsFlow, locate: String? = nil, onOpenOthers: @escaping () -> Void = {}) {
+    init(
+        conversation: Conversation,
+        list: ConversationsFlow,
+        locate: String? = nil,
+        onOpenOthers: @escaping () -> Void = {},
+        onSwitched: @escaping (String) -> Void = { _ in }
+    ) {
         self.list = list
         self.locate = locate
         self.onOpenOthers = onOpenOthers
+        self.onSwitched = onSwitched
         _conversationId = State(initialValue: conversation.id)
     }
 
     var body: some View {
         ConversationScreen(
             flow: list.conversation(conversationId), list: list, siblings: siblings,
-            locate: locate, onSwitch: { id in conversationId = id }, onOpenOthers: onOpenOthers
+            locate: locate, onSwitch: { id in
+                conversationId = id
+                onSwitched(id)
+            }, onOpenOthers: onOpenOthers
         )
         .id(conversationId)
         .onChange(of: model.installations.contains { $0.id == list.connectionId }, initial: false) { _, shown in

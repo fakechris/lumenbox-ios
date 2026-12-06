@@ -34,8 +34,21 @@ struct RosterScreen: View {
     @State private var path: [ConversationRoute] = []
     /// The conversation beside the roster; regular width only (`ConversationSelection`).
     @State private var selection = ConversationSelection()
+    /// A conversation asked for that stands beside the roster not yet (`show`): one a task's page
+    /// named that the list has not read — the list is read on for it — or was read for and has not.
+    @State private var asking: Asking?
     /// Whether the roster's column stands beside the conversation's; the person may put it away.
     @State private var columnVisibility: NavigationSplitViewVisibility = .all
+
+    /// What was asked for and stands beside the roster not (`show`).
+    private enum Asking: Equatable {
+        /// The list is being read on for it.
+        case reading(ConversationRoute)
+        /// The list was read to its end and has it not: archived, perhaps, or not this person's to see.
+        case missing
+        /// A page of the list did not come.
+        case unreadable
+    }
 
     private var installation: InstallationConnection? { model.currentInstallation }
     private var manyInstallations: Bool { model.installations.count > 1 }
@@ -82,10 +95,15 @@ struct RosterScreen: View {
             }
         }
         // Another installation is the one shown: what stood beside the roster was the one before's.
-        .onChange(of: installation?.id) { _, _ in selection.clear() }
+        .onChange(of: installation?.id) { _, _ in
+            selection.clear()
+            asking = nil
+        }
         // A conversation gone from the list — archived, or beyond the page's end — stands beside
         // the roster no longer.
         .onChange(of: conversationIds) { _, ids in selection.reconcile(with: ids) }
+        // A task's page named a conversation the list has not read: the list is read on for it.
+        .task(id: asking) { await readWhatWasAsked() }
     }
 
     /// The list, and where it leads: an agent's conversation, with what the box named found.
@@ -145,19 +163,33 @@ struct RosterScreen: View {
     }
 
     /// What stands beside the roster (`INV-2688`): the conversation chosen — each choosing of it
-    /// its own showing, keyed by the choice (`ConversationSelection.Choice`), so what it holds is
-    /// never another conversation's — on a stack of its own, where its title bar stands and what
-    /// it pushes goes over this column alone, the roster still beside it. Nothing chosen, or what
-    /// was chosen gone from the list: where to choose from.
+    /// its own showing, keyed by which choosing it is (`ConversationSelection.Choice`), so what it
+    /// holds is never another conversation's — on a stack of its own, where its title bar stands
+    /// and what it pushes goes over this column alone, the roster still beside it. Another of the
+    /// agent's conversations shown in its place is the same showing. Nothing chosen, or what was
+    /// chosen gone from the list: where to choose from — and what is asked for and not had yet
+    /// says so (`Asking`).
     @ViewBuilder
     private var beside: some View {
         if let list, let choice = selection.choice,
            let conversation = list.conversations.first(where: { $0.id == choice.conversationId }) {
             NavigationStack {
-                AgentConversationScreen(conversation: conversation, list: list, locate: choice.locating, onOpenOthers: openOthers)
-                    .environment(\.rosterBeside, true)
+                AgentConversationScreen(
+                    conversation: conversation,
+                    list: list,
+                    locate: choice.locating,
+                    onOpenOthers: openOthers,
+                    onSwitched: { id in selection.showInstead(id) }
+                )
+                .environment(\.rosterBeside, true)
             }
-            .id(choice)
+            .id(choice.serial)
+        } else if let asking {
+            ContentUnavailableView(
+                "Choose a conversation",
+                systemImage: "bubble.left.and.bubble.right",
+                description: askingWords(asking)
+            )
         } else {
             ContentUnavailableView(
                 "Choose a conversation",
@@ -167,13 +199,61 @@ struct RosterScreen: View {
         }
     }
 
+    /// What is said for a conversation asked for and standing beside the roster not (`Asking`).
+    private func askingWords(_ asking: Asking) -> Text {
+        switch asking {
+        case .reading: Text("Reading the list for the conversation you asked for.")
+        case .missing: Text("That conversation is not in the list. It may have been archived.")
+        case .unreadable: Text("The list could not be read further. Check the connection and try again.")
+        }
+    }
+
     /// A conversation opened from here (`INV-2688`): beside the roster where there is room for
-    /// both, else pushed on the stack.
+    /// both, else pushed on the stack. A task's page names its conversation by its id alone, which
+    /// the list may not have read — it shows its first page — so there it is asked for
+    /// (`ConversationSelection.ask`), and the list is read on for it.
     private func show(_ route: ConversationRoute) {
         if regular {
-            selection.select(route.conversationId, locating: route.locate)
+            switch selection.ask(route.conversationId, locating: route.locate, read: conversationIds, moreToRead: list?.nextCursor != nil) {
+            case .shown: asking = nil
+            // With no page behind what the list shows, whether there is one is still the server's
+            // to say (`readWhatWasAsked`).
+            case .readOn, .missing: asking = .reading(route)
+            }
         } else {
             path = [route]
+        }
+    }
+
+    /// The list is read for the conversation asked for (`Asking.reading`): the list itself where
+    /// its first page was not read in this run of the app — until then whether there is a page
+    /// behind what it shows is not known — then a page at a time, until it has the conversation,
+    /// which then stands beside the roster, or there is no page behind, or a page did not come.
+    private func readWhatWasAsked() async {
+        guard case .reading(let route) = asking, let list else { return }
+        var unreadable = false
+        if list.firstPageReads == 0 {
+            await list.load()
+            // Nothing came of it: nothing to reach.
+            unreadable = list.firstPageReads == 0
+        }
+        while !unreadable, !Task.isCancelled, list.nextCursor != nil,
+              selection.ask(route.conversationId, locating: route.locate, read: list.conversations.map(\.id), moreToRead: true) == .readOn {
+            let behind = list.nextCursor
+            await list.loadMore()
+            // The page did not come: the cursor did not move, and asking again would ask for the
+            // same page.
+            if list.nextCursor == behind {
+                unreadable = true
+                break
+            }
+        }
+        // Asked for again meanwhile by another route: what stands, and what is said, is that one's.
+        guard !Task.isCancelled else { return }
+        if selection.conversationId == route.conversationId {
+            asking = nil
+        } else {
+            asking = unreadable ? .unreadable : .missing
         }
     }
 
@@ -184,7 +264,18 @@ struct RosterScreen: View {
         if let installation {
             let list = model.conversations(for: installation)
             if let conversation = list.conversations.first(where: { $0.id == route.conversationId }) {
-                AgentConversationScreen(conversation: conversation, list: list, locate: route.locate, onOpenOthers: openOthers)
+                AgentConversationScreen(
+                    conversation: conversation,
+                    list: list,
+                    locate: route.locate,
+                    onOpenOthers: openOthers,
+                    onSwitched: { id in
+                        // The route pushed names the conversation the person is in from here on, so
+                        // a change of width keeps it (`regular`).
+                        guard path.last == route else { return }
+                        path[path.count - 1] = ConversationRoute(conversationId: id, locate: nil)
+                    }
+                )
             }
         }
     }
@@ -452,8 +543,16 @@ struct RosterScreen: View {
             if let conversation = row.mainConversation {
                 if regular {
                     // A tap chooses the line (`chosen`): the agent's own conversation stands
-                    // beside the roster.
-                    content.tag(row.agent.id)
+                    // beside the roster. The line already chosen, choosing it again tells the
+                    // list nothing — while its conversation's menu may be showing another of its
+                    // conversations — so the tap is taken here too, and stands its own there anew.
+                    Button {
+                        selection.select(conversation.id)
+                    } label: {
+                        content
+                    }
+                    .buttonStyle(.plain)
+                    .tag(row.agent.id)
                 } else {
                     NavigationLink(value: ConversationRoute(conversationId: conversation.id, locate: nil)) {
                         content

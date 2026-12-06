@@ -68,18 +68,26 @@ struct RosterSplitTests {
         #expect(roster.contains("NavigationLink(value: ConversationRoute(conversationId: conversation.id, locate: nil))"))
     }
 
-    @Test("What stands beside the roster is the conversation chosen, told apart by the choice; nothing chosen says where to choose from")
+    @Test("What stands beside the roster is the conversation chosen, told apart by the choosing; nothing chosen says where to choose from")
     func besideTheRoster() throws {
         let roster = try Self.source("RosterScreen.swift")
-        let beside = try Self.part(roster, from: "private var beside: some View {", until: "/// A conversation opened from here (`INV-2688`)")
+        let beside = try Self.part(roster, from: "private var beside: some View {", until: "/// What is said for a conversation asked for")
         let shown = """
             NavigationStack {
-            AgentConversationScreen(conversation: conversation, list: list, locate: choice.locating, onOpenOthers: openOthers)
+                AgentConversationScreen(
+                    conversation: conversation,
+                    list: list,
+                    locate: choice.locating,
+                    onOpenOthers: openOthers,
+                    onSwitched: { id in selection.showInstead(id) }
+                )
                 .environment(\\.rosterBeside, true)
             }
-            .id(choice)
+            .id(choice.serial)
             """
-        // Keyed by the choice: what it holds is never another conversation's, nor the last choosing's.
+        // Keyed by which choosing it is: what it holds is never another conversation's, nor the
+        // last choosing's — while another of the agent's conversations shown in its place, the
+        // same choosing, keeps what it holds.
         #expect(Self.says(beside, shown))
         let empty = """
             ContentUnavailableView(
@@ -96,13 +104,21 @@ struct RosterSplitTests {
     @Test("The conversation beside the roster is on a stack of its own, and the tab bar stays: the screen is the tabs' still")
     func itsOwnStack() throws {
         let roster = try Self.source("RosterScreen.swift")
-        let beside = try Self.part(roster, from: "private var beside: some View {", until: "/// A conversation opened from here (`INV-2688`)")
+        let beside = try Self.part(roster, from: "private var beside: some View {", until: "/// What is said for a conversation asked for")
         // Its title bar, its menu of the agent's conversations, a task's page it opens: each needs
         // a stack to stand on, and what it pushes covers its column alone.
-        let stack = try Self.part(beside, from: "NavigationStack {", until: ".id(choice)")
-        #expect(Self.says(stack, "AgentConversationScreen(conversation: conversation, list: list, locate: choice.locating, onOpenOthers: openOthers)"))
-        // The stack is keyed by the choice, so that each choosing of a conversation starts its own.
-        #expect(Self.says(beside, ".id(choice)"))
+        let stack = try Self.part(beside, from: "NavigationStack {", until: ".id(choice.serial)")
+        #expect(Self.says(stack, """
+            AgentConversationScreen(
+                conversation: conversation,
+                list: list,
+                locate: choice.locating,
+                onOpenOthers: openOthers,
+                onSwitched: { id in selection.showInstead(id) }
+            )
+            """))
+        // The stack is keyed by the choosing, so that each choosing of a conversation starts its own.
+        #expect(Self.says(beside, ".id(choice.serial)"))
         // Told that the roster stands beside it, the conversation lets the tab bar be.
         #expect(Self.says(stack, ".environment(\\.rosterBeside, true)"))
         let screen = try Self.source("ConversationScreen.swift")
@@ -115,8 +131,8 @@ struct RosterSplitTests {
     @Test("Every way onto a conversation from the first screen goes by the one door: beside the roster, or pushed")
     func theOneDoor() throws {
         let roster = try Self.source("RosterScreen.swift")
-        let door = try Self.part(roster, from: "private func show(_ route: ConversationRoute) {", until: "/// A conversation opened from here on the stack")
-        let beside = try Self.position(of: "selection.select(route.conversationId, locating: route.locate)", in: door)
+        let door = try Self.part(roster, from: "private func show(_ route: ConversationRoute) {", until: "/// The list is read for the conversation asked for")
+        let beside = try Self.position(of: "selection.ask(route.conversationId, locating: route.locate, read: conversationIds, moreToRead: list?.nextCursor != nil)", in: door)
         let pushed = try Self.position(of: "path = [route]", in: door)
         #expect(beside < pushed, "the conversation beside the roster where there is room for both, else pushed")
         // A banner's, the box's: all through it.
@@ -133,7 +149,13 @@ struct RosterSplitTests {
     func keptAndLetGo() throws {
         let roster = try Self.source("RosterScreen.swift")
         #expect(roster.contains(".onChange(of: conversationIds) { _, ids in selection.reconcile(with: ids) }"))
-        #expect(roster.contains(".onChange(of: installation?.id) { _, _ in selection.clear() }"))
+        let another = """
+            .onChange(of: installation?.id) { _, _ in
+                selection.clear()
+                asking = nil
+            }
+            """
+        #expect(Self.says(roster, another))
         let width = try Self.part(roster, from: ".onChange(of: regular) { _, regular in", until: "// Another installation is the one shown")
         // Wider: what was on top of the stack stands beside the roster.
         #expect(Self.says(width, "if let top = path.last { selection.select(top.conversationId, locating: top.locate) }"))
@@ -145,6 +167,82 @@ struct RosterSplitTests {
             selection.clear()
             """
         #expect(Self.says(width, narrower))
+    }
+
+    @Test("A task's page names a conversation by its id alone: one the list has not read is read for, a page at a time, and only then stands beside the roster")
+    func aConversationTheListHasNotRead() throws {
+        let roster = try Self.source("RosterScreen.swift")
+        // The door asks: among those the list has read, it is chosen now; otherwise it is asked for.
+        let door = try Self.part(roster, from: "private func show(_ route: ConversationRoute) {", until: "/// The list is read for the conversation asked for")
+        let asked = try Self.position(of: "selection.ask(route.conversationId, locating: route.locate, read: conversationIds, moreToRead: list?.nextCursor != nil) {", in: door)
+        let shown = try Self.position(of: "case .shown: asking = nil", in: door)
+        let readOn = try Self.position(of: "case .readOn, .missing: asking = .reading(route)", in: door)
+        #expect(asked < shown && shown < readOn, "asked for: chosen at once where the list has read it, read for otherwise")
+        // Asked for, the list is read on: until it has the conversation, which is chosen then — or
+        // there is no page behind, or a page did not come, which is said rather than left as
+        // nothing standing there.
+        #expect(roster.contains(".task(id: asking) { await readWhatWasAsked() }"))
+        let reading = try Self.part(roster, from: "private func readWhatWasAsked() async {", until: "/// A conversation opened from here on the stack")
+        let askedAgain = try Self.position(of: "selection.ask(route.conversationId, locating: route.locate, read: list.conversations.map(\\.id), moreToRead: true) == .readOn", in: reading)
+        let page = try Self.position(of: "await list.loadMore()", in: reading)
+        #expect(askedAgain < page, "asked again before each page: once the list has it, no page more is read")
+        #expect(Self.says(reading, """
+            if list.nextCursor == behind {
+                unreadable = true
+                break
+            }
+            """))
+        #expect(Self.says(reading, "asking = unreadable ? .unreadable : .missing"))
+        #expect(Self.says(reading, """
+            guard !Task.isCancelled else { return }
+            if selection.conversationId == route.conversationId {
+                asking = nil
+            """))
+        // Said in the empty state's place, in the catalog.
+        let words = try Self.part(roster, from: "private func askingWords(_ asking: Asking) -> Text {", until: "/// A conversation opened from here (`INV-2688`)")
+        #expect(Self.says(words, "case .reading: Text(\"Reading the list for the conversation you asked for.\")"))
+        #expect(Self.says(words, "case .missing: Text(\"That conversation is not in the list. It may have been archived.\")"))
+        #expect(Self.says(words, "case .unreadable: Text(\"The list could not be read further. Check the connection and try again.\")"))
+    }
+
+    @Test("Another of the agent's conversations chosen from the title's menu is told back to where the screen was opened from, so that a change of width keeps it")
+    func theMenuTellsWhereItCameFrom() throws {
+        let screen = try Self.source("ConversationScreen.swift")
+        let agent = try Self.part(screen, from: "struct AgentConversationScreen: View {", until: "/// This agent's conversations as the list has them")
+        #expect(Self.says(agent, """
+            onSwitch: { id in
+                conversationId = id
+                onSwitched(id)
+            }, onOpenOthers: onOpenOthers
+            """))
+        let roster = try Self.source("RosterScreen.swift")
+        // Beside the roster: the choice names it, the same showing.
+        #expect(roster.contains("onSwitched: { id in selection.showInstead(id) }"))
+        // On the stack: the route pushed names it, with nothing left to find.
+        let pushed = try Self.part(roster, from: "private func destination(_ route: ConversationRoute) -> some View {", until: "/// The box on the first screen was tapped")
+        let told = try Self.position(of: "onSwitched: { id in", in: pushed)
+        let names = try Self.position(of: "path[path.count - 1] = ConversationRoute(conversationId: id, locate: nil)", in: pushed)
+        #expect(told < names, "the conversation the person is in, from here on")
+        #expect(Self.says(pushed, """
+            guard path.last == route else { return }
+            path[path.count - 1] = ConversationRoute(conversationId: id, locate: nil)
+            """))
+    }
+
+    @Test("Where the roster has room beside it, a line is a button of its own: chosen already, a tap still stands the agent's own conversation there")
+    func aLineIsTappedHoweverChosen() throws {
+        let roster = try Self.source("RosterScreen.swift")
+        let button = """
+            Button {
+                selection.select(conversation.id)
+            } label: {
+                content
+            }
+            .buttonStyle(.plain)
+            .tag(row.agent.id)
+            } else {
+            """
+        #expect(Self.says(roster, button), "where the roster has room beside it, and the stack's link after it")
     }
 
     @Test("A task's page sends its conversation beside the roster where the roster has room for it, and pushes it where it has not")
@@ -184,6 +282,15 @@ struct RosterSplitTests {
         #expect(Self.chinese("Choose a conversation", in: strings) == "选择一段对话")
         let line = try #require(Self.chinese("Choose an agent on the left. Its conversation opens here.", in: strings))
         #expect(line.contains("智能体") && line.contains("对话"))
+        // And what is said for a conversation asked for and standing there not yet, or not to be had.
+        let asked = [
+            "Reading the list for the conversation you asked for.": "正在读取对话列表，找到你要打开的那段对话。",
+            "That conversation is not in the list. It may have been archived.": "列表里没有这段对话，它可能已经归档。",
+            "The list could not be read further. Check the connection and try again.": "无法继续读取对话列表。请检查连接后重试。",
+        ]
+        for (words, said) in asked {
+            #expect(Self.chinese(words, in: strings) == said)
+        }
     }
 
     private static func chinese(_ key: String, in strings: [String: Any]) -> String? {

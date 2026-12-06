@@ -139,6 +139,7 @@ struct ConversationsFlowTests {
         await flow.load()
         #expect(flow.phase == .ready, "\(world.server.requests.map(\.path)) \(String(describing: flow.lastProblem))")
         #expect(flow.nextCursor == "page-2")
+        #expect(flow.firstPageReads == 1, "that there is a page behind is known: the first page was read from the server")
 
         world.server.conversations = [conversation(id: "c-2"), conversation(id: "c-3")]
         await flow.loadMore()
@@ -160,6 +161,7 @@ struct ConversationsFlowTests {
         #expect(away.phase == .ready)
         #expect(away.conversations.map(\.id) == ["c-1"])
         #expect(away.lastCatchUp == nil, "the ledger could not be read")
+        #expect(away.firstPageReads == 0, "nothing read from the server in this run of the app: whether there is a page behind what it shows is not known")
 
         let other = try makeWorld()
         defer { try? FileManager.default.removeItem(at: other.root) }

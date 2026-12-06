@@ -38,6 +38,10 @@ public final class ConversationsFlow {
     public private(set) var phase: Phase = .idle
     public private(set) var conversations: [Conversation] = []
     public private(set) var nextCursor: String?
+    /// How many times the list's first page was read from the server in this run of the app.
+    /// Whether there is a page behind what the list shows is known only after one: what was read
+    /// last time shows until then, and says nothing of it (`RosterScreen`).
+    public private(set) var firstPageReads = 0
     /// The conversations with something new since they were last read, by id.
     public private(set) var changed: Set<String> = []
     /// The change ledger's position: everything up to it has been looked at, and kept for the
@@ -437,6 +441,7 @@ public final class ConversationsFlow {
         syncChildren(items)
         phase = .ready
         lastProblem = nil
+        firstPageReads += 1
         remember()
     }
 

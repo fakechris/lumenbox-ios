@@ -40,6 +40,38 @@ public final class ConversationSelection {
         choice = Choice(conversationId: conversationId, locating: itemId, serial: chosen)
     }
 
+    /// What became of asking for a conversation (`ask`).
+    public enum Asking: Equatable, Sendable {
+        /// Among the conversations the list has read: it stands beside the roster now.
+        case shown
+        /// Not among them, and the list has a page behind what it shows (`ConversationsFlow.nextCursor`):
+        /// the list is read on, and it is asked for again.
+        case readOn
+        /// Not among them, and no page behind: the list has it not.
+        case missing
+    }
+
+    /// Asks for a conversation to stand beside the roster. Among the conversations the list has
+    /// read (`ConversationsFlow.conversations`) it is chosen, as `select` chooses. Not among them
+    /// with a page behind, nothing is chosen yet: a task's page names its conversation by its id
+    /// alone (`RosterScreen`), and the list shows its first page — the list is read on for it,
+    /// and it is asked for again, until the list has it or has no page behind.
+    @discardableResult
+    public func ask(_ conversationId: String, locating itemId: String? = nil, read conversationIds: [String], moreToRead: Bool) -> Asking {
+        guard conversationIds.contains(conversationId) else { return moreToRead ? .readOn : .missing }
+        select(conversationId, locating: itemId)
+        return .shown
+    }
+
+    /// Another of the agent's conversations is shown in the chosen one's place
+    /// (`AgentConversationScreen`): from now on the choice names it — the same showing, not
+    /// another, so what it holds it keeps. The item the one before was to find was that
+    /// conversation's: let go.
+    public func showInstead(_ conversationId: String) {
+        guard let choice else { return }
+        self.choice = Choice(conversationId: conversationId, locating: nil, serial: choice.serial)
+    }
+
     /// Stands nothing beside the roster.
     public func clear() {
         choice = nil
