@@ -5,6 +5,16 @@ import Testing
 @testable import LumenBoxStorage
 @testable import LumenBoxTransport
 
+/// Whether a task has returned, read by the test while that task stands.
+private final class Returned: @unchecked Sendable {
+    private let lock = NSLock()
+    private var up = false
+
+    var isUp: Bool { lock.withLock { up } }
+
+    func raise() { lock.withLock { up = true } }
+}
+
 /// The conversations of an installation on the phone (`INV-2247`), over a scripted `/api/v1`: the
 /// list read after the change ledger says what is new, the ledger's position kept for the next
 /// launch, and what waited in any conversation sent when the list loads.
@@ -139,6 +149,7 @@ struct ConversationsFlowTests {
         await flow.load()
         #expect(flow.phase == .ready, "\(world.server.requests.map(\.path)) \(String(describing: flow.lastProblem))")
         #expect(flow.nextCursor == "page-2")
+        #expect(flow.firstPageReads == 1, "that there is a page behind is known: the first page was read from the server")
 
         world.server.conversations = [conversation(id: "c-2"), conversation(id: "c-3")]
         await flow.loadMore()
@@ -160,6 +171,7 @@ struct ConversationsFlowTests {
         #expect(away.phase == .ready)
         #expect(away.conversations.map(\.id) == ["c-1"])
         #expect(away.lastCatchUp == nil, "the ledger could not be read")
+        #expect(away.firstPageReads == 0, "nothing read from the server in this run of the app: whether there is a page behind what it shows is not known")
 
         let other = try makeWorld()
         defer { try? FileManager.default.removeItem(at: other.root) }
@@ -384,6 +396,95 @@ struct ConversationsFlowTests {
         try await Task.sleep(for: .milliseconds(80))
         #expect(flow.conversations.map(\.id) == ["c-0", "c-1", "c-2"])
         #expect(firstPageReads(world) == 4, "the first read, the held refresh, the whole read, and once more")
+    }
+
+    @Test("A whole read of the list that another superseded returns once that one has ended, to the list as it left it: not before, with the list still being read")
+    func supersededLoadWaitsForTheOneThatStands() async throws {
+        let world = try makeWorld()
+        defer { try? FileManager.default.removeItem(at: world.root) }
+        world.server.conversations = [conversation(id: "c-1")]
+        let flow = makeFlow(world)
+
+        // The first read's page is on its way — and held…
+        let heldFirst = ChatGate()
+        world.server.holdNextListRead = heldFirst
+        let firstReturned = Returned()
+        let first = Task { await flow.load(); firstReturned.raise() }
+        await heldFirst.waitUntilArrived()
+
+        // …and a second whole read begins meanwhile, its page held too.
+        let heldSecond = ChatGate()
+        world.server.holdNextListRead = heldSecond
+        let second = Task { await flow.load() }
+        await heldSecond.waitUntilArrived()
+
+        // The first page comes back. It says nothing, and the first read does not return yet: the
+        // list is still being read by the second.
+        await heldFirst.release()
+        try await Task.sleep(for: .milliseconds(80))
+        #expect(!firstReturned.isUp, "the first read waits for the second")
+        #expect(flow.conversations.isEmpty, "the second read's page has not come: nothing was read")
+        #expect(flow.firstPageReads == 0)
+
+        // The second page comes back: the list is read once, and both return to it.
+        await heldSecond.release()
+        await second.value
+        await first.value
+        #expect(firstReturned.isUp)
+        #expect(flow.firstPageReads == 1, "the first read's page said nothing; the second's is the list")
+        #expect(flow.conversations.map(\.id) == ["c-1"])
+
+        // A read superseded by one that ended before its own page came back has nothing to wait for.
+        let heldThird = ChatGate()
+        world.server.holdNextListRead = heldThird
+        let thirdReturned = Returned()
+        let third = Task { await flow.load(); thirdReturned.raise() }
+        await heldThird.waitUntilArrived()
+        await flow.load()
+        #expect(!thirdReturned.isUp, "the third read's page is still on its way")
+        await heldThird.release()
+        await third.value
+        #expect(thirdReturned.isUp)
+        #expect(flow.firstPageReads == 2, "the second read's page and the fourth's: the others said nothing")
+        #expect(firstPageReads(world) == 4, "each read asked for its page once")
+    }
+
+    @Test("A page behind the first, asked for before a whole read of the list began, returns once that read has ended")
+    func supersededPageWaitsForTheWholeRead() async throws {
+        let world = try makeWorld()
+        defer { try? FileManager.default.removeItem(at: world.root) }
+        world.server.conversations = [conversation(id: "c-1"), conversation(id: "c-2")]
+        world.server.conversationCursor = "page-2"
+        let flow = makeFlow(world)
+        await flow.load()
+
+        // The page behind is asked for — and held, with another conversation on it…
+        world.server.conversations = [conversation(id: "c-3")]
+        let heldPage = ChatGate()
+        world.server.holdNextListRead = heldPage
+        let pageReturned = Returned()
+        let paging = Task { await flow.loadMore(); pageReturned.raise() }
+        await heldPage.waitUntilArrived()
+
+        // …and a whole read begins meanwhile, its page held too.
+        let heldWhole = ChatGate()
+        world.server.holdNextListRead = heldWhole
+        let whole = Task { await flow.load() }
+        await heldWhole.waitUntilArrived()
+
+        // The page comes back. It says nothing, and does not return while the whole read is under way.
+        await heldPage.release()
+        try await Task.sleep(for: .milliseconds(80))
+        #expect(!pageReturned.isUp, "the page waits for the whole read")
+        #expect(flow.conversations.map(\.id) == ["c-1", "c-2"], "neither the page nor the whole read has shown")
+
+        // The whole read ends: the page returns too, to the list as that read left it, without its own rows.
+        await heldWhole.release()
+        await whole.value
+        await paging.value
+        #expect(pageReturned.isUp)
+        #expect(flow.conversations.map(\.id) == ["c-3"], "the whole read's list, without what the page asked for before it held")
+        #expect(flow.nextCursor == "page-2")
     }
 
     @Test("A page behind the first, asked for before the first was read again, keeps its rows and does not say again whether a conversation may be written")

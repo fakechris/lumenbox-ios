@@ -366,6 +366,11 @@ struct RosterTests {
         let rows = RosterPresentation.rows(agents: agents, conversations: conversations, inbox: [], doing: [:], news: [])
         #expect(rows.first { $0.id == "a" }?.mainConversation?.id == "main")
         #expect(RosterPresentation.teams(of: rows) == ["Docs", "Research"])
+        // The same conversation on its own (`INV-2688`: a line chosen beside the roster stands it
+        // there): the agent's own where the list has it — never a chat's, nor another agent's.
+        #expect(RosterPresentation.mainConversation(of: "a", in: conversations)?.id == "main")
+        #expect(RosterPresentation.mainConversation(of: "b", in: conversations) == nil)
+        #expect(RosterPresentation.mainConversation(of: "c", in: []) == nil)
     }
 
     // MARK: - Reading the agents and the work
