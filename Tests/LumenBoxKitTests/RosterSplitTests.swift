@@ -54,9 +54,9 @@ struct RosterSplitTests {
             }
             """
         #expect(Self.says(wide, split))
-        let narrow = try Self.part(roster, from: "NavigationStack(path: $path) {", until: "// Named before this screen stood")
+        let narrow = try Self.part(roster, from: "NavigationStack(path: pushed) {", until: "// Named before this screen stood")
         let stack = """
-            NavigationStack(path: $path) {
+            NavigationStack(path: pushed) {
                 roster
                     .navigationDestination(for: ConversationRoute.self) { route in
                         destination(route)
@@ -66,6 +66,15 @@ struct RosterSplitTests {
         // A line of the roster is chosen where there is room for both, and pushed on where there is not.
         #expect(roster.contains("List(selection: chosen) { rows }"))
         #expect(roster.contains("NavigationLink(value: ConversationRoute(conversationId: conversation.id, locate: nil))"))
+        // Pushed onto — a line tapped — the stack asks for nothing first: what was asked for and not
+        // had yet would stand in that one's place were it found after. Let go from — a page going
+        // back — asks as before, and so does a change of width, which sets the stack itself.
+        let stackBinding = try Self.part(roster, from: "private var pushed: Binding<[ConversationRoute]> {", until: "/// The list, and where it leads")
+        #expect(Self.says(stackBinding, "get: { path }"))
+        #expect(Self.says(stackBinding, """
+            if routes.count >= path.count, routes.last != path.last { selection.unask() }
+            path = routes
+            """))
     }
 
     @Test("What stands beside the roster is the conversation chosen, told apart by the choosing; nothing chosen says where to choose from")

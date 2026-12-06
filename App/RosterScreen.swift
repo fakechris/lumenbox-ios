@@ -54,7 +54,7 @@ struct RosterScreen: View {
                     beside
                 }
             } else {
-                NavigationStack(path: $path) {
+                NavigationStack(path: pushed) {
                     roster
                         .navigationDestination(for: ConversationRoute.self) { route in
                             destination(route)
@@ -90,6 +90,21 @@ struct RosterScreen: View {
         .onChange(of: conversationIds) { _, ids in selection.reconcile(with: ids) }
         // A task's page named a conversation the list has not read: the list is read on for it.
         .task(id: selection.asked) { await readWhatWasAsked() }
+    }
+
+    /// The stack of the compact width, where a conversation is pushed (`path`). Pushed onto — a
+    /// line tapped (`NavigationLink`) — it asks for nothing first (`ConversationSelection.unask`):
+    /// a conversation asked for and not had yet would stand in that one's place were it found
+    /// after. Let go from — a page going back — asks as before, and so does a change of width,
+    /// which sets `path` itself.
+    private var pushed: Binding<[ConversationRoute]> {
+        Binding(
+            get: { path },
+            set: { routes in
+                if routes.count >= path.count, routes.last != path.last { selection.unask() }
+                path = routes
+            }
+        )
     }
 
     /// The list, and where it leads: an agent's conversation, with what the box named found.
