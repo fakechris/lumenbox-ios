@@ -94,6 +94,11 @@ struct RosterSplitTests {
                 "Choose a conversation",
             """
         #expect(Self.says(beside, empty))
+        // What is asked for and not had yet says so before what was chosen shows: the place is the
+        // asking's (`ConversationSelectionTests.anAskingOwnsThePlace`).
+        let status = try Self.position(of: "if let asked = selection.asked {", in: beside)
+        let standing = try Self.position(of: "} else if let list, let choice = selection.choice,", in: beside)
+        #expect(status < standing)
         // A line chosen stands the agent's own conversation there.
         let chosen = try Self.part(roster, from: "private var chosen: Binding<String?> {", until: "/// What stands beside the roster")
         #expect(Self.says(chosen, "list?.conversations.first { $0.id == choice.conversationId }?.agentId"))
@@ -131,10 +136,11 @@ struct RosterSplitTests {
     @Test("Every way onto a conversation from the first screen goes by the one door: beside the roster, or pushed")
     func theOneDoor() throws {
         let roster = try Self.source("RosterScreen.swift")
-        let door = try Self.part(roster, from: "private func show(_ route: ConversationRoute) {", until: "/// The list is read for the conversation asked for")
-        let beside = try Self.position(of: "selection.ask(route.conversationId, locating: route.locate, read: conversationIds, moreToRead: list?.nextCursor != nil)", in: door)
+        let door = try Self.part(roster, from: "private func show(_ route: ConversationRoute) {", until: "/// Whether the list may have a page behind")
+        let belongs = try Self.position(of: "selection.installationChanged(to: installation?.id)", in: door)
+        let asked = try Self.position(of: "selection.ask(route.conversationId, locating: route.locate, read: conversationIds, moreBehind: moreBehind)", in: door)
         let pushed = try Self.position(of: "path = [route]", in: door)
-        #expect(beside < pushed, "the conversation beside the roster where there is room for both, else pushed")
+        #expect(belongs < asked && asked < pushed, "of the installation shown, whichever it is now; beside the roster where there is room for both, else pushed")
         // A banner's, the box's: all through it.
         let banner = """
             guard let route else { return }
@@ -149,13 +155,9 @@ struct RosterSplitTests {
     func keptAndLetGo() throws {
         let roster = try Self.source("RosterScreen.swift")
         #expect(roster.contains(".onChange(of: conversationIds) { _, ids in selection.reconcile(with: ids) }"))
-        let another = """
-            .onChange(of: installation?.id) { _, _ in
-                selection.clear()
-                asking = nil
-            }
-            """
-        #expect(Self.says(roster, another))
+        // What stood there, and what was asked for, was the one before's — kept when a route made
+        // another installation the one shown in the very change (`ConversationSelectionTests`).
+        #expect(roster.contains(".onChange(of: installation?.id) { _, id in selection.installationChanged(to: id) }"))
         let width = try Self.part(roster, from: ".onChange(of: regular) { _, regular in", until: "// Another installation is the one shown")
         // Wider: what was on top of the stack stands beside the roster.
         #expect(Self.says(width, "if let top = path.last { selection.select(top.conversationId, locating: top.locate) }"))
@@ -169,37 +171,44 @@ struct RosterSplitTests {
         #expect(Self.says(width, narrower))
     }
 
-    @Test("A task's page names a conversation by its id alone: one the list has not read is read for, a page at a time, and only then stands beside the roster")
+    @Test("A task's page names a conversation by its id alone: one the list has not read is read for, asked again after every page — the last one too — and only then stands beside the roster, or goes on the stack where the width turned compact")
     func aConversationTheListHasNotRead() throws {
         let roster = try Self.source("RosterScreen.swift")
-        // The door asks: among those the list has read, it is chosen now; otherwise it is asked for.
-        let door = try Self.part(roster, from: "private func show(_ route: ConversationRoute) {", until: "/// The list is read for the conversation asked for")
-        let asked = try Self.position(of: "selection.ask(route.conversationId, locating: route.locate, read: conversationIds, moreToRead: list?.nextCursor != nil) {", in: door)
-        let shown = try Self.position(of: "case .shown: asking = nil", in: door)
-        let readOn = try Self.position(of: "case .readOn, .missing: asking = .reading(route)", in: door)
-        #expect(asked < shown && shown < readOn, "asked for: chosen at once where the list has read it, read for otherwise")
-        // Asked for, the list is read on: until it has the conversation, which is chosen then — or
-        // there is no page behind, or a page did not come, which is said rather than left as
-        // nothing standing there.
-        #expect(roster.contains(".task(id: asking) { await readWhatWasAsked() }"))
+        #expect(roster.contains(".task(id: selection.asked) { await readWhatWasAsked() }"))
         let reading = try Self.part(roster, from: "private func readWhatWasAsked() async {", until: "/// A conversation opened from here on the stack")
-        let askedAgain = try Self.position(of: "selection.ask(route.conversationId, locating: route.locate, read: list.conversations.map(\\.id), moreToRead: true) == .readOn", in: reading)
+        // The list itself where its first page was not read in this run of the app — and nothing
+        // coming of it is said so.
+        let neverRead = try Self.position(of: "if list.firstPageReads == 0 {", in: reading)
+        let loaded = try Self.position(of: "await list.load()", in: reading)
+        let nothingCame = try Self.position(of: "if list.firstPageReads == 0 { selection.askingUnreadable() }", in: reading)
+        #expect(neverRead < loaded && loaded < nothingCame)
+        // Asked again at the top of every round, before a page is read: once the list has it — on
+        // the last page too, which leaves no page behind — no page more is read. And the round is
+        // entered only while it is still asked for.
+        let round = try Self.position(of: "while !Task.isCancelled, case .reading(conversationId, _)? = selection.asked {", in: reading)
+        let askedAgain = try Self.position(of: "switch selection.ask(conversationId, locating: locating, read: list.conversations.map(\\.id), moreBehind: list.nextCursor != nil) {", in: reading)
         let page = try Self.position(of: "await list.loadMore()", in: reading)
-        #expect(askedAgain < page, "asked again before each page: once the list has it, no page more is read")
+        #expect(round < askedAgain && askedAgain < page)
+        // Found where the width turned compact meanwhile: it goes on the stack, and nothing is chosen.
+        #expect(Self.says(reading, """
+            if !regular {
+                path = [ConversationRoute(conversationId: conversationId, locate: locating)]
+                selection.clear()
+            }
+            return
+            """))
+        // A page that did not come ends the reading, said so.
         #expect(Self.says(reading, """
             if list.nextCursor == behind {
-                unreadable = true
-                break
+                selection.askingUnreadable()
+                return
             }
             """))
-        #expect(Self.says(reading, "asking = unreadable ? .unreadable : .missing"))
-        #expect(Self.says(reading, """
-            guard !Task.isCancelled else { return }
-            if selection.conversationId == route.conversationId {
-                asking = nil
-            """))
+        // The door says whether the list may have a page behind: it has one, or its first page was
+        // not read in this run of the app.
+        #expect(roster.contains("$0.nextCursor != nil || $0.firstPageReads == 0"))
         // Said in the empty state's place, in the catalog.
-        let words = try Self.part(roster, from: "private func askingWords(_ asking: Asking) -> Text {", until: "/// A conversation opened from here (`INV-2688`)")
+        let words = try Self.part(roster, from: "private func askingWords(_ asked: ConversationSelection.Asked) -> Text {", until: "/// A conversation opened from here (`INV-2688`)")
         #expect(Self.says(words, "case .reading: Text(\"Reading the list for the conversation you asked for.\")"))
         #expect(Self.says(words, "case .missing: Text(\"That conversation is not in the list. It may have been archived.\")"))
         #expect(Self.says(words, "case .unreadable: Text(\"The list could not be read further. Check the connection and try again.\")"))
