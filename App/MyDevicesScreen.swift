@@ -4,8 +4,8 @@ import LumenBoxStorage
 import SwiftUI
 
 /// One installation on this phone, as 我 shows it (`docs/110 §0.2`, `INV-2697`): how it stands, its
-/// devices, its notifications, and leaving it. What waits in it, its conversations and its work
-/// are the other tabs' own.
+/// read-only desktop, and leaving it. Its notifications and its devices are parts of 我 themselves
+/// (`INV-2701`). What waits in it, its conversations and its work are the other tabs' own.
 struct InstallationScreen: View {
     let installation: InstallationConnection
     let pushDelegate: PushNotificationDelegate
@@ -24,14 +24,6 @@ struct InstallationScreen: View {
                 Section { standing }
             }
             Section {
-                NavigationLink("Notifications") {
-                    PushPreferencesScreen(connection: installation, store: model.store, pushDelegate: pushDelegate)
-                }
-                if !isPersonalMac {
-                    NavigationLink("My devices") {
-                        MyDevicesScreen(installation: installation, pushDelegate: pushDelegate)
-                    }
-                }
                 NavigationLink("Read-only desktop") {
                     DesktopScreen(
                         flow: isPersonalMac ? model.makePersonalDesktopsFlow() : model.makeDesktopsFlow(for: installation),

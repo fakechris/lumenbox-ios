@@ -69,6 +69,10 @@ public final class InboxFlow {
     /// installations shows it, whether the list was read from its own screen or kept current from
     /// the installation's changes (`ConversationsFlow.keepInboxCurrent`, `INV-2664`).
     public var onCountChange: (@MainActor (_ count: Int) -> Void)?
+    /// Told, with the time, when an answer of the person's was taken — or kept to go, under its
+    /// key — so 我 can count loop ① on this phone (`LoopLedger`, `INV-2701`). The time alone:
+    /// never what was answered, nor to what.
+    public var onAnswered: (@MainActor (_ at: Date) -> Void)?
     /// Whether a reading of the list goes on behind its first page (`load()`). What waits is
     /// counted across installations (`NeedsYouBox`, `INV-2697`), and the badge on the icon with it;
     /// a count of one page alone would be short. A list read this way holds every page it is given.
@@ -566,6 +570,7 @@ public final class InboxFlow {
         lastAnswerProblem = nil
         if let outcome { lastOutcome = outcome }
         remember()
+        onAnswered?(now())
     }
 
     @discardableResult

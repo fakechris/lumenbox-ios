@@ -13,6 +13,10 @@ struct LumenBoxApp: App {
 
     @UIApplicationDelegateAdaptor(PushNotificationDelegate.self) private var pushDelegate
     @State private var model: AppModel?
+    /// The app's own lock (`INV-2701`).
+    @State private var appLock: AppLock
+    @AppStorage(Appearance.schemeKey) private var scheme = Appearance.Scheme.system.rawValue
+    @AppStorage(Appearance.textSizeKey) private var textSize = Appearance.TextSize.standard.rawValue
 
     init() {
         #if DEBUG
@@ -23,6 +27,7 @@ struct LumenBoxApp: App {
         #else
         _model = State(initialValue: try? AppModel())
         #endif
+        _appLock = State(initialValue: AppLock.system())
     }
 
     var body: some Scene {
@@ -33,20 +38,29 @@ struct LumenBoxApp: App {
             } else if ProcessInfo.processInfo.arguments.contains(Self.organizationQrFixtureArgument) {
                 OrganisationQrConfirmationFixture()
             } else if let model {
-                MainTabsView(pushDelegate: pushDelegate)
-                    .environment(model)
+                tabs
             } else {
                 unavailableStorage
             }
             #else
             if let model {
-                MainTabsView(pushDelegate: pushDelegate)
-                    .environment(model)
+                tabs
             } else {
                 unavailableStorage
             }
             #endif
         }
+    }
+
+    /// The tabs with what stands over them: the model, the app's own lock, and the person's
+    /// choices about how the app looks (`Appearance`, `INV-2701`).
+    private var tabs: some View {
+        MainTabsView(pushDelegate: pushDelegate)
+            .environment(model)
+            .environment(appLock)
+            .preferredColorScheme(Appearance.Scheme(rawValue: scheme)?.color)
+            .dynamicTypeSize(Appearance.TextSize(rawValue: textSize)?.range ?? Appearance.TextSize.standard.range)
+            .background(AppLockWindowKeeper(appLock: appLock))
     }
 
     private var unavailableStorage: some View {
@@ -67,6 +81,7 @@ struct MainTabsView: View {
     let pushDelegate: PushNotificationDelegate
 
     @Environment(AppModel.self) private var model
+    @Environment(AppLock.self) private var appLock
     @Environment(\.scenePhase) private var scenePhase
     @State private var tab: Tab = .conversations
     @State private var matters: MattersScreen.Segment = .needsYou
@@ -175,6 +190,9 @@ struct MainTabsView: View {
             model.reload()
             pushDelegate.openNotification = { tap in await openPush(tap) }
         }
+        // Loop ① on this phone (`INV-2701`): each answer is told from where it is made, and kept
+        // where the taps on banners are.
+        .task { model.answered = { pushDelegate.noteLoop(.answer, at: $0) } }
         .onDisappear { pushDelegate.openNotification = nil }
         // The Mac is paired, gone, or what waits on it was read: the tabs follow.
         .onChange(of: model.installations) { oldValue, newValue in
@@ -229,8 +247,20 @@ struct MainTabsView: View {
         // The badge is what waits across every installation, while the app is open (`INV-2697`);
         // a push in the meantime could say only its own installation's share.
         .task(id: model.needsYouBox.count) { await model.syncBadge() }
-        .onChange(of: scenePhase) { _, phase in
-            if phase == .active { Task { await model.syncBadge() } }
+        .onChange(of: scenePhase, initial: true) { _, phase in
+            // The app's own lock (`INV-2701`): asked for as it comes to the front from behind, and
+            // covered — to be asked for on its return — as it leaves the front for the background.
+            // In between is `.inactive` — the switcher's snapshot, Control Center, a prompt of the
+            // app's own — which is not a leaving: the cover is up while it lasts
+            // (`AppLockWindowKeeper`), and on coming back the app is uncovered without asking
+            // again. To ask there would be to ask again after every answer, the system's prompt
+            // making the app `.inactive` itself.
+            if phase == .active {
+                Task { await appLock.cameToFront(reason: AppLock.reason) }
+                Task { await model.syncBadge() }
+            } else if phase == .background {
+                appLock.wentToBack()
+            }
         }
         .alert(
             String(localized: "push_cleanup_title", table: "PushPreferences"),
@@ -275,7 +305,12 @@ struct MainTabsView: View {
             .tag(Tab.matters)
 
             NavigationStack {
-                MeScreen(pushDelegate: pushDelegate, pairingMac: $pairingMac, signIn: signIn)
+                MeScreen(
+                    pushDelegate: pushDelegate,
+                    pairingMac: $pairingMac,
+                    signIn: signIn,
+                    signInAgain: signInAgain
+                )
             }
             .tabItem {
                 Label("Me", systemImage: "person.crop.circle")
@@ -406,6 +441,12 @@ struct MainTabsView: View {
 
     private func signIn() {
         signInSheet = SignInSheet(flow: model.makeFlow())
+    }
+
+    /// An organisation already on this phone whose sign-in ran out (`INV-2701`): signed in to
+    /// again, with its address; the installation keeps its place on the phone.
+    private func signInAgain(_ address: String) {
+        signInSheet = SignInSheet(flow: model.makeFlow(initialAddress: address))
     }
 
     private func updatePushConnections() async {

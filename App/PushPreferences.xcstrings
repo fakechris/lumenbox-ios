@@ -46,7 +46,7 @@
     "pref_quiet_hours" : {
       "localizations" : {
         "en" : { "stringUnit" : { "state" : "translated", "value" : "Quiet hours" } },
-        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "免打扰时段" } }
+        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "安静时段" } }
       }
     },
     "pref_redact" : {
