@@ -216,13 +216,19 @@ struct RosterScreen: View {
     /// very change (`showConversation`). And a task's page names its conversation by its id alone,
     /// which the list may not have read: there it is asked for (`ConversationSelection.ask`), and
     /// the list is read on for it. On the stack it takes the place of what was asked for before —
-    /// the width having turned compact meanwhile — were that found after.
+    /// the width having turned compact meanwhile — were that found after. What stood in the other
+    /// width goes with it: a change of width landing in the same update as the opening
+    /// (`regular`) carries what stood there over, and would carry it over this conversation.
     private func show(_ route: ConversationRoute) {
         if regular {
             selection.installationChanged(to: installation?.id)
             selection.ask(route.conversationId, locating: route.locate, read: conversationIds, moreBehind: moreBehind)
+            // Narrow again, and this conversation is the one pushed.
+            path = []
         } else {
             selection.unask()
+            // Widen again, and this conversation is the one beside the roster.
+            selection.clear()
             path = [route]
         }
     }

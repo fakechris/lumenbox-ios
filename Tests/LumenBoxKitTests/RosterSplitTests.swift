@@ -216,13 +216,18 @@ struct RosterSplitTests {
 
         // A conversation opened on the stack meanwhile — the width having turned compact while the
         // list was read for another — ends the asking: found after, it would stand in that one's place.
+        // And what stood in the other width goes with the opening, whichever width it lands in: a
+        // change of width in the same update carries what stood there over, and would carry it over
+        // the conversation opened.
         let door = try Self.part(roster, from: "private func show(_ route: ConversationRoute) {", until: "/// Whether the list may have a page behind")
-        #expect(Self.says(door, """
-            } else {
-                selection.unask()
-                path = [route]
-            }
-            """))
+        let asked = try Self.position(of: "selection.ask(route.conversationId, locating: route.locate, read: conversationIds, moreBehind: moreBehind)", in: door)
+        let stackLetGo = try Self.position(of: "path = []", in: door)
+        let unasked = try Self.position(of: "selection.unask()", in: door)
+        let besideLetGo = try Self.position(of: "selection.clear()", in: door)
+        let pushed = try Self.position(of: "path = [route]", in: door)
+        // Beside the roster: the stack of the compact width is let go after the asking. On the stack:
+        // what stood beside the roster is let go before the pushing.
+        #expect(asked < stackLetGo && stackLetGo < unasked && unasked < besideLetGo && besideLetGo < pushed)
         // A page that did not come ends the reading, said so.
         #expect(Self.says(reading, """
             if list.nextCursor == behind {
