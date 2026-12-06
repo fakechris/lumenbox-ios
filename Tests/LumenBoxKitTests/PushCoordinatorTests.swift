@@ -1,6 +1,6 @@
 import Foundation
 import LumenBoxContract
-import LumenBoxPush
+@testable import LumenBoxPush
 import LumenBoxStorage
 import LumenBoxTransport
 import Testing
@@ -1094,6 +1094,14 @@ struct PushCoordinatorTests {
                 preferencesOverride: ConnectionPushPreferences(level: .needsYouAndCompletions)
             )
         }
+        // The change has joined the queue — its place among the installation's saves already
+        // taken — before the switch is turned: said by the coordinator itself, not left to the
+        // order two tasks happen to start in.
+        for _ in 0..<1_000 {
+            if await coordinator.changesWaiting(for: slow) == 1 { break }
+            try await Task.sleep(for: .milliseconds(2))
+        }
+        try #require(await coordinator.changesWaiting(for: slow) == 1, "the page's change is waiting its turn")
         let switching = Task {
             await coordinator.syncAllAfterSaving(
                 [(slow, ConnectionPushPreferences(level: .off))],
