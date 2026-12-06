@@ -396,6 +396,9 @@ struct WorkScreen: View {
     @State private var decisionProblem: InstallationProblem?
     @State private var refreshProblem: InstallationProblem?
     @Environment(\.dismiss) private var dismiss
+    /// Where the conversation this task was asked in goes, when the roster has room beside it
+    /// (`INV-2688`); nil where there is room only to push it on the page's own stack.
+    @Environment(\.openTaskConversation) private var openTaskConversation
     /// The work made for this task's, nil until read or when it could not be (`familyFailed`).
     @State private var family: [Work]?
     /// Where the rest of it is, when the bound stopped the reading short of the end.
@@ -534,12 +537,25 @@ struct WorkScreen: View {
             }
             if let agent = shown.agentName {
                 if let conversation = shown.conversationId {
-                    NavigationLink {
-                        ConversationScreen(flow: conversations.conversation(conversation), list: conversations)
-                    } label: {
-                        LabeledContent("Agent") { Text(agent) }
+                    if let openTaskConversation {
+                        // Beside the roster (`INV-2688`), where this page may be the one pushed
+                        // over that very conversation: choosing it anew shows it, and this page goes.
+                        Button {
+                            openTaskConversation(conversations.connectionId, conversation)
+                        } label: {
+                            LabeledContent("Agent") { Text(agent) }
+                                .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityIdentifier("task.conversation")
+                    } else {
+                        NavigationLink {
+                            ConversationScreen(flow: conversations.conversation(conversation), list: conversations)
+                        } label: {
+                            LabeledContent("Agent") { Text(agent) }
+                        }
+                        .accessibilityIdentifier("task.conversation")
                     }
-                    .accessibilityIdentifier("task.conversation")
                 } else {
                     LabeledContent("Agent") { Text(agent) }
                 }
