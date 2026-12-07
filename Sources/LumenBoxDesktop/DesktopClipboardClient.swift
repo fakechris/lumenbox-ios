@@ -281,7 +281,7 @@ public struct DesktopClipboardCopy: Sendable {
     private static func outcome(_ outcome: DesktopClipboardFlow.Outcome) -> String {
         switch outcome {
         case .pasted: "Pasted into the desktop."
-        case .copiedToDesktop: "Text is on the desktop's clipboard. Update the box there for it to paste directly."
+        case .copiedToDesktop: "Text is on the desktop's clipboard. Update the sandbox there for it to paste directly."
         case .desktopClipboardEmpty: "The desktop clipboard is empty."
         case .copiedToPhone: "Copied to this phone."
         }
@@ -292,7 +292,7 @@ public struct DesktopClipboardCopy: Sendable {
         case .emptyClipboard: "The phone's clipboard is empty. Copy text first."
         case .scopeNeeded: english.needsScope
         case .driveRoleRequired: english.needsDriveRole
-        case .desktopUnavailable: "The desktop is unavailable. Start the box or reconnect, then try again."
+        case .desktopUnavailable: "The desktop is unavailable. Start the sandbox or reconnect, then try again."
         case .serverTooOld: "Update the LumenBox server to use the desktop clipboard."
         case .desktopNotFound: "This desktop can no longer be reached. Choose another, or ask your admin for access."
         case .desktopFailed: "The desktop clipboard could not be used. Check the connection and try again."

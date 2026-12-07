@@ -157,7 +157,7 @@ extension InboxFlow.Problem {
         case .wordsMissing:
             Text("Write something first.")
         case .notAllowedHere:
-            Text("This cannot be done from the phone. Handle it where it lives: on the Mac, or in the browser.")
+            Text("This cannot be done here: the item no longer offers it, or it is a kind this app was not built with. Nothing was changed.")
         case .busy:
             Text("Another answer is still on its way. Wait for it, then try again.")
         case .notWritable:
@@ -272,7 +272,7 @@ extension DesktopClipboardCopy {
                 case .pasted:
                     String(localized: "Pasted into the desktop.")
                 case .copiedToDesktop:
-                    String(localized: "Text is on the desktop's clipboard. Update the box there for it to paste directly.")
+                    String(localized: "Text is on the desktop's clipboard. Update the sandbox there for it to paste directly.")
                 case .desktopClipboardEmpty:
                     String(localized: "The desktop clipboard is empty.")
                 case .copiedToPhone:
@@ -288,7 +288,7 @@ extension DesktopClipboardCopy {
                 case .driveRoleRequired:
                     String(localized: "Using the desktop clipboard takes a driver or an Admin.")
                 case .desktopUnavailable:
-                    String(localized: "The desktop is unavailable. Start the box or reconnect, then try again.")
+                    String(localized: "The desktop is unavailable. Start the sandbox or reconnect, then try again.")
                 case .serverTooOld:
                     String(localized: "Update the LumenBox server to use the desktop clipboard.")
                 case .desktopNotFound:
