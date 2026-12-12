@@ -33,6 +33,7 @@ struct InboxFlowTests {
         var holdNextRead: Gate?
         /// What the list is answered with instead of a page, when set.
         var inboxPage: Data?
+        var replyOutcome = "sent"
         var down = false
 
         func send(_ request: TransportRequest) async throws -> TransportResponse {
@@ -42,6 +43,13 @@ struct InboxFlowTests {
             if status != 200 || refused != nil {
                 let envelope = ["code": refused?.code ?? refusal, "error": "refused for the test", "requestId": "r-1"] as [String: Any]
                 return TransportResponse(statusCode: refused?.status ?? status, body: try JSONSerialization.data(withJSONObject: envelope))
+            }
+            if request.path.hasSuffix("/reply") {
+                if request.method == "GET" {
+                    return TransportResponse(statusCode: 200, body: try ContractPackageFiles.data("examples/responses/getInboxReply.json"))
+                }
+                let body = ["id": "undeliverable:reply:fixture-reply", "outcome": replyOutcome, "at": "2026-11-28T10:00:00Z"]
+                return TransportResponse(statusCode: 200, body: try JSONEncoder().encode(body))
             }
             if request.method == "POST", let gate = holdNextAnswer {
                 holdNextAnswer = nil
@@ -147,6 +155,92 @@ struct InboxFlowTests {
     }
 
     // MARK: - Items
+
+    private func pendingReply() throws -> InboxItem {
+        let data = try ContractPackageFiles.data("examples/responses/listInbox.json")
+        return try #require(JSONDecoder().decode(InboxPage.self, from: data).items.first { $0.canPreviewReply })
+    }
+
+    @Test("Recovery is bound to the flow, the preview, its permissions and the original idempotency key")
+    func replyRecovery() async throws {
+        let world = try makeWorld()
+        defer { try? FileManager.default.removeItem(at: world.root) }
+        let item = try pendingReply()
+        world.server.inbox = [item]
+        let flow = makeFlow(world)
+        await flow.load()
+        let preview = try await flow.previewReply(item)
+        #expect(preview.reply.destination == "feishu:oc_fixture")
+        #expect(world.server.requests.last?.path == "/api/v1/inbox/undeliverable%3Areply%3Afixture-reply/reply")
+        let other = makeFlow(world)
+        await other.load()
+        await #expect(throws: InstallationProblem.notAllowedHere) {
+            try await other.recoverReply(preview, action: .resend)
+        }
+        #expect(!self.question().canPreviewReply)
+        #expect(!world.server.requests.contains { $0.method == "POST" })
+        world.server.down = true
+        await #expect(throws: URLError.self) { try await flow.recoverReply(preview, action: .resend) }
+        world.server.down = false
+        world.server.replyOutcome = "unconfirmed"
+        let result = try await flow.recoverReply(preview, action: .resend)
+        #expect(result == "unconfirmed")
+        #expect(flow.items == [item])
+        let posts = world.server.requests.filter { $0.method == "POST" }
+        #expect(posts.count == 2)
+        #expect(posts.first?.idempotencyKey != nil && posts.first?.idempotencyKey == posts.last?.idempotencyKey)
+        let body = try JSONDecoder().decode(InboxReplyDecision.self, from: #require(posts.last?.body))
+        #expect(body.action == "resend" && body.recoveryToken == preview.reply.recoveryToken)
+        #expect(try offline(world).pendingOutboundActions().isEmpty)
+        #expect(!String(decoding: try JSONEncoder().encode(flow.cachedItems()), as: UTF8.self).contains(preview.reply.content))
+        world.server.replyOutcome = "discarded"
+        let fresh = try await flow.previewReply(item)
+        _ = try await flow.recoverReply(fresh, action: .discard)
+        #expect(flow.items.isEmpty && flow.cachedItems().isEmpty)
+        #expect(world.server.requests.last?.idempotencyKey != posts.first?.idempotencyKey)
+        #expect(world.store.topLevelNeedsYouProjection().first?.needsYouCount == 0)
+    }
+
+    @Test("A removed installation cannot send a preview. A sent receipt retires only its own card.")
+    func retiredReply() async throws {
+        let world = try makeWorld()
+        defer { try? FileManager.default.removeItem(at: world.root) }
+        let item = try pendingReply()
+        world.server.inbox = [item, question()]
+        let flow = makeFlow(world)
+        await flow.load()
+        let preview = try await flow.previewReply(item)
+        let result = try await flow.recoverReply(preview, action: .resend)
+        #expect(result == "sent")
+        #expect(flow.items == [question()])
+        await flow.load()
+        let fresh = try await flow.previewReply(item)
+        try world.store.wipeConnection(id: "org-acme")
+        await #expect(throws: InstallationProblem.notAllowedHere) {
+            try await flow.recoverReply(fresh, action: .resend)
+        }
+        #expect(world.server.requests.filter { $0.method == "POST" }.count == 1)
+    }
+
+    @Test("A changed preview or a missing route keeps the card. A confirmed missing reply retires it.")
+    func replyChanged() async throws {
+        let world = try makeWorld()
+        defer { try? FileManager.default.removeItem(at: world.root) }
+        let item = try pendingReply()
+        world.server.inbox = [item]
+        let flow = makeFlow(world)
+        await flow.load()
+        let preview = try await flow.previewReply(item)
+        for (status, code) in [(409, "reply-recovery-refused"), (403, "api-role-needed"), (404, "missing-route")] {
+            world.server.refusalForAnswers = (status, code)
+            await #expect(throws: InstallationProblem.self) { try await flow.recoverReply(preview, action: .discard) }
+            #expect(flow.cachedItems() == [item])
+        }
+        world.server.status = 404
+        world.server.refusal = "api-not-found"
+        await #expect(throws: InstallationProblem.self) { try await flow.previewReply(item) }
+        #expect(flow.items.isEmpty && flow.cachedItems().isEmpty)
+    }
 
     private func approval(id: String = "ap-1", stepUp: Bool = false, scopes: [ApprovalGrantScope] = [.once, .session]) -> InboxItem {
         InboxItem(

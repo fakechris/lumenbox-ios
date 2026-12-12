@@ -375,6 +375,87 @@ public final class InboxFlow {
         }
     }
 
+    // Recovery must never be replayed by the offline queue. Only retain the key for an
+    // ambiguous attempt, scoped to this flow and this exact preview and choice.
+    private struct ReplyAttempt {
+        let token: String
+        let action: ReplyDecision
+        let key = UUID().uuidString.lowercased()
+    }
+    private var attempts: [String: ReplyAttempt] = [:]
+    private let replyScope = UUID()
+
+    public struct Preview: Sendable {
+        public let reply: InboxReply
+        fileprivate let scope: UUID
+        fileprivate let installation: InstallationConnection
+    }
+
+    private func replyPath(_ id: String) -> String {
+        "/api/v1/inbox/\(Self.component(id))/reply"
+    }
+
+    private func retireReply(_ id: String) {
+        attempts[id] = nil
+        generation += 1
+        items.removeAll { $0.id == id }
+        remember()
+    }
+
+    private func checkReply(_ response: TransportResponse, id: String) throws {
+        if let problem = InstallationProblem.check(response) {
+            if case .refused("api-not-found", _, 404) = problem { retireReply(id) }
+            throw problem
+        }
+    }
+
+    public func previewReply(_ item: InboxItem) async throws -> Preview {
+        guard item.canPreviewReply, items.contains(item),
+              let installation = try store.currentConnection(byId: connectionId) else { throw Problem.notAllowedHere }
+        let transport = try await transportProvider()
+        guard store.isCurrentInstallation(installation) else { throw Problem.notAllowedHere }
+        let response = try await transport.send(TransportRequest(method: "GET", path: replyPath(item.id), headers: ["accept": "application/json"]))
+        guard store.isCurrentInstallation(installation) else { throw Problem.notAllowedHere }
+        try checkReply(response, id: item.id)
+        let reply = try JSONDecoder().decode(InboxReply.self, from: response.body)
+        guard reply.id == item.id, items.contains(item) else { throw Problem.unexpected }
+        return Preview(reply: reply, scope: replyScope, installation: installation)
+    }
+
+    public func recoverReply(_ preview: Preview, action: ReplyDecision) async throws -> String {
+        let reply = preview.reply
+        guard preview.scope == replyScope, store.isCurrentInstallation(preview.installation),
+              let item = items.first(where: { $0.id == reply.id }),
+              item.permits(action, preview: reply) else { throw Problem.notAllowedHere }
+        guard answering == nil else { throw Problem.busy }
+        answering = item.id
+        defer { answering = nil }
+        let transport = try await transportProvider()
+        guard items.contains(item), store.isCurrentInstallation(preview.installation) else { throw Problem.notAllowedHere }
+        let previous = attempts[item.id]
+        let attempt: ReplyAttempt
+        if let previous, previous.token == reply.recoveryToken, previous.action == action {
+            attempt = previous
+        } else {
+            attempt = ReplyAttempt(token: reply.recoveryToken, action: action)
+            attempts[item.id] = attempt
+        }
+        let body = InboxReplyDecision(action: action.rawValue, recoveryToken: reply.recoveryToken)
+        let response = try await transport.send(TransportRequest(
+            method: "POST", path: replyPath(item.id), headers: Self.json,
+            body: try JSONEncoder().encode(body), idempotencyKey: attempt.key
+        ))
+        guard store.isCurrentInstallation(preview.installation) else { throw Problem.notAllowedHere }
+        try checkReply(response, id: item.id)
+        let ack = try JSONDecoder().decode(InboxReplyAck.self, from: response.body)
+        guard ack.id == item.id else { throw Problem.unexpected }
+        if ack.outcome == "sent" || ack.outcome == "discarded" {
+            retireReply(item.id)
+            onAnswered?(now())
+        }
+        return ack.outcome
+    }
+
     // MARK: - Work
 
     /// Decides about the work an item is of (`POST /api/v1/work/{id}/decisions`): counted done, kept

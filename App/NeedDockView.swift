@@ -358,6 +358,9 @@ struct NeedDockView: View {
     @ViewBuilder
     private func offers(_ item: InboxItem) -> some View {
         let offers = readOnly ? [] : NeedDock.offers(of: item)
+        if !readOnly, item.canPreviewReply, let inbox {
+            ReplyPreviewButton(item: item, flow: inbox).buttonStyle(.bordered)
+        }
         if !offers.isEmpty {
             LazyVGrid(columns: [GridItem(.adaptive(minimum: 132), spacing: 8)], alignment: .leading, spacing: 8) {
                 ForEach(offers) { offer in
