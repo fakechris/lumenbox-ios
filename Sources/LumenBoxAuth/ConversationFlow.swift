@@ -27,6 +27,10 @@ import Observation
 ///   it is sent, and acknowledged once the server took it; one that could not be sent stays and goes
 ///   later under the same key, so it is one message to the server whatever happens on the way. A
 ///   refusal marks it failed. What the person sent shows at once, and leaves when the record has it.
+/// - What is sent from here is this phone's to keep until it is settled (`KeptMessage`, `INV-2993`):
+///   still waiting, or refused for good with its words and files, it is found again in this
+///   conversation after a relaunch — for the person to take back or to let go of — and goes with
+///   the installation.
 @MainActor
 @Observable
 public final class ConversationFlow {
@@ -50,6 +54,10 @@ public final class ConversationFlow {
         public let id: String
         public let text: String
         public let attachmentIds: [String]
+        /// The files as the server described them when they were put where the message's files go
+        /// (`Upload`): to show by name, and to know when the server has let them go. None for a
+        /// message queued before this phone kept them (`INV-2993`).
+        public let attachments: [Upload]
         public let at: Date
         public var state: State
     }
@@ -178,6 +186,52 @@ public final class ConversationFlow {
         self.transportProvider = transportProvider
         self.reconnectDelay = reconnectDelay
         self.now = now
+        // What this phone keeps of what was sent from here and not settled: found again where it
+        // was sent, after a relaunch or a switch of conversations (`INV-2993`).
+        let found = Self.found(store: store, connectionId: connectionId, conversationId: conversationId)
+        pending = found
+        queued = found.filter { $0.state == .queued }.count
+    }
+
+    /// What is not settled in a conversation, as this phone keeps it (`INV-2993`): each message
+    /// still in the queue, with the files kept for it; and each the server refused for good, which
+    /// is kept no longer in the queue but here, until the person takes its words back or lets it go.
+    /// A message kept with neither — in the queue it is not, and refused it was not — was taken as
+    /// the app died, and is let go of. Oldest first.
+    private static func found(store: InstallationStore, connectionId: String, conversationId: String) -> [Pending] {
+        guard let offline = try? store.offlineStore(forConnectionId: connectionId) else { return [] }
+        var found: [Pending] = []
+        var seen: Set<String> = []
+        let path = messagesPath(conversationId)
+        for action in ((try? offline.pendingOutboundActions()) ?? []) where action.kind == "message" && action.path == path {
+            let body = try? JSONDecoder().decode(SendMessage.self, from: Data(action.payloadJSON.utf8))
+            let kept = keptFor(action.clientMessageId, in: offline, conversationId: conversationId)
+            found.append(Pending(
+                id: action.clientMessageId,
+                text: body?.text ?? "",
+                attachmentIds: body?.attachmentIds ?? [],
+                attachments: kept?.files ?? [],
+                at: Date(timeIntervalSince1970: Double(action.enqueuedAtEpochMillis) / 1_000),
+                state: .queued
+            ))
+            seen.insert(action.clientMessageId)
+        }
+        for (id, message) in KeptMessages.all(in: offline) where message.conversationId == conversationId && !seen.contains(id) {
+            if let refusal = message.refusal {
+                found.append(Pending(
+                    id: id, text: message.text, attachmentIds: message.files.map(\.id), attachments: message.files,
+                    at: Date(timeIntervalSince1970: Double(message.atEpochMillis) / 1_000), state: .failed(refusal.problem)
+                ))
+            } else {
+                KeptMessages.letGo(clientMessageId: id, in: offline)
+            }
+        }
+        return found.sorted { $0.at < $1.at }
+    }
+
+    /// What is kept for a queued message, when it is kept for it in this conversation and not in another.
+    private static func keptFor(_ clientMessageId: String, in offline: ConnectionOfflineStore, conversationId: String) -> KeptMessage? {
+        KeptMessages.kept(clientMessageId: clientMessageId, in: offline).flatMap { $0.conversationId == conversationId ? $0 : nil }
     }
 
     /// Whether the credential may write here, as the list of conversations says of it.
@@ -760,8 +814,16 @@ public final class ConversationFlow {
     /// once the server has it, and one message to the server however many times the way drops.
     /// Returns why it was not sent at all — the words are to stay where they were written — or nil
     /// once the server took it or it is kept to go.
+    ///
+    /// What is sent is this phone's to keep until it is settled (`INV-2993`): the words, and the
+    /// files by `uploads` as the server described them — so they are found again where they were
+    /// sent after a relaunch, still waiting or refused for good, and never sent under another
+    /// conversation's name.
+    ///
+    /// - Parameter uploads: what `attachmentIds` names, as `POST /uploads` answered for each. Those
+    ///   not named are not kept.
     @discardableResult
-    public func send(_ words: String, attachmentIds: [String] = []) async -> InstallationProblem? {
+    public func send(_ words: String, attachmentIds: [String] = [], uploads: [Upload] = []) async -> InstallationProblem? {
         let words = words.trimmingCharacters(in: .whitespacesAndNewlines)
         guard canWrite else {
             lastProblem = .notWritable
@@ -775,6 +837,7 @@ public final class ConversationFlow {
             id: "msg_\(UUID().uuidString.lowercased())",
             text: words,
             attachmentIds: attachmentIds,
+            attachments: uploads.filter { attachmentIds.contains($0.id) },
             at: now(),
             state: .sending
         )
@@ -788,6 +851,18 @@ public final class ConversationFlow {
         if let rejected = rejectedSendResults.removeValue(forKey: message.id) { return rejected }
         if case .failed(let problem)? = pending.first(where: { $0.id == message.id })?.state { return problem }
         return nil
+    }
+
+    /// The person lets go of a message the server refused for good — its words are back in the
+    /// composer, or they do not want them (`INV-2993`): it is not shown here again, nor found
+    /// after a relaunch. One still waiting is not let go of from here: it goes when the line is
+    /// back, and is the server's to take or refuse.
+    public func letGo(of id: String) {
+        guard case .failed? = pending.first(where: { $0.id == id })?.state else { return }
+        pending.removeAll { $0.id == id }
+        if let offline = try? store.offlineStore(forConnectionId: connectionId) {
+            KeptMessages.letGo(clientMessageId: id, in: offline)
+        }
     }
 
     /// Sends what waited in this conversation, serialized through one FIFO drain per conversation so
@@ -955,6 +1030,16 @@ public final class ConversationFlow {
                 return
             }
         }
+        // The files, to show by name and to find again after a relaunch (`INV-2993`). The queue's
+        // row is what sends; this says more of the same message, and is kept after it only if the
+        // server refuses it for good.
+        KeptMessages.keep(
+            KeptMessage(
+                conversationId: conversationId, text: message.text, files: message.attachments,
+                atEpochMillis: Int64(message.at.timeIntervalSince1970 * 1_000), refusal: nil
+            ),
+            clientMessageId: message.id, in: offline
+        )
         queued = ownWaiting(offline).count
         await flush(over: nil)
         // If an earlier message stalled on a transient error before reaching this one, mark it queued.
@@ -1027,6 +1112,7 @@ public final class ConversationFlow {
                         return false
                     }
                     set(action.clientMessageId, .failed(problem))
+                    refusedForGood(action, problem, in: offline)
                     lastProblem = problem
                     queued = ownWaiting(offline).count
                     return true
@@ -1045,6 +1131,8 @@ public final class ConversationFlow {
                 return false
             }
             taken(sent, queued: action)
+            // Taken: nothing of it is this phone's to keep any more (`INV-2993`).
+            KeptMessages.letGo(clientMessageId: action.clientMessageId, in: offline)
             queued = ownWaiting(offline).count
             return true
         } catch {
@@ -1059,6 +1147,21 @@ public final class ConversationFlow {
             set(action.clientMessageId, .queued)
             return false
         }
+    }
+
+    /// The server refused a message for good: out of the queue, and kept with its refusal — so
+    /// the words are found again, as failed, after a relaunch, until the person takes them back or
+    /// lets them go (`INV-2993`).
+    private func refusedForGood(_ action: PendingOutboundAction, _ problem: InstallationProblem, in offline: ConnectionOfflineStore) {
+        let body = try? JSONDecoder().decode(SendMessage.self, from: Data(action.payloadJSON.utf8))
+        KeptMessages.keep(
+            KeptMessage(
+                conversationId: conversationId, text: body?.text ?? "",
+                files: Self.keptFor(action.clientMessageId, in: offline, conversationId: conversationId)?.files ?? [],
+                atEpochMillis: action.enqueuedAtEpochMillis, refusal: KeptMessage.Refusal(problem)
+            ),
+            clientMessageId: action.clientMessageId, in: offline
+        )
     }
 
     /// The server took the message: it shows as the record will show it, until the record does.

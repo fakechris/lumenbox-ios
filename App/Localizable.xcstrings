@@ -34,6 +34,28 @@
         }
       }
     },
+    "Discard": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "丢弃"
+          }
+        }
+      }
+    },
+    "Discard this message? Its words will not be kept.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "丢弃这条消息？文字将不再保留。"
+          }
+        }
+      }
+    },
     "Refresh preview": {
       "extractionState": "manual",
       "localizations": {
@@ -52,6 +74,17 @@
           "stringUnit": {
             "state": "translated",
             "value": "放弃这条回复"
+          }
+        }
+      }
+    },
+    "Saved on this phone. It goes when the connection is back.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已保存在这台手机上，连接恢复后发送。"
           }
         }
       }
@@ -1532,17 +1565,6 @@
           "stringUnit": {
             "state": "translated",
             "value": "从横幅到答复（近 30 天）"
-          }
-        }
-      }
-    },
-    "Goes when the connection is back.": {
-      "extractionState": "manual",
-      "localizations": {
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "连接恢复后发送。"
           }
         }
       }
@@ -4320,6 +4342,17 @@
           "stringUnit": {
             "state": "translated",
             "value": "服务器未接受这台手机的确认密钥。请退出后重新登录以重新登记。"
+          }
+        }
+      }
+    },
+    "The server no longer keeps %@. Choose the file again.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "服务器已不再保留 %@，请重新选择文件。"
           }
         }
       }

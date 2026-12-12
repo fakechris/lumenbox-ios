@@ -129,6 +129,8 @@ final class ChatServer: StreamingTransport, @unchecked Sendable {
     var refusal = ""
     /// A refusal for POSTs only, while reads still work.
     var refusalForAnswers: (status: Int, code: String)?
+    /// Refusals for POSTs in the order they come, one each; once used up, `refusalForAnswers`.
+    var nextAnswerRefusals: [(status: Int, code: String)] = []
     /// Optional refusal specifically for `/api/v1/work` reads so `/api/v1/board` can succeed.
     var workStatus: (status: Int, code: String)?
     /// Optional error thrown on the next `send` call (consumed once).
@@ -249,7 +251,10 @@ final class ChatServer: StreamingTransport, @unchecked Sendable {
             let envelope = ["code": workRefusal.code, "error": "refused for the test", "requestId": "r-1"] as [String: Any]
             return TransportResponse(statusCode: workRefusal.status, body: try JSONSerialization.data(withJSONObject: envelope))
         }
-        let refused = request.method == "POST" ? refusalForAnswers : nil
+        let nextAnswerRefusal = request.method == "POST"
+            ? lock.withLock { nextAnswerRefusals.isEmpty ? nil : nextAnswerRefusals.removeFirst() }
+            : nil
+        let refused = nextAnswerRefusal ?? (request.method == "POST" ? refusalForAnswers : nil)
         if status != 200 || refused != nil {
             let envelope = ["code": refused?.code ?? refusal, "error": "refused for the test", "requestId": "r-1"] as [String: Any]
             return TransportResponse(statusCode: refused?.status ?? status, body: try JSONSerialization.data(withJSONObject: envelope))
