@@ -98,3 +98,35 @@ public final class ConversationDrafts {
         return places.count
     }
 }
+
+public extension ConversationDrafts {
+    /// What the composer holds once a message refused for good is put back into it.
+    struct PutBack: Equatable, Sendable {
+        public let draft: ConversationDrafts.Draft
+        /// The files the server has let go of since, by name: an upload is the server's for a day.
+        public let filesGone: [String]
+    }
+
+    /// Puts a message's words and files back into what the composer holds (`INV-2993`). What was
+    /// written since stays first, as it stands: the words go after it, on a line of their own, and
+    /// a file already held is not taken twice. A file the server has let go of is not put back — it
+    /// would be refused again — and is said by name, for the person to choose it again.
+    static func puttingBack(_ message: ConversationFlow.Pending, into draft: Draft, now: Date) -> PutBack {
+        var text = draft.text
+        if !message.text.isEmpty {
+            text += text.isEmpty ? message.text : "\n" + message.text
+        }
+        var files = draft.attachments
+        let held = Set(files.map(\.id))
+        var gone: [String] = []
+        for file in message.attachments where !held.contains(file.id) {
+            // A time that cannot be read is no word that it is over: the file is kept.
+            if let expiry = APITime.parse(file.expiresAt), expiry <= now {
+                gone.append(file.name)
+            } else {
+                files.append(file)
+            }
+        }
+        return PutBack(draft: Draft(text: text, attachments: files), filesGone: gone)
+    }
+}

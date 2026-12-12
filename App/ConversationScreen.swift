@@ -94,7 +94,6 @@ struct ConversationScreen: View {
     @Environment(\.rosterBeside) private var rosterBeside
     @State private var drafting = ""
     @State private var attachments: [Upload] = []
-    @State private var knownUploads: [String: Upload] = [:]
     @State private var photos: [PhotosPickerItem] = []
     @State private var importing = false
     @State private var uploadingCount = 0
@@ -102,6 +101,9 @@ struct ConversationScreen: View {
     @State private var problem: InstallationProblem?
     /// What the server said of an upload, in its own three terms (`UploadRefused`, `INV-2666`).
     @State private var uploadProblem: UploadRefused.Reason?
+    /// The files a message refused for good had that the server has let go of since, by name: put
+    /// back, the words are, and these are not — the person chooses them again (`INV-2993`).
+    @State private var filesGone: [String] = []
     /// Whether this composer is the one on screen. An upload can land after the person has left;
     /// then this composer's words are not what is kept — the draft as it stands gets the upload.
     @State private var onScreen = false
@@ -448,7 +450,10 @@ struct ConversationScreen: View {
                 .id("live:text")
             }
             ForEach(flow.pending) { pending in
-                PendingView(pending: pending, flow: flow) { restore(pending) }
+                PendingView(pending: pending, flow: flow, restore: { restore(pending) }) {
+                    // It would not go: said, and the message stays to be let go of again.
+                    if !flow.letGo(of: pending.id) { problem = .unexpected }
+                }
                     .id("pending:" + pending.id)
             }
             // Whether the list stands at its bottom: the sentinel sits under the last row, so it
@@ -739,6 +744,11 @@ struct ConversationScreen: View {
                     .font(.caption)
                     .foregroundStyle(.red)
             }
+            if !filesGone.isEmpty {
+                Text(L10n.format("The server no longer keeps %@. Choose the file again.", filesGone.joined(separator: ", ")))
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
             if let problem {
                 problem.message
                     .font(.caption)
@@ -818,14 +828,26 @@ struct ConversationScreen: View {
         attachments = []
         problem = nil
         uploadProblem = nil
+        filesGone = []
         Task {
             defer { sending = false }
-            let failure = await flow.send(words, attachmentIds: ids)
+            // The files go along as the server described them, so this phone keeps them with the
+            // message until it is settled (`ConversationFlow.send`, `INV-2993`).
+            let failure = await flow.send(words, attachmentIds: ids, uploads: sentAttachments)
             // Keep newer user edits intact; if the composer is still untouched, restore the whole
             // failed message, otherwise PendingView lets the user restore both text and attachments.
             if let failure {
                 problem = failure
-                if drafting.isEmpty, attachments.isEmpty {
+                // A refusal for good is kept with the message, in the list, until the person takes
+                // its words back or lets it go (`INV-2993`): not put back here too, or the words
+                // would be in two places and the kept one outlive the sending. Any other failure
+                // keeps nothing, so the words come back now.
+                var refusedForGood = false
+                switch failure {
+                case .refused, .stepUpRejected: refusedForGood = true
+                default: break
+                }
+                if !refusedForGood, drafting.isEmpty, attachments.isEmpty {
                     drafting = words
                     attachments = sentAttachments
                 }
@@ -846,7 +868,6 @@ struct ConversationScreen: View {
         }
         drafting = kept.text
         attachments = uploads
-        for upload in uploads { knownUploads[upload.id] = upload }
     }
 
     /// Keeps what the composer holds — words, attachments — or lets it go once it is empty, as it
@@ -878,17 +899,23 @@ struct ConversationScreen: View {
         }
     }
 
-    /// Restores a failed message's text and attachments into the composer without dropping existing ones.
+    /// Puts a message the server refused for good back into the composer — its words after what is
+    /// written there, its files unless the server has let them go — and lets the message go: its
+    /// words are where they were written again (`INV-2993`).
     private func restore(_ failed: ConversationFlow.Pending) {
-        if !failed.text.isEmpty {
-            drafting = drafting.isEmpty ? failed.text : (drafting + "\n" + failed.text)
+        let back = ConversationDrafts.puttingBack(
+            failed, into: ConversationDrafts.Draft(text: drafting, attachments: attachments), now: Date()
+        )
+        // Let go of first. Were the words put back while the message stayed, asking again would put
+        // them back a second time.
+        guard flow.letGo(of: failed.id) else {
+            problem = .unexpected
+            return
         }
-        let existingIds = Set(attachments.map(\.id))
-        for id in failed.attachmentIds where !existingIds.contains(id) {
-            if let upload = knownUploads[id] {
-                attachments.append(upload)
-            }
-        }
+        drafting = back.draft.text
+        attachments = back.draft.attachments
+        // What another message put back had to leave behind is still unsaid.
+        filesGone += back.filesGone.filter { !filesGone.contains($0) }
     }
 
     private func upload(_ items: [PhotosPickerItem]) async {
@@ -930,7 +957,6 @@ struct ConversationScreen: View {
     private func put(_ data: Data, name: String, mimeType: String) async {
         do {
             let uploaded = try await flow.upload(data, name: name, mimeType: mimeType)
-            knownUploads[uploaded.id] = uploaded
             attachments.append(uploaded)
             // Kept here as well as by the observers: an upload can land after the person has left.
             // Off screen, the composer's own words are old news — the person may have written anew
@@ -1492,16 +1518,25 @@ struct QuestionView: View {
     }
 }
 
-/// What the person sent from here that the server has not taken yet, by how it stands.
+/// What the person sent from here that the server has not taken, by how it stands (`INV-2993`):
+/// on its way; saved on this phone and waiting for the line; or refused for good, its words the
+/// person's to take back or to let go of.
 struct PendingView: View {
     let pending: ConversationFlow.Pending
     let flow: ConversationFlow
     let restore: () -> Void
+    let discard: () -> Void
+    @State private var askingToDiscard = false
 
     var body: some View {
         VStack(alignment: .leading, spacing: 4) {
             if !pending.text.isEmpty {
                 Text(pending.text)
+                    .foregroundStyle(.secondary)
+            }
+            ForEach(pending.attachments) { file in
+                Label(file.name, systemImage: "paperclip")
+                    .font(.caption)
                     .foregroundStyle(.secondary)
             }
             switch pending.state {
@@ -1510,7 +1545,8 @@ struct PendingView: View {
                     .controlSize(.small)
             case .queued:
                 HStack {
-                    Text("Goes when the connection is back.")
+                    // Not with the server yet: saved here, and nothing else says when it will go.
+                    Text("Saved on this phone. It goes when the connection is back.")
                         .font(.caption)
                         .foregroundStyle(.secondary)
                     Spacer()
@@ -1522,8 +1558,23 @@ struct PendingView: View {
                 problem.message
                     .font(.caption)
                     .foregroundStyle(.red)
-                Button("Put the words back") { restore() }
-                    .font(.caption)
+                HStack {
+                    Button("Put the words back") { restore() }
+                    Spacer()
+                    Button("Discard") { askingToDiscard = true }
+                        .foregroundStyle(.red)
+                }
+                .font(.caption)
+                // In a list row a tap is every plain button's: each takes its own.
+                .buttonStyle(.borderless)
+                // Letting go is for good, so it is asked first.
+                .confirmationDialog(
+                    "Discard this message? Its words will not be kept.",
+                    isPresented: $askingToDiscard,
+                    titleVisibility: .visible
+                ) {
+                    Button("Discard", role: .destructive) { discard() }
+                }
             }
         }
         .frame(maxWidth: .infinity, alignment: .trailing)
