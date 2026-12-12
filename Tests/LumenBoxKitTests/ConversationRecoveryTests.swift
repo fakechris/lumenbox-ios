@@ -367,7 +367,8 @@ struct ConversationRecoveryTests {
         #expect(relaunched.pending.map(\.state) == [.failed(.refused(code: "upload-unknown", message: "refused for the test", status: 400))])
         let failed = try #require(relaunched.pending.first)
         #expect(failed.attachments == [file], "still named, to be said")
-        #expect(makeFlow(world, now: { nextDay }).pending.first?.attachments == [file], "and after another relaunch")
+        let afterAnotherRelaunch = makeFlow(world, now: { nextDay })
+        #expect(afterAnotherRelaunch.pending.first?.attachments == [file], "and after another relaunch")
 
         let back = ConversationDrafts.puttingBack(failed, into: ConversationDrafts.Draft(), now: nextDay)
         #expect(back.draft == ConversationDrafts.Draft(text: "Look at this"))
@@ -525,8 +526,12 @@ struct ConversationRecoveryTests {
         await second.push(sentEvent("m-2"))
         try await waitUntil { relaunched.messages.map(\.id) == ["a-1", "m-2", "a-3"] }
         #expect(relaunched.echoes.isEmpty, "the record's message stands for the echo")
-        #expect(relaunched.messages.filter { $0.text == "And?" }.count == 1)
-        #expect(relaunched.messages.filter { $0.text?.contains("Hello!") == true }.isEmpty, "the stand-in gives way to the record's whole words")
+        // Counted outside the expectation: a closure inside `#expect` does not expand alike on
+        // every Swift the CI runs.
+        let personsMessages = relaunched.messages.filter { $0.text == "And?" }
+        #expect(personsMessages.count == 1)
+        let halfAnswers = relaunched.messages.filter { ($0.text ?? "").contains("Hello!") }
+        #expect(halfAnswers.isEmpty, "the stand-in gives way to the record's whole words")
         #expect(relaunched.live == ConversationFlow.Live(), "nothing is under way")
         #expect(relaunched.pending.isEmpty)
         #expect(world.server.answers("POST", messagesPath).count == askedWhileDown + 1, "sent once")
