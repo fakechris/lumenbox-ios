@@ -92,8 +92,8 @@ public extension InstallationProblem {
     /// server that failed or a line that dropped.
     static func isFinal(_ problem: InstallationProblem) -> Bool {
         switch problem {
-        // `429` is the server asking to be asked again later, not a refusal for good.
-        case .refused(_, _, let status): (400..<500).contains(status) && status != 429
+        // Timeout, too early and rate limiting all permit replay under the original key.
+        case .refused(_, _, let status): (400..<500).contains(status) && ![408, 425, 429].contains(status)
         case .accessRemoved, .keyChanged, .stepUpRejected: true
         default: false
         }

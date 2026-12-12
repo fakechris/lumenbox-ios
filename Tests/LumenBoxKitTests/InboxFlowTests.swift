@@ -27,6 +27,7 @@ struct InboxFlowTests {
         /// Holds the page behind `cursor=` until the test lets it go.
         var holdMore: Gate?
         /// Holds the next answer's POST until the test lets it go.
+        var answerStarted: Gate?
         var holdNextAnswer: Gate?
         /// Holds the next reading of the list until the test lets it go.
         var holdNextRead: Gate?
@@ -44,6 +45,7 @@ struct InboxFlowTests {
             }
             if request.method == "POST", let gate = holdNextAnswer {
                 holdNextAnswer = nil
+                await answerStarted?.release()
                 await gate.wait()
             }
             if request.method == "GET" {
@@ -792,6 +794,80 @@ struct InboxFlowTests {
         #expect(try offline(world).pendingOutboundActions().isEmpty)
         await flow.loadMore()
         #expect(flow.items.map(\.id) == ["question:q-3"])
+    }
+
+    @Test("Transient refusals keep the original decision and key until recovery", arguments: [408, 425, 429, 503])
+    func transientReplay(status: Int) async throws {
+        let world = try makeWorld()
+        defer { try? FileManager.default.removeItem(at: world.root) }
+        world.server.inbox = [approval(stepUp: false)]
+        let flow = makeFlow(world)
+        await flow.load()
+        world.server.refusalForAnswers = (status, "api-unavailable")
+        let problem = await flow.allow(flow.items[0], scope: .once, prompt: "Allow")
+        #expect(problem == nil)
+        let first = try #require(try offline(world).pendingOutboundActions().first)
+        await flow.flushQueued()
+        #expect(flow.queued == 1)
+        world.server.refusalForAnswers = nil
+        world.server.inbox = []
+        await flow.load()
+        let posts = world.server.requests.filter { $0.method == "POST" }
+        #expect(posts.count == 3)
+        #expect(posts.allSatisfy { $0.idempotencyKey == first.idempotencyKey && $0.body == Data(first.payloadJSON.utf8) })
+        #expect(flow.queued == 0)
+        #expect(flow.lastAnswerProblem == nil)
+    }
+
+    @Test("A stale foreground task cannot flush a new sign-in, and two refreshes share one send")
+    func foregroundRecovery() async throws {
+        let world = try makeWorld()
+        defer { try? FileManager.default.removeItem(at: world.root) }
+        let current = try #require(try world.store.currentConnection(byId: "org-acme"))
+        let previous = InstallationConnection(
+            id: current.id, connId: "previous", kind: .organisation,
+            displayName: "Acme", serverOriginOrRelayURL: "https://box.example.net"
+        )
+        let offlineFlow = makeFlow(world, online: false)
+        await offlineFlow.answer(question(), with: "Staging")
+        let flow = makeFlow(world)
+        await flow.retryWaiting(for: previous)
+        #expect(world.server.requests.isEmpty)
+        let gate = Gate()
+        world.server.holdNextAnswer = gate
+        let started = Gate()
+        world.server.answerStarted = started
+        let retry = Task { await flow.retryWaiting(for: current) }
+        await started.wait()
+        #expect(world.server.requests.count == 1)
+        await flow.flushQueued()
+        await gate.release()
+        await retry.value
+        #expect(world.server.requests.count == 1)
+        #expect(try offline(world).pendingOutboundActions().isEmpty)
+    }
+
+    @Test("Only a confirmed missing request retires the card and its cached count")
+    func confirmedGone() async throws {
+        let world = try makeWorld()
+        defer { try? FileManager.default.removeItem(at: world.root) }
+        world.server.inbox = [question(), question(id: "question:q-2")]
+        let flow = makeFlow(world)
+        await flow.load()
+        let item = flow.items[0]
+        world.server.refusalForAnswers = (404, "missing-route")
+        _ = await flow.answer(item, with: "Staging")
+        #expect(flow.items.count == 2)
+        world.server.refusalForAnswers = (404, "api-not-found")
+        let problem = await flow.answer(item, with: "Staging")
+        #expect(problem != nil)
+        #expect(flow.items.map(\.id) == ["question:q-2"])
+        #expect(flow.cachedItems().map(\.id) == ["question:q-2"])
+        #expect(world.store.topLevelNeedsYouProjection().first?.needsYouCount == 1)
+        #expect(flow.queued == 0)
+        world.server.inbox = [question(id: "question:q-2")]
+        await flow.load()
+        #expect(flow.lastAnswerProblem == nil)
     }
 
     @Test("Being asked to come back later is not a refusal for good: the answer waits and is taken in the end")
