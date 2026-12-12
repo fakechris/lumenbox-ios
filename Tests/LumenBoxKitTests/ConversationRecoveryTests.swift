@@ -781,9 +781,23 @@ struct RecoveryScreenTests {
         #expect(ownTap.lowerBound < asking.lowerBound, "on the row's buttons, before the ask to let go")
         // Asked of the source, not shown whole when it is not so: it is a long file to print.
         let saidFromTheList = screen.contains("if !flow.letGo(of: pending.id) { problem = .unexpected }")
-        let saidFromTheComposer = screen.contains("if !flow.letGo(of: failed.id) { problem = .unexpected }")
+        let saidFromTheComposer = screen.contains(
+            "guard flow.letGo(of: failed.id) else {\n            problem = .unexpected\n            return\n        }"
+        )
         #expect(saidFromTheList)
         #expect(saidFromTheComposer)
+    }
+
+    @Test("The words go back into the composer only once the message is let go of")
+    func letGoBeforeTheWordsGoBack() throws {
+        let screen = try Self.screen
+        let start = try #require(screen.range(of: "private func restore(_ failed: ConversationFlow.Pending) {"))
+        let end = try #require(screen[start.upperBound...].range(of: "\n    }\n"))
+        let body = screen[start.lowerBound..<end.upperBound]
+        let letGo = try #require(body.range(of: "guard flow.letGo(of: failed.id) else {"))
+        let wordsBack = try #require(body.range(of: "drafting = back.draft.text"))
+        // Let go of first: put back while the message stayed, a second ask would put them back twice.
+        #expect(letGo.upperBound <= wordsBack.lowerBound)
     }
 
     @Test("What one message put back had to leave behind is still said when another is put back")

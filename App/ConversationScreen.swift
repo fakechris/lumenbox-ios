@@ -906,11 +906,16 @@ struct ConversationScreen: View {
         let back = ConversationDrafts.puttingBack(
             failed, into: ConversationDrafts.Draft(text: drafting, attachments: attachments), now: Date()
         )
+        // Let go of first. Were the words put back while the message stayed, asking again would put
+        // them back a second time.
+        guard flow.letGo(of: failed.id) else {
+            problem = .unexpected
+            return
+        }
         drafting = back.draft.text
         attachments = back.draft.attachments
         // What another message put back had to leave behind is still unsaid.
         filesGone += back.filesGone.filter { !filesGone.contains($0) }
-        if !flow.letGo(of: failed.id) { problem = .unexpected }
     }
 
     private func upload(_ items: [PhotosPickerItem]) async {
