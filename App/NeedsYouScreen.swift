@@ -490,7 +490,7 @@ struct InboxItemCard: View {
                 Spacer(minLength: 0)
                 // A way onward — or, for an item answered in its row, the way to open it. Something
                 // only to know, offered nothing, has neither.
-                if !inPlace || !offers.isEmpty {
+                if !inPlace || !offers.isEmpty || item.canPreviewReply {
                     Image(systemName: inPlace ? "chevron.down" : "chevron.right")
                         .font(.caption.weight(.semibold))
                         .foregroundStyle(.tertiary)
@@ -556,6 +556,7 @@ extension InboxItemCard {
     /// What may be done with it here, each for what the item offers and in the order it offers it.
     @ViewBuilder
     private var buttons: some View {
+        if item.canPreviewReply { ReplyPreviewButton(item: item, flow: flow).disabled(busy) }
         ForEach(offers) { offer in
             switch offer {
             case .allow(let scope):
