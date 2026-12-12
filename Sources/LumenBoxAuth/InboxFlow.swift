@@ -89,6 +89,7 @@ public final class InboxFlow {
     /// holds them, and `flushQueued` leaves them to the request that has them.
     private var inFlight: Set<String> = []
 
+    private var flushing = false
     public let connectionId: String
     private let store: InstallationStore
     private let transportProvider: @Sendable () async throws -> any APITransport
@@ -158,6 +159,10 @@ public final class InboxFlow {
             phase = .ready
             remember()
             if readsBehindFirstPage { await readBehindFirstPage(asked) }
+            if asked == generation, nextCursor == nil, let failure = lastAnswerProblem,
+               !items.contains(where: { $0.id == failure.itemId }) {
+                lastAnswerProblem = nil
+            }
         } catch let problem as Problem {
             guard asked == generation else { return }
             failedRead(problem)
@@ -388,10 +393,30 @@ public final class InboxFlow {
 
     // MARK: - The queue
 
+    /// One foreground retry loop per live sign-in. An idle inbox does no network work.
+    public func retryWaiting(for installation: InstallationConnection) async {
+        var delay = 2
+        while !Task.isCancelled, connectionId == installation.id,
+              store.isCurrentInstallation(installation) {
+            await flushQueued(expected: installation)
+            guard queued > 0 else { return }
+            do { try await Task.sleep(for: .seconds(delay)) } catch { return }
+            delay = min(60, delay * 2)
+        }
+    }
+
     /// Sends the answers that waited, each under the key it was made with, oldest first. A refusal
     /// is dropped: the server will not take it later either. What still cannot be sent stays, and
     /// the ones after it wait for it.
     public func flushQueued() async {
+        guard let expected = try? store.currentConnection(byId: connectionId) else { return }
+        await flushQueued(expected: expected)
+    }
+
+    private func flushQueued(expected: InstallationConnection) async {
+        guard !flushing else { return }
+        flushing = true
+        defer { flushing = false }
         guard let offline = try? store.offlineStore(forConnectionId: connectionId) else { return }
         // None whose send is under way (`act`): an answer is sent once.
         let pending = ownWaiting(offline).filter { !inFlight.contains($0.clientMessageId) }
@@ -404,6 +429,7 @@ public final class InboxFlow {
             return
         }
         for action in pending {
+            guard !Task.isCancelled, store.isCurrentInstallation(expected) else { break }
             let response: TransportResponse
             do {
                 response = try await transport.send(TransportRequest(
@@ -413,6 +439,7 @@ public final class InboxFlow {
             } catch {
                 break
             }
+            guard store.isCurrentInstallation(expected) else { break }
             do {
                 if let problem = InstallationProblem.check(response) { throw problem }
             } catch let problem as Problem where !InstallationProblem.isFinal(problem) {
@@ -580,6 +607,12 @@ public final class InboxFlow {
     }
 
     private func failed(_ itemId: String, _ problem: Problem) {
+        // A bare 404 can mean an older server without this endpoint. Only the
+        // API's own missing-item refusal retires the card and its badge.
+        if case .refused("api-not-found", _, 404) = problem, items.contains(where: { $0.id == itemId }) {
+            items.removeAll { $0.id == itemId }
+            remember()
+        }
         lastAnswerProblem = AnswerProblem(itemId: itemId, problem: problem)
     }
 

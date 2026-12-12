@@ -247,6 +247,20 @@ struct MainTabsView: View {
             pushDelegate.noteSessions(model.installations)
             await updatePushConnections()
         }
+        // Resume pending decisions even when the user returns to a different tab.
+        .background {
+            if scenePhase == .active && appLock.state == .open {
+                ForEach(model.needsYouSources) { source in
+                    if !source.readOnly {
+                        Color.clear
+                            .id(ObjectIdentifier(source.flow))
+                            .task(id: source.flow.queued > 0) {
+                                await source.flow.retryWaiting(for: source.installation)
+                            }
+                    }
+                }
+            }
+        }
         // The badge is what waits across every installation, while the app is open (`INV-2697`);
         // a push in the meantime could say only its own installation's share.
         .task(id: model.needsYouBox.count) { await model.syncBadge() }
