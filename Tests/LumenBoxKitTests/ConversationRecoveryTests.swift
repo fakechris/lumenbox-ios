@@ -18,17 +18,56 @@ struct ConversationRecoveryTests {
     private struct World {
         let server: ChatServer
         let store: InstallationStore
+        let keychain: Keychain
         let root: URL
+    }
+
+    /// The Keychain, as these tests hold it: it can be made unreadable for a while, as one is on a
+    /// phone that has not been unlocked since it restarted.
+    private final class Keychain: KeychainStoreProtocol, @unchecked Sendable {
+        private let lock = NSLock()
+        private var items: [String: Data] = [:]
+        private var unreadable = false
+
+        func lockIt() { lock.withLock { unreadable = true } }
+        func unlock() { lock.withLock { unreadable = false } }
+
+        private func entry(_ namespace: String, _ key: String) throws -> Data? {
+            try lock.withLock {
+                guard !unreadable else { throw OfflineCacheError.keyMissing(namespace) }
+                return items["\(namespace)\u{0}\(key)"]
+            }
+        }
+
+        func read(namespace: String, key: String) throws -> Data? {
+            try entry(namespace, key)
+        }
+
+        func write(namespace: String, key: String, data: Data) throws {
+            _ = try entry(namespace, key)
+            items["\(namespace)\u{0}\(key)"] = data
+        }
+
+        func deleteNamespace(_ namespace: String) throws {
+            _ = try entry(namespace, "")
+            items = items.filter { !$0.key.hasPrefix("\(namespace)\u{0}") }
+        }
+
+        func deleteAll() throws {
+            _ = try entry("", "")
+            items = [:]
+        }
     }
 
     private func makeWorld() throws -> World {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
-        let store = try InstallationStore(keychain: InMemoryKeychainStore(), rootDirectory: root)
+        let keychain = Keychain()
+        let store = try InstallationStore(keychain: keychain, rootDirectory: root)
         try store.addConnection(InstallationConnection(
             id: "org-acme", connId: "conn-acme", kind: .organisation,
             displayName: "Acme", serverOriginOrRelayURL: "https://box.example.net"
         ))
-        return World(server: ChatServer(), store: store, root: root)
+        return World(server: ChatServer(), store: store, keychain: keychain, root: root)
     }
 
     private func makeFlow(
@@ -211,7 +250,7 @@ struct ConversationRecoveryTests {
             path: "/api/v1/conversations/c-1/messages", payloadJSON: "{\"clientMessageId\":\"msg_1\",\"text\":\"Here\"}",
             enqueuedAtEpochMillis: 1_795_856_400_000
         ))
-        KeptMessages.keep(
+        try KeptMessages.keep(
             KeptMessage(conversationId: "c-2", text: "Here", files: [upload("up-3")], atEpochMillis: 1_795_856_400_000, refusal: nil),
             clientMessageId: "msg_1", in: try offline(world)
         )
@@ -472,6 +511,169 @@ struct ConversationRecoveryTests {
         #expect(try #require(world.server.answers("POST", messagesPath).first).idempotencyKey == sent.id)
     }
 
+    @Test("A refusal for good that could not be written down leaves the message waiting, to be refused again: never taken for taken")
+    func aRefusalThatCouldNotBeWritten() async throws {
+        let world = try makeWorld()
+        defer { try? FileManager.default.removeItem(at: world.root) }
+        // A message whose record the store will not take: it keeps no key so long. Its queue row
+        // it takes, so the server can still be asked, and refuse it for good.
+        let long = "msg_" + String(repeating: "m", count: 5_000)
+        _ = try offline(world).enqueueOutboundAction(OutboundActionDraft(
+            idempotencyKey: "k-long", clientMessageId: long, kind: "message",
+            path: "/api/v1/conversations/c-1/messages",
+            payloadJSON: "{\"clientMessageId\":\"\(long)\",\"text\":\"Keep my words\"}",
+            enqueuedAtEpochMillis: 1_795_856_400_000
+        ))
+        world.server.refusalForAnswers = (409, "model-not-configured")
+        let flow = makeFlow(world)
+        #expect(flow.pending.map(\.text) == ["Keep my words"])
+
+        await flow.load()
+        // The refusal could not go down, so the message did not leave the queue.
+        #expect(flow.pending.map(\.state) == [.queued], "not said to be failed: the queue still has it")
+        #expect(try offline(world).pendingOutboundActions().map(\.clientMessageId) == [long])
+
+        // Found again after a relaunch, and asked again.
+        let again = makeFlow(world)
+        #expect(again.pending.map(\.text) == ["Keep my words"])
+        await again.load()
+        #expect(world.server.answers("POST", messagesPath).count == 2, "refused once more")
+        #expect(try offline(world).pendingOutboundActions().count == 1)
+    }
+
+    @Test("A refusal written down while its message is still in the queue is not the end: the message waits, and the server says so again")
+    func aRefusalWrittenBeforeTheQueueLetGo() async throws {
+        let world = try makeWorld()
+        defer { try? FileManager.default.removeItem(at: world.root) }
+        let flow = makeFlow(world)
+        await flow.load()
+        world.server.down = true
+        await flow.send("Ship it?")
+        let sent = try #require(flow.pending.first)
+
+        // The app stopped between the two writes: the refusal is down, and the queue still has it.
+        try KeptMessages.keep(
+            KeptMessage(conversationId: "c-1", text: "Ship it?", files: [], atEpochMillis: 1_795_856_400_000, refusal: KeptMessage.Refusal(modelNotConfigured)),
+            clientMessageId: sent.id, in: try offline(world)
+        )
+
+        world.server.down = false
+        world.server.refusalForAnswers = (409, "model-not-configured")
+        let relaunched = makeFlow(world)
+        #expect(relaunched.pending.map(\.text) == ["Ship it?"], "not let go of as taken")
+        #expect(relaunched.pending.map(\.state) == [.queued], "the queue's word stands: it waits")
+        await relaunched.load()
+        #expect(relaunched.pending.map(\.state) == [.failed(modelNotConfigured)])
+        #expect(try offline(world).pendingOutboundActions().isEmpty)
+    }
+
+    @Test("A queue that cannot be read says nothing: what is kept for its messages is neither found nor let go of")
+    func aQueueThatCannotBeRead() throws {
+        let world = try makeWorld()
+        defer { try? FileManager.default.removeItem(at: world.root) }
+        _ = try offline(world).enqueueOutboundAction(OutboundActionDraft(
+            idempotencyKey: "k-1", clientMessageId: "msg_1", kind: "message",
+            path: "/api/v1/conversations/c-1/messages", payloadJSON: "{\"clientMessageId\":\"msg_1\",\"text\":\"Earlier\"}",
+            enqueuedAtEpochMillis: 1
+        ))
+        // The installation added again without the wipe a sign-in does: a new key, under which the
+        // row written before cannot be read. What is written now can.
+        try world.store.addConnection(InstallationConnection(
+            id: "org-acme", connId: "conn-acme", kind: .organisation,
+            displayName: "Acme", serverOriginOrRelayURL: "https://box.example.net"
+        ))
+        try KeptMessages.keep(
+            KeptMessage(conversationId: "c-1", text: "Later", files: [upload("up-3")], atEpochMillis: 2, refusal: nil),
+            clientMessageId: "msg_2", in: try offline(world)
+        )
+
+        let flow = makeFlow(world)
+        #expect(flow.pending.isEmpty)
+        #expect(KeptMessages.kept(clientMessageId: "msg_2", in: try offline(world)) != nil, "kept: the queue said nothing of what waits")
+    }
+
+    @Test("A send is answered with the server's refusal, even when its failed row was let go of while the drain went on")
+    func aRefusalSaidToItsSendHoweverItsRowFares() async throws {
+        let world = try makeWorld()
+        defer { try? FileManager.default.removeItem(at: world.root) }
+        let flow = makeFlow(world)
+        await flow.load()
+
+        // Two answers overlap. The first is held on its way; the second waits behind it in the
+        // drain, and is held in its turn. The refusal is the first one's, by the order the asks
+        // arrive — not the order they are answered.
+        let firstAsk = ChatGate(), secondAsk = ChatGate()
+        world.server.nextAnswerRefusals = [(409, "model-not-configured")]
+        world.server.holdNextAnswer = firstAsk
+        let first = Task { await flow.send("One") }
+        try await firstAsk.waitUntilArrived(within: .seconds(5))
+        let one = try #require(flow.pending.first { $0.text == "One" }?.id)
+
+        world.server.holdNextAnswer = secondAsk
+        let second = Task { await flow.send("Two") }
+        try await waitUntil { flow.pending.count == 2 }
+        await firstAsk.release()
+        try await secondAsk.waitUntilArrived(within: .seconds(5))
+        try await waitUntil { flow.pending.first { $0.id == one }?.state == .failed(modelNotConfigured) }
+
+        // Its row is let go of while the drain still waits on the second answer.
+        #expect(flow.letGo(of: one))
+        #expect(flow.pending.map(\.text) == ["Two"])
+        await secondAsk.release()
+
+        #expect(await first.value == modelNotConfigured, "the send is answered with the refusal, row or no row")
+        #expect(await second.value == nil)
+        #expect(flow.pending.isEmpty)
+        #expect(flow.echoes.map(\.text) == ["Two"])
+    }
+
+    @Test("Letting go that could not be done says so, and the message stays to be let go of again")
+    func aLetGoThatWouldNotGo() async throws {
+        let world = try makeWorld()
+        defer { try? FileManager.default.removeItem(at: world.root) }
+        let flow = makeFlow(world)
+        await flow.load()
+        world.server.refusalForAnswers = (409, "model-not-configured")
+        #expect(await flow.send("Ship it?") == modelNotConfigured)
+        let failed = try #require(flow.pending.first)
+
+        // The store cannot be opened, as when the Keychain will not be read just now.
+        try offline(world).close()
+        world.keychain.lockIt()
+        #expect(flow.letGo(of: failed.id) == false)
+        #expect(flow.pending.map(\.text) == ["Ship it?"], "still shown, to be let go of again")
+        #expect(flow.lastProblem == .unexpected, "and the failure is said")
+
+        world.keychain.unlock()
+        #expect(flow.letGo(of: failed.id))
+        #expect(flow.pending.isEmpty)
+        #expect(makeFlow(world).pending.isEmpty, "nor found again")
+    }
+
+    @Test("A refusal scripted for the next ask is the next ask's by arrival, though one after it is answered first")
+    func aScriptedRefusalIsTheNextAsks() async throws {
+        let world = try makeWorld()
+        defer { try? FileManager.default.removeItem(at: world.root) }
+        let first = makeFlow(world)
+        let later = makeFlow(world, conversation: "c-2")
+        await first.load()
+        await later.load()
+
+        // The next ask is held on its way; one that arrives after it, in another conversation, is
+        // answered first.
+        let held = ChatGate()
+        world.server.nextAnswerRefusals = [(409, "model-not-configured")]
+        world.server.holdNextAnswer = held
+        let firsts = Task { await first.send("One") }
+        try await held.waitUntilArrived(within: .seconds(5))
+        #expect(await later.send("Two") == nil, "taken: the refusal scripted for the next ask was not this one's")
+        await held.release()
+
+        #expect(await firsts.value == modelNotConfigured)
+        #expect(later.echoes.map(\.text) == ["Two"])
+        #expect(first.pending.map(\.state) == [.failed(modelNotConfigured)])
+    }
+
     // MARK: - The stream
 
     @Test("Relaunched onto a turn under way with a message waiting: the message goes first and is marked not read, and the turn's words are neither dropped nor doubled")
@@ -514,8 +716,13 @@ struct ConversationRecoveryTests {
         await second.push(textEvent("!", turnId: "t-1"))
         try await waitUntil { relaunched.live.text == "Hello!" }
 
-        // The turn ends before the record keeps its words: the stand-in stands for them.
+        // The turn ends before the record keeps its words: the stand-in stands for them. The read
+        // that follows the turn's end is held to the page as it stands, so that what replaces the
+        // stand-in below is the sent event's own read.
+        let turnEndRead = ChatGate()
+        world.server.holdNextMessagesRead = turnEndRead
         await second.push(turnEvent(.ended, turnId: "t-1"))
+        try await turnEndRead.waitUntilArrived(within: .seconds(5))
         try await waitUntil { !relaunched.live.running && relaunched.messages.count == 2 }
         #expect(relaunched.messages.last?.id.hasPrefix(ConversationFlow.standInPrefix) == true)
         #expect(relaunched.messages.last?.text == "Hello!")
@@ -523,6 +730,12 @@ struct ConversationRecoveryTests {
 
         // The record keeps both the person's message and the turn's: each gives way to it, once.
         world.server.messages["c-1"] = [message("a-1", "Hello"), message("m-2", "And?", kind: .person, sentIds: ["m-1"]), message("a-3", "Hello, world!")]
+        let listReads = world.server.reads("/api/v1/conversations?").count
+        await turnEndRead.release()
+        // The turn's end read what stood: nothing gives way yet.
+        try await waitUntil { world.server.reads("/api/v1/conversations?").count > listReads }
+        #expect(relaunched.messages.last?.id.hasPrefix(ConversationFlow.standInPrefix) == true, "the stand-in stays until the server says its message is kept")
+        #expect(relaunched.echoes.map(\.text) == ["And?"], "and the echo with it")
         await second.push(sentEvent("m-2"))
         try await waitUntil { relaunched.messages.map(\.id) == ["a-1", "m-2", "a-3"] }
         #expect(relaunched.echoes.isEmpty, "the record's message stands for the echo")
@@ -535,5 +748,47 @@ struct ConversationRecoveryTests {
         #expect(relaunched.live == ConversationFlow.Live(), "nothing is under way")
         #expect(relaunched.pending.isEmpty)
         #expect(world.server.answers("POST", messagesPath).count == askedWhileDown + 1, "sent once")
+    }
+}
+
+/// What the conversation screen does with a message refused for good, as its source says it
+/// (`INV-2993`). The screen is not run here (`App/` is outside the package tests), and what it
+/// decides is in the libraries' suites; this reads that it asks for that.
+struct RecoveryScreenTests {
+    private static let root = URL(fileURLWithPath: #filePath)
+        .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+
+    private static var screen: String {
+        get throws { try String(contentsOf: root.appendingPathComponent("App/ConversationScreen.swift"), encoding: .utf8) }
+    }
+
+    @Test("A refusal for good has one way back: the kept message's, not the composer's too")
+    func oneWayBack() throws {
+        let screen = try Self.screen
+        let refusalIsKnown = screen.contains("case .refused, .stepUpRejected: refusedForGood = true")
+        let onlyTheOthersGoBack = screen.contains("if !refusedForGood, drafting.isEmpty, attachments.isEmpty {")
+        #expect(refusalIsKnown)
+        #expect(onlyTheOthersGoBack)
+    }
+
+    @Test("The failed message's buttons each take their own tap, and a let-go that failed is said")
+    func eachButtonItsOwnTap() throws {
+        let screen = try Self.screen
+        let words = try #require(screen.range(of: "Button(\"Put the words back\") { restore() }"))
+        let after = screen[words.lowerBound...]
+        let ownTap = try #require(after.range(of: ".buttonStyle(.borderless)"))
+        let asking = try #require(after.range(of: ".confirmationDialog("))
+        #expect(ownTap.lowerBound < asking.lowerBound, "on the row's buttons, before the ask to let go")
+        // Asked of the source, not shown whole when it is not so: it is a long file to print.
+        let saidFromTheList = screen.contains("if !flow.letGo(of: pending.id) { problem = .unexpected }")
+        let saidFromTheComposer = screen.contains("if !flow.letGo(of: failed.id) { problem = .unexpected }")
+        #expect(saidFromTheList)
+        #expect(saidFromTheComposer)
+    }
+
+    @Test("What one message put back had to leave behind is still said when another is put back")
+    func noticesStay() throws {
+        let said = try Self.screen.contains("filesGone += back.filesGone.filter { !filesGone.contains($0) }")
+        #expect(said)
     }
 }

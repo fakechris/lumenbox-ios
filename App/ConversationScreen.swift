@@ -450,7 +450,10 @@ struct ConversationScreen: View {
                 .id("live:text")
             }
             ForEach(flow.pending) { pending in
-                PendingView(pending: pending, flow: flow, restore: { restore(pending) }) { flow.letGo(of: pending.id) }
+                PendingView(pending: pending, flow: flow, restore: { restore(pending) }) {
+                    // It would not go: said, and the message stays to be let go of again.
+                    if !flow.letGo(of: pending.id) { problem = .unexpected }
+                }
                     .id("pending:" + pending.id)
             }
             // Whether the list stands at its bottom: the sentinel sits under the last row, so it
@@ -835,7 +838,16 @@ struct ConversationScreen: View {
             // failed message, otherwise PendingView lets the user restore both text and attachments.
             if let failure {
                 problem = failure
-                if drafting.isEmpty, attachments.isEmpty {
+                // A refusal for good is kept with the message, in the list, until the person takes
+                // its words back or lets it go (`INV-2993`): not put back here too, or the words
+                // would be in two places and the kept one outlive the sending. Any other failure
+                // keeps nothing, so the words come back now.
+                var refusedForGood = false
+                switch failure {
+                case .refused, .stepUpRejected: refusedForGood = true
+                default: break
+                }
+                if !refusedForGood, drafting.isEmpty, attachments.isEmpty {
                     drafting = words
                     attachments = sentAttachments
                 }
@@ -896,8 +908,9 @@ struct ConversationScreen: View {
         )
         drafting = back.draft.text
         attachments = back.draft.attachments
-        filesGone = back.filesGone
-        flow.letGo(of: failed.id)
+        // What another message put back had to leave behind is still unsaid.
+        filesGone += back.filesGone.filter { !filesGone.contains($0) }
+        if !flow.letGo(of: failed.id) { problem = .unexpected }
     }
 
     private func upload(_ items: [PhotosPickerItem]) async {
@@ -1547,6 +1560,8 @@ struct PendingView: View {
                         .foregroundStyle(.red)
                 }
                 .font(.caption)
+                // In a list row a tap is every plain button's: each takes its own.
+                .buttonStyle(.borderless)
                 // Letting go is for good, so it is asked first.
                 .confirmationDialog(
                     "Discard this message? Its words will not be kept.",

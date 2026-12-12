@@ -202,8 +202,11 @@ public final class ConversationFlow {
         guard let offline = try? store.offlineStore(forConnectionId: connectionId) else { return [] }
         var found: [Pending] = []
         var seen: Set<String> = []
+        // A queue that cannot be read says nothing about what is in it: nothing is found for now,
+        // and nothing is let go of below as taken.
+        guard let waiting = try? offline.pendingOutboundActions() else { return [] }
         let path = messagesPath(conversationId)
-        for action in ((try? offline.pendingOutboundActions()) ?? []) where action.kind == "message" && action.path == path {
+        for action in waiting where action.kind == "message" && action.path == path {
             let body = try? JSONDecoder().decode(SendMessage.self, from: Data(action.payloadJSON.utf8))
             let kept = keptFor(action.clientMessageId, in: offline, conversationId: conversationId)
             found.append(Pending(
@@ -223,7 +226,7 @@ public final class ConversationFlow {
                     at: Date(timeIntervalSince1970: Double(message.atEpochMillis) / 1_000), state: .failed(refusal.problem)
                 ))
             } else {
-                KeptMessages.letGo(clientMessageId: id, in: offline)
+                try? KeptMessages.letGo(clientMessageId: id, in: offline)
             }
         }
         return found.sorted { $0.at < $1.at }
@@ -857,12 +860,19 @@ public final class ConversationFlow {
     /// composer, or they do not want them (`INV-2993`): it is not shown here again, nor found
     /// after a relaunch. One still waiting is not let go of from here: it goes when the line is
     /// back, and is the server's to take or refuse.
-    public func letGo(of id: String) {
-        guard case .failed? = pending.first(where: { $0.id == id })?.state else { return }
-        pending.removeAll { $0.id == id }
-        if let offline = try? store.offlineStore(forConnectionId: connectionId) {
-            KeptMessages.letGo(clientMessageId: id, in: offline)
+    ///
+    /// Returns false when it could not be let go of — what is kept for it would not go — and then
+    /// it stays shown, to be let go of again; it would only come back after a relaunch.
+    @discardableResult
+    public func letGo(of id: String) -> Bool {
+        guard case .failed? = pending.first(where: { $0.id == id })?.state else { return false }
+        guard let offline = try? store.offlineStore(forConnectionId: connectionId),
+              (try? KeptMessages.letGo(clientMessageId: id, in: offline)) != nil else {
+            lastProblem = .unexpected
+            return false
         }
+        pending.removeAll { $0.id == id }
+        return true
     }
 
     /// Sends what waited in this conversation, serialized through one FIFO drain per conversation so
@@ -1033,7 +1043,7 @@ public final class ConversationFlow {
         // The files, to show by name and to find again after a relaunch (`INV-2993`). The queue's
         // row is what sends; this says more of the same message, and is kept after it only if the
         // server refuses it for good.
-        KeptMessages.keep(
+        try? KeptMessages.keep(
             KeptMessage(
                 conversationId: conversationId, text: message.text, files: message.attachments,
                 atEpochMillis: Int64(message.at.timeIntervalSince1970 * 1_000), refusal: nil
@@ -1064,10 +1074,15 @@ public final class ConversationFlow {
             for action in initial { set(action.clientMessageId, .queued) }
             return true
         }
+        var askedOf: String?
         while true {
             let waiting = ownWaiting(offline)
             queued = waiting.count
             guard let next = waiting.first else { return false }
+            // Asked of in this pass and still first: it did not go, whatever said to go on. It is
+            // not asked of again here — that would ask the server without end; the next pass will.
+            if next.clientMessageId == askedOf { return true }
+            askedOf = next.clientMessageId
             let keepGoing = await sendOne(next, over: transport, offline: offline)
             if !keepGoing {
                 for action in ownWaiting(offline) { set(action.clientMessageId, .queued) }
@@ -1105,14 +1120,18 @@ public final class ConversationFlow {
                         queued = ownWaiting(offline).count
                         return false
                     }
-                    guard acknowledgeHead(action.clientMessageId, in: offline) else {
+                    // The refusal goes down while the message is still in the queue, and only then
+                    // does the message leave it (`refuse`). Either write failing, the message stays
+                    // as waiting — to be refused again — and is never taken for taken.
+                    guard refuse(action, problem, in: offline) else {
                         set(action.clientMessageId, .queued)
                         lastProblem = .unexpected
                         queued = ownWaiting(offline).count
                         return false
                     }
                     set(action.clientMessageId, .failed(problem))
-                    refusedForGood(action, problem, in: offline)
+                    // Said to a `send` still waiting on this message, whatever becomes of its row here.
+                    if inFlightSendIds.contains(action.clientMessageId) { rejectedSendResults[action.clientMessageId] = problem }
                     lastProblem = problem
                     queued = ownWaiting(offline).count
                     return true
@@ -1132,7 +1151,7 @@ public final class ConversationFlow {
             }
             taken(sent, queued: action)
             // Taken: nothing of it is this phone's to keep any more (`INV-2993`).
-            KeptMessages.letGo(clientMessageId: action.clientMessageId, in: offline)
+            try? KeptMessages.letGo(clientMessageId: action.clientMessageId, in: offline)
             queued = ownWaiting(offline).count
             return true
         } catch {
@@ -1149,19 +1168,29 @@ public final class ConversationFlow {
         }
     }
 
-    /// The server refused a message for good: out of the queue, and kept with its refusal — so
-    /// the words are found again, as failed, after a relaunch, until the person takes them back or
-    /// lets them go (`INV-2993`).
-    private func refusedForGood(_ action: PendingOutboundAction, _ problem: InstallationProblem, in offline: ConnectionOfflineStore) {
+    /// The server refused a message for good: kept with its refusal — so the words are found
+    /// again, as failed, after a relaunch, until the person takes them back or lets it go
+    /// (`INV-2993`) — and then out of the queue.
+    ///
+    /// In that order. The record is written while the queue still has the message, so there is
+    /// never a moment with neither: stopped in between, what is found again is a message still
+    /// waiting, which the server refuses again — never one taken for taken. Returns false when
+    /// either write failed, and then nothing more is done: the message stays, as waiting.
+    private func refuse(_ action: PendingOutboundAction, _ problem: InstallationProblem, in offline: ConnectionOfflineStore) -> Bool {
         let body = try? JSONDecoder().decode(SendMessage.self, from: Data(action.payloadJSON.utf8))
-        KeptMessages.keep(
-            KeptMessage(
-                conversationId: conversationId, text: body?.text ?? "",
-                files: Self.keptFor(action.clientMessageId, in: offline, conversationId: conversationId)?.files ?? [],
-                atEpochMillis: action.enqueuedAtEpochMillis, refusal: KeptMessage.Refusal(problem)
-            ),
-            clientMessageId: action.clientMessageId, in: offline
-        )
+        do {
+            try KeptMessages.keep(
+                KeptMessage(
+                    conversationId: conversationId, text: body?.text ?? "",
+                    files: Self.keptFor(action.clientMessageId, in: offline, conversationId: conversationId)?.files ?? [],
+                    atEpochMillis: action.enqueuedAtEpochMillis, refusal: KeptMessage.Refusal(problem)
+                ),
+                clientMessageId: action.clientMessageId, in: offline
+            )
+        } catch {
+            return false
+        }
+        return acknowledgeHead(action.clientMessageId, in: offline)
     }
 
     /// The server took the message: it shows as the record will show it, until the record does.

@@ -55,8 +55,10 @@ struct KeptMessage: Codable, Equatable {
 enum KeptMessages {
     static let table = "keptMessages"
 
-    static func keep(_ message: KeptMessage, clientMessageId: String, in offline: ConnectionOfflineStore) {
-        try? offline.put(message, table: table, key: clientMessageId)
+    /// Throws when it could not be written down: a caller that goes on to do what would leave
+    /// the message nowhere must know (`ConversationFlow.refuse`).
+    static func keep(_ message: KeptMessage, clientMessageId: String, in offline: ConnectionOfflineStore) throws {
+        try offline.put(message, table: table, key: clientMessageId)
     }
 
     /// What is kept for a message: nothing, when nothing is or when it cannot be read.
@@ -71,7 +73,8 @@ enum KeptMessages {
         }
     }
 
-    static func letGo(clientMessageId: String, in offline: ConnectionOfflineStore) {
-        try? offline.deleteRow(table: table, key: clientMessageId)
+    /// Throws when it would not go. One that is not there is let go of.
+    static func letGo(clientMessageId: String, in offline: ConnectionOfflineStore) throws {
+        try offline.deleteRow(table: table, key: clientMessageId)
     }
 }

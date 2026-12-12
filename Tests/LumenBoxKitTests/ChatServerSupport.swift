@@ -92,6 +92,18 @@ actor ChatGate {
         }
     }
 
+    /// Until a request has arrived, and no longer than `timeout`. One that does not come — as when
+    /// the flow stalls before asking — is said here, as a failure, instead of waited for without end.
+    func waitUntilArrived(within timeout: Duration, file: String = #fileID, line: Int = #line) async throws {
+        let deadline = ContinuousClock.now + timeout
+        while arrivedCount == 0 {
+            if ContinuousClock.now >= deadline {
+                throw WaitTimeoutError(description: "no request reached the gate within \(timeout), at \(file):\(line)")
+            }
+            try await Task.sleep(for: .milliseconds(5))
+        }
+    }
+
     func release() {
         open = true
         let pending = waiters
@@ -205,6 +217,12 @@ final class ChatServer: StreamingTransport, @unchecked Sendable {
 
     func send(_ request: TransportRequest) async throws -> TransportResponse {
         lock.withLock { asked.append(request) }
+        // Taken as the request arrives, not as it is answered: one held at a gate below does not
+        // take the refusal of one that came after it. Not taken while there is no line: that ask
+        // fails before any answer.
+        let nextAnswerRefusal = request.method == "POST" && !down
+            ? lock.withLock { nextAnswerRefusals.isEmpty ? nil : nextAnswerRefusals.removeFirst() }
+            : nil
         if request.method == "POST", let gate = lock.withLock({ let g = holdNextAnswer; holdNextAnswer = nil; return g }) {
             await gate.wait()
         }
@@ -251,9 +269,6 @@ final class ChatServer: StreamingTransport, @unchecked Sendable {
             let envelope = ["code": workRefusal.code, "error": "refused for the test", "requestId": "r-1"] as [String: Any]
             return TransportResponse(statusCode: workRefusal.status, body: try JSONSerialization.data(withJSONObject: envelope))
         }
-        let nextAnswerRefusal = request.method == "POST"
-            ? lock.withLock { nextAnswerRefusals.isEmpty ? nil : nextAnswerRefusals.removeFirst() }
-            : nil
         let refused = nextAnswerRefusal ?? (request.method == "POST" ? refusalForAnswers : nil)
         if status != 200 || refused != nil {
             let envelope = ["code": refused?.code ?? refusal, "error": "refused for the test", "requestId": "r-1"] as [String: Any]
