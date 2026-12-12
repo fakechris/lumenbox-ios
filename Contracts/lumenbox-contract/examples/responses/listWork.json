@@ -5,11 +5,11 @@
       "title": "Plan the issue",
       "state": "open",
       "topLevelId": "t1",
-      "agentId": "00000000-0000-4000-8000-00000000002c",
+      "agentId": "00000000-0000-4000-8000-000000000033",
       "agentName": "Writer",
-      "conversationId": "c_idWFs4_kjStko-FBYWQSUuBa4X5ehV2o5YPVFYPGwDi6XL8GdO41EWo",
+      "conversationId": "c_VCqSJep_lJevgYJGkuJu2Rbj2V1DnCkVbFMyci840rgdSsfYzhDH5yq",
       "waitsOnMe": true,
-      "waitKind": "close-proposal",
+      "waitKind": "question",
       "summary": "delivered plan.md — the plan",
       "description": "Draft the plan for the December issue.",
       "deliverableIds": [
@@ -19,11 +19,14 @@
         {
           "id": "dl_dDEKZDE",
           "name": "plan.md",
+          "path": "plan.md",
           "sizeBytes": 23,
           "note": "the plan",
           "at": "2026-11-28T10:00:00Z"
         }
       ],
+      "stage": "person/answer",
+      "needsPerson": true,
       "createdAt": "2026-11-25T10:00:00Z",
       "updatedAt": "2026-11-28T10:00:00Z"
     },
@@ -34,6 +37,8 @@
       "topLevelId": "t4",
       "waitsOnMe": false,
       "deliverableIds": [],
+      "stage": "working/queued",
+      "needsPerson": false,
       "createdAt": "2026-11-28T10:00:00Z",
       "updatedAt": "2026-11-28T10:00:00Z"
     },
@@ -43,11 +48,13 @@
       "state": "blocked",
       "topLevelId": "t1",
       "parentId": "t1",
-      "agentId": "00000000-0000-4000-8000-00000000002c",
+      "agentId": "00000000-0000-4000-8000-000000000033",
       "agentName": "Writer",
       "waitsOnMe": false,
       "summary": "Halfway through the draft.",
       "deliverableIds": [],
+      "stage": "person/blocked",
+      "needsPerson": true,
       "createdAt": "2026-11-28T10:00:00Z",
       "updatedAt": "2026-11-28T10:00:00Z"
     }

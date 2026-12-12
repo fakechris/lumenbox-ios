@@ -1,15 +1,17 @@
 {
-  "api": "1.11",
-  "server": "0.4.19",
+  "api": "1.29",
+  "server": "0.4.28",
   "build": {
-    "version": "0.4.19",
-    "commit": "dd86568f",
+    "version": "0.4.28",
+    "commit": "c10c90b1",
     "fieldAddedLater": {
       "note": "A field this version of the document does not have."
     }
   },
   "installation": {
     "mode": "added-later",
+    "id": "box_Lr4Z6IGMJEYcxVH6rXKXhYs2b7sVk4IOy2X-",
+    "name": "box.example.test",
     "fieldAddedLater": {
       "note": "A field this version of the document does not have."
     }
@@ -19,6 +21,9 @@
     "getMe",
     "listAgents",
     "getAgent",
+    "pauseAgent",
+    "resumeAgent",
+    "listBoxes",
     "listWork",
     "getWork",
     "listWorkHistory",
@@ -35,12 +40,29 @@
     "deleteDevice",
     "setDevicePush",
     "clearDevicePush",
+    "getPushDiagnostics",
+    "testDevicePush",
     "listInbox",
+    "listInboxReceipts",
+    "getInboxReceipt",
+    "listEventLedger",
+    "getLedgerEvent",
+    "listRoutineRuns",
+    "listConversationForks",
+    "listWorkForks",
+    "getFork",
+    "cancelFork",
+    "getAttachment",
+    "downloadAttachment",
     "decideApproval",
     "answerInboxItem",
+    "getInboxReply",
+    "recoverInboxReply",
     "decideWork",
+    "allowInboxItems",
     "getNotification",
     "listConversations",
+    "markConversationRead",
     "listMessages",
     "sendMessage",
     "sendNow",
@@ -51,7 +73,12 @@
     "getDeliverable",
     "downloadDeliverable",
     "issueDesktopTicket",
-    "desktopClipboard"
+    "desktopClipboard",
+    "startConversation",
+    "listTemplates",
+    "listSkills",
+    "listRoutines",
+    "updateRoutine"
   ],
   "preview": [],
   "fieldAddedLater": {

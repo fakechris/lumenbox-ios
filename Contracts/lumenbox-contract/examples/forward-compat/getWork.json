@@ -3,9 +3,9 @@
   "title": "Plan the issue",
   "state": "added-later",
   "topLevelId": "t1",
-  "agentId": "00000000-0000-4000-8000-00000000002c",
+  "agentId": "00000000-0000-4000-8000-000000000033",
   "agentName": "Writer",
-  "conversationId": "c_idWFs4_kjStko-FBYWQSUuBa4X5ehV2o5YPVFYPGwDi6XL8GdO41EWo",
+  "conversationId": "c_VCqSJep_lJevgYJGkuJu2Rbj2V1DnCkVbFMyci840rgdSsfYzhDH5yq",
   "waitsOnMe": true,
   "waitKind": "added-later",
   "summary": "delivered plan.md — the plan",
@@ -17,6 +17,7 @@
     {
       "id": "dl_dDEKZDE",
       "name": "plan.md",
+      "path": "plan.md",
       "sizeBytes": 9007199254740001,
       "note": "the plan",
       "at": "2026-11-28T10:00:00Z",
@@ -25,6 +26,8 @@
       }
     }
   ],
+  "stage": "added-later",
+  "needsPerson": true,
   "createdAt": "2026-11-25T10:00:00Z",
   "updatedAt": "2026-11-28T10:00:00Z",
   "fieldAddedLater": {

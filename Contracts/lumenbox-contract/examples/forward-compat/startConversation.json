@@ -1,0 +1,40 @@
+{
+  "conversation": {
+    "id": "c_VCqSJep_lJevgYJGkuJu2Rbj2V1DnCkVbFMyci840rgdSsfYzhDH5yq",
+    "agentId": "00000000-0000-4000-8000-000000000033",
+    "agentName": "Writer",
+    "kind": "added-later",
+    "title": "Writer",
+    "updatedAt": "2026-11-28T10:00:00Z",
+    "running": true,
+    "canWrite": true,
+    "hasUnread": true,
+    "unreadCount": 9,
+    "lastViewedAt": "2026-11-28T10:00:00Z",
+    "lastActivityAt": "2026-11-28T10:00:00Z",
+    "latest": {
+      "messageId": "m_pgxomqQDXDTny6DNjD_TmpX",
+      "kind": "added-later",
+      "at": "2026-11-28T10:00:00Z",
+      "summary": "回复了",
+      "fieldAddedLater": {
+        "note": "A field this version of the document does not have."
+      }
+    },
+    "fieldAddedLater": {
+      "note": "A field this version of the document does not have."
+    }
+  },
+  "sent": {
+    "messageId": "oCvSG2SJbxtEJdY2QwX69wPu8029fTaoX6d7k-hmDjV",
+    "clientMessageId": "zX3-XpH4E7YwByzhbsH",
+    "conversationId": "c_VCqSJep_lJevgYJGkuJu2Rbj2V1DnCkVbFMyci840rgdSsfYzhDH5yq",
+    "acceptedAt": "2026-11-28T10:00:00Z",
+    "fieldAddedLater": {
+      "note": "A field this version of the document does not have."
+    }
+  },
+  "fieldAddedLater": {
+    "note": "A field this version of the document does not have."
+  }
+}
