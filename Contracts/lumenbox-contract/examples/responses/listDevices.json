@@ -1,7 +1,7 @@
 {
   "items": [
     {
-      "id": "dev_b223511aa57f35c7",
+      "id": "dev_6b936dcbc3326aac",
       "name": "Dee's phone",
       "platform": "ios",
       "signInMethod": "oauth",
@@ -24,7 +24,7 @@
       "push": false
     },
     {
-      "id": "dev_bb89a86c948c157a",
+      "id": "dev_26cea5f3a6573c07",
       "name": "Dee's tablet",
       "platform": "ios",
       "signInMethod": "pairing",
@@ -45,7 +45,7 @@
       "push": false
     },
     {
-      "id": "dev_f7ca0607939319f3",
+      "id": "dev_65046be59587dbc7",
       "name": "Dee's phone",
       "platform": "android",
       "signInMethod": "oauth",
@@ -67,7 +67,7 @@
       "push": false
     },
     {
-      "id": "dev_52a29e9f59ef0896",
+      "id": "dev_adf4d5a922251ff8",
       "name": "copied phone",
       "platform": "android",
       "signInMethod": "pairing",
@@ -90,7 +90,7 @@
       "push": false
     },
     {
-      "id": "dev_8d2635b7bfdbffcd",
+      "id": "dev_4b0c3607ba192bc8",
       "name": "old phone",
       "platform": "ios",
       "signInMethod": "pairing",

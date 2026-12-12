@@ -1,18 +1,19 @@
 {
   "items": [
     {
-      "id": "00000000-0000-4000-8000-00000000002c",
+      "id": "00000000-0000-4000-8000-000000000033",
       "name": "Writer",
       "title": "editor",
       "description": "Writes the newsletter.",
-      "boxId": "box_l2SPu4ijcj1vT2b5EG9_nYIgi-ZYmw-7uC4j",
+      "boxId": "box_bCyD1xRKq1nfT1cXUBMLUGbBxxLTMNMNnqd4",
       "boxName": "agentbox-box",
       "teams": [
         "media"
       ],
       "status": "idle",
       "isHome": false,
-      "hasDesktop": true
+      "hasDesktop": true,
+      "unreadCount": 0
     }
   ]
 }

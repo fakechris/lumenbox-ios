@@ -176,6 +176,60 @@ struct ContractPackageTests {
         "InboxPage": .model(InboxPage.self), "InboxQuestion": .model(InboxQuestion.self), "InboxSecret": .model(InboxSecret.self),
         "Installation": .model(ServerInstallationDescriptor.self), "Me": .model(Me.self),
         "Message": .model(Message.self), "MessageCard": .model(MessageCard.self), "MessagePage": .model(MessagePage.self),
+        "InboxReply": .model(InboxReply.self),
+        "InboxReplyDecision": .model(InboxReplyDecision.self),
+        "InboxReplyAck": .model(InboxReplyAck.self),
+        "PushDiagnostics": .model(PushDiagnostics.self),
+        "PushDispatch": .model(PushDispatch.self),
+        "LedgerEvent": .model(LedgerEvent.self),
+        "EventSource": .model(EventSource.self),
+        "EventReply": .model(EventReply.self),
+        "EventStep": .model(EventStep.self),
+        "EventWork": .model(EventWork.self),
+        "EventPage": .model(EventPage.self),
+        "RoutineRun": .model(RoutineRun.self),
+        "RoutineStall": .model(RoutineStall.self),
+        "RoutineStallCard": .model(RoutineStallCard.self),
+        "RoutineHold": .model(RoutineHold.self),
+        "RoutineRunPage": .model(RoutineRunPage.self),
+        "Fork": .model(Fork.self),
+        "ForkHandover": .model(ForkHandover.self),
+        "ForkStep": .model(ForkStep.self),
+        "ForkList": .model(ForkList.self),
+        "ForkCancel": .model(ForkCancel.self),
+        "ForkCancelled": .model(ForkCancelled.self),
+        "MessageAttachment": .model(MessageAttachment.self),
+        "Attachment": .model(Attachment.self),
+        "StartConversation": .model(StartConversation.self),
+        "ForwardedContext": .model(ForwardedContext.self),
+        "ForwardedRecord": .model(ForwardedRecord.self),
+        "ConversationStarted": .model(ConversationStarted.self),
+        "Template": .model(Template.self),
+        "TemplateMember": .model(TemplateMember.self),
+        "TemplatePage": .model(TemplatePage.self),
+        "Skill": .model(Skill.self),
+        "SkillPage": .model(SkillPage.self),
+        "Routine": .model(Routine.self),
+        "RoutinePage": .model(RoutinePage.self),
+        "RoutineUpdate": .model(RoutineUpdate.self),
+        "Box": .model(Box.self),
+        "BoxHandOver": .model(BoxHandOver.self),
+        "BoxList": .model(BoxList.self),
+        "InboxReceipt": .model(InboxReceipt.self),
+        "InboxReceiptBy": .model(InboxReceiptBy.self),
+        "InboxReceiptFile": .model(InboxReceiptFile.self),
+        "InboxReceiptApproval": .model(InboxReceiptApproval.self),
+        "InboxReceiptPage": .model(InboxReceiptPage.self),
+        "AgentUnreadIn": .model(AgentUnreadIn.self),
+        "ConversationLatest": .model(ConversationLatest.self),
+        "AgentPause": .model(AgentPause.self),
+        "AgentPauseRequest": .model(AgentPauseRequest.self),
+        "AgentResumeRequest": .model(AgentResumeRequest.self),
+        "AgentPauseAck": .model(AgentPauseAck.self),
+        "InboxAllowRequest": .model(InboxAllowRequest.self),
+        "InboxAllowItem": .model(InboxAllowItem.self),
+        "InboxAllowResult": .model(InboxAllowResult.self),
+        "InboxAllowOutcome": .model(InboxAllowOutcome.self),
         "MessageQuestion": .model(MessageQuestion.self), "MessageSent": .model(MessageSent.self), "Meta": .model(ServerMeta.self),
         "Notification": .model(NotificationSummary.self), "NotificationWork": .model(NotificationWork.self),
         "OAuthExchange": .model(OAuthExchangeRequest.self), "OAuthStart": .model(OAuthStartRequest.self),
@@ -192,6 +246,13 @@ struct ContractPackageTests {
     /// What this client sends for each schema an operation takes as its JSON request body.
     private static var requests: [String: () throws -> [String: Any]] {
         [
+        "AgentPauseRequest": { try encodedJSON(AgentPauseRequest(reason: "Pause")) },
+        "AgentResumeRequest": { try encodedJSON(AgentResumeRequest()) },
+        "ForkCancel": { try encodedJSON(ForkCancel(reason: "Stop")) },
+        "StartConversation": { try encodedJSON(StartConversation(clientMessageId: "message_123", agentId: "agent_1", text: "Hello")) },
+        "RoutineUpdate": { try encodedJSON(RoutineUpdate(enabled: true)) },
+        "InboxReplyDecision": { try encodedJSON(InboxReplyDecision(action: "discard", recoveryToken: "example")) },
+        "InboxAllowRequest": { try encodedJSON(InboxAllowRequest(items: [InboxAllowItem(id: "item_1", fingerprint: "fp_1")])) },
         "OAuthStart": { try encodedJSON(OAuthStartRequest(provider: "ding", codeChallenge: String(repeating: "a", count: 43), codeChallengeMethod: "S256", redirectUri: "lumenbox://oauth/callback", state: nil)) },
         "OAuthExchange": { try encodedJSON(OAuthExchangeRequest(code: "c_1", codeVerifier: String(repeating: "v", count: 43), provider: "ding", redirectUri: "lumenbox://oauth/callback", deviceName: "Dee's iPhone", stepUp: StepUpKeyRegistration(stepUpKeyId: "iphone-15.stepup", stepUpPublicKey: "BIr0FApacPCld66LolzHhxmqUF_EfHLhWM3FzK-WlQvIv"))) },
         "DevicePairing": { try encodedJSON(DevicePairingRequest(code: "pair-code-1", deviceName: "Dee's iPad", stepUp: nil)) },
@@ -254,7 +315,7 @@ struct ContractPackageTests {
             }
         }
         let shown = Set(manifest.files.compactMap { $0.role == "error" ? $0.code : nil })
-        #expect(shown.count == 39, "the package's error examples: \(shown.count)")
+        #expect(shown.count == 48, "the package's error examples: \(shown.count)")
     }
 
     @Test("Every schema, every request body and every answer of the document has a model")
@@ -264,7 +325,7 @@ struct ContractPackageTests {
 
         var requestSchemas: Set<String> = []
         var answerSchemas: Set<String> = []
-        #expect(contract.operations.count == 37)
+        #expect(contract.operations.count == 62)
         for operation in contract.operations {
             let schemas = contract.jsonSchemas(of: operation.operation)
             requestSchemas.formUnion(schemas.requests)
@@ -299,11 +360,25 @@ struct ContractPackageTests {
             let kept = try reader.writtenBack(data)
             #expect(mismatches(kept, schema, in: contract, at: schemaName).isEmpty, "\(file.path)")
         }
-        // 34 answers, 39 errors, 5 stream events and 40 as a newer server sends them.
+        // 58 answers, 48 errors, 5 stream events and 64 as a newer server sends them.
         var byRole: [String: Int] = [:]
         for file in manifest.files { byRole[file.role, default: 0] += 1 }
-        #expect(byRole == ["openapi": 1, "response": 34, "error": 39, "event": 5, "forward-compat": 40, "vectors": 4])
-        #expect(count == 118, "the package grew or shrank: \(count) examples")
+        #expect(byRole == ["openapi": 1, "response": 58, "error": 48, "event": 5, "forward-compat": 64, "vectors": 5])
+        #expect(count == 175, "the package grew or shrank: \(count) examples")
+    }
+
+    @Test("Older conversations carry no read state, while a new conversation keeps its own unread count")
+    func conversationRevisions() throws {
+        let old = Data(#"{"id":"c1","agentId":"a1","agentName":"Writer","kind":"main","title":"Writer","running":false,"canWrite":true}"#.utf8)
+        let legacy = try JSONDecoder().decode(Conversation.self, from: old)
+        #expect(legacy.hasUnread == nil && legacy.unreadCount == nil && legacy.latest == nil)
+        let data = try ContractPackageFiles.data("examples/responses/startConversation.json")
+        let started = try JSONDecoder().decode(ConversationStarted.self, from: data)
+        #expect(started.conversation.hasUnread == true)
+        #expect(started.conversation.unreadCount == 9)
+        #expect(started.conversation.latest?.kind == "agent")
+        let cached = try JSONEncoder().encode(started)
+        #expect(try JSONDecoder().decode(ConversationStarted.self, from: cached) == started)
     }
 
     @Test("An answer from a newer server still reads, with its unknown values kept as they came")
@@ -327,9 +402,9 @@ struct ContractPackageTests {
         #expect(tokens.accessToken.hasPrefix("lbxd_"))
 
         let meta = try newer(ServerMeta.self, "getMeta")
-        #expect(meta.api == "1.11")
+        #expect(meta.api == "1.29")
         // The build names the server that answered; a field of it this client does not know is dropped.
-        #expect(meta.build == ServerBuild(version: "0.4.19", commit: "dd86568f"))
+        #expect(meta.build == ServerBuild(version: "0.4.28", commit: "c10c90b1"))
         #expect(meta.installation.mode == .other("added-later"))
         #expect(meta.capabilities.contains("listInbox"))
         // A value this client was not built with is never a failure, and never one of the known ones.
@@ -388,7 +463,7 @@ struct ContractPackageTests {
         #expect(snapshot.turnSnapshot == StreamTurnSnapshot())
         #expect(snapshot.turnSnapshot?.isRunning == false)
         let sentNow = try newer(SendNow.self, "sendNow")
-        #expect(sentNow.messageId.hasPrefix("T0"))
+        #expect(sentNow.messageId.hasPrefix("VFFd"))
         #expect(sentNow.conversationId.hasPrefix("c_"))
         let pasted = try newer(DesktopClipboardResult.self, "desktopClipboard")
         #expect(pasted.text == "Text from the phone")
@@ -402,8 +477,8 @@ struct ContractPackageTests {
         }
 
         let inbox = try answer(InboxPage.self, "listInbox").items
-        #expect(inbox.map(\.kind.rawValue) == ["outbox", "approval", "approval", "question", "close-proposal"])
-        #expect(inbox.map(\.id) == ["outbox:dr-1", "approval:ap-reach", "approval:ap-self", "question:AY1Mu8aGzG", "close-proposal:t1"])
+        #expect(inbox.map(\.kind.rawValue) == ["outbox", "approval", "approval", "question", "undeliverable"])
+        #expect(inbox.map(\.id) == ["outbox:dr-1", "approval:ap-reach", "approval:ap-self", "question:l2SPu4ijcj", "undeliverable:reply:fixture-reply"])
         #expect(inbox.allSatisfy { $0.decision })
         let draft = inbox[0]
         #expect(draft.allows(.approve) && draft.allows(.edit) && draft.allows(.reject) && !draft.allows(.allow))
@@ -415,21 +490,21 @@ struct ContractPackageTests {
         #expect(inbox[1].approval?.scopes == [.known(.once), .known(.session)])
         #expect(inbox[2].stepUpRequired == false)
         #expect(inbox[3].allows(.answer) && inbox[3].question?.conversation == "main" && inbox[3].deadline == "2026-11-28T11:00:00Z")
-        #expect(inbox[4].allows(.done) && inbox[4].allows(.keepOpen) && inbox[4].closeProposal?.decideBy == "2026-11-30T10:00:00Z")
+        #expect(inbox[4].actions.map(\.rawValue) == ["read-reply", "resend-reply", "discard-reply", "open-on-page"])
 
         let board = try answer(Board.self, "getBoard")
         #expect(board.columns.map(\.id.rawValue) == ["open", "doing", "blocked", "review", "done", "dropped"])
         #expect(board.columns.map(\.total) == [2, 0, 1, 0, 0, 0])
         #expect(board.columns.map(\.cards.count) == board.columns.map(\.total))
-        #expect(board.columns[0].cards[0].waitKind == .known(.closeProposal))
+        #expect(board.columns[0].cards[0].waitKind == .known(.question))
         #expect(board.columns[0].cards[0].deliverables?.map(\.id) == ["dl_dDEKZDE"])
         #expect(board.columns[0].cards[0].conversationId?.isEmpty == false)
 
         let changes = try answer(Changes.self, "getChanges")
-        #expect(changes.durableSeq == 9)
-        #expect(changes.items.map(\.seq) == [2, 3, 4, 5, 6, 7, 8])
-        #expect(changes.items.map(\.type.rawValue) == ["agent", "agent", "inbox", "inbox", "inbox", "inbox", "inbox"])
-        #expect(changes.items.map(\.id) == ["00000000-0000-4000-8000-000000000030", "00000000-0000-4000-8000-00000000002c", "question:AY1Mu8aGzG", "close-proposal:t1", "outbox:dr-1", "approval:ap-reach", "approval:ap-self"])
+        #expect(changes.durableSeq == 15)
+        #expect(changes.items.map(\.seq) == [3, 5, 6, 7, 8, 10, 12, 13, 14, 15])
+        #expect(changes.items.map(\.type.rawValue) == ["agent", "inbox", "inbox", "inbox", "inbox", "receipt", "agent", "message", "message", "conversation"])
+        #expect(changes.items.map(\.id) == ["00000000-0000-4000-8000-000000000033", "question:ITIAVZYpWK", "outbox:dr-1", "approval:ap-reach", "approval:ap-self", "rc_LyjhYOOXlzzRmFgkVL3SfP", "00000000-0000-4000-8000-00000000003b", "m_dxFvgV3S3KuPmTIOIjdIja", "m_XNzM-r3hsd_MyBkOaNmm5R", "c_1e3sF6ZjtA62vMySYLY04WNB0bxLcibBQP1ZxEOxWlfSbody9DjS40K"])
         #expect(changes.reset == false && changes.hasMore == false)
 
         let notification = try answer(NotificationSummary.self, "getNotification")
@@ -449,8 +524,8 @@ struct ContractPackageTests {
         #expect(try answer(TurnStop.self, "stopTurn").stopped)
         #expect(try answer(Upload.self, "uploadFile").kind == .known(.image))
         #expect(try answer(Deliverable.self, "getDeliverable").sha256.count == 64)
-        #expect(try answer(ServerMeta.self, "getMeta").api == "1.11")
-        #expect(try answer(ServerMeta.self, "getMeta").build?.commit == "dd86568f")
+        #expect(try answer(ServerMeta.self, "getMeta").api == "1.29")
+        #expect(try answer(ServerMeta.self, "getMeta").build?.commit == "c10c90b1")
         // What the server may be asked of, as it names it: the two operations contract 1.11 added.
         #expect(try answer(ServerMeta.self, "getMeta").capabilities.contains("sendNow"))
         #expect(try answer(ServerMeta.self, "getMeta").capabilities.contains("desktopClipboard"))
@@ -461,7 +536,7 @@ struct ContractPackageTests {
         #expect(clipboard.text == "Text from the phone" && clipboard.pasted == true)
         #expect(try answer(Me.self, "getMe").credential.kind == .known(.personal))
         let messages = try answer(MessagePage.self, "listMessages").items
-        #expect(messages.map(\.kind.rawValue) == ["person", "agent"])
+        #expect(messages.map(\.kind.rawValue) == ["steps", "agent", "person", "agent"])
     }
 
     @Test("The stream events of the package are read by their kind, with what each one carries")
@@ -482,16 +557,16 @@ struct ContractPackageTests {
         #expect(sent.message == nil)
         let message = try event("message")
         #expect(message.kind == .known(.message))
-        #expect(message.message?.id == "m_mDa0Hxjb6erzy2qHN5gQN8")
+        #expect(message.message?.id == "m_OKZ8XouMEAnThSZankBOgJ")
         // The stream's first event: no turn is running, and nothing else is on it.
         let snapshot = try event("turn_snapshot")
         #expect(snapshot.kind == .known(.turnSnapshot))
         #expect(snapshot.turnSnapshot?.activeTurnId == nil)
         #expect(snapshot.text == nil && snapshot.turn == nil && snapshot.step == nil)
         // An event names its turn beside what it carries, and one that names none still reads.
-        #expect(text.text?.turnId == nil && turn.turn?.turnId == nil)
-        let withTurn = try JSONDecoder().decode(ConversationEvent.self, from: Data(#"{"kind":"text","text":{"delta":"Done.","turnId":"t_1"}}"#.utf8))
-        #expect(withTurn.text?.turnId == "t_1")
+        #expect(text.text?.turnId != nil && text.text?.turnId == turn.turn?.turnId)
+        let withoutTurn = try JSONDecoder().decode(ConversationEvent.self, from: Data(#"{"kind":"text","text":{"delta":"Done."}}"#.utf8))
+        #expect(withoutTurn.text?.turnId == nil && withoutTurn.text?.delta == "Done.")
     }
 
     @Test("Requests carry exactly the fields the server names, and meet their rules")

@@ -1,7 +1,7 @@
 import Foundation
 
 // The device-credential part of `/api/v1`, field for field as the contract package names it
-// (`Contracts/lumenbox-contract`, `lumenbox-contract` 1.11.8; INV-2214 part 1, INV-2346, INV-2663).
+// (`Contracts/lumenbox-contract`, `lumenbox-contract` 1.29.27; INV-2214 part 1, INV-2346, INV-2663).
 // Enumerations the server marks extensible (`x-extensible-enum`) arrive as `OpenEnum`: a value this
 // client was not built with is kept as `.other(raw)`, never a failure. Times stay the server's
 // strings. Nothing from the sign-in machinery is in here: the initializers that take this app's PKCE

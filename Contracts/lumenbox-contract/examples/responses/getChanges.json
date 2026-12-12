@@ -1,31 +1,17 @@
 {
   "items": [
     {
-      "seq": 2,
-      "at": "2026-11-28T10:00:00Z",
-      "type": "agent",
-      "id": "00000000-0000-4000-8000-000000000030",
-      "op": "upsert"
-    },
-    {
       "seq": 3,
       "at": "2026-11-28T10:00:00Z",
       "type": "agent",
-      "id": "00000000-0000-4000-8000-00000000002c",
-      "op": "upsert"
-    },
-    {
-      "seq": 4,
-      "at": "2026-11-28T10:00:00Z",
-      "type": "inbox",
-      "id": "question:AY1Mu8aGzG",
+      "id": "00000000-0000-4000-8000-000000000033",
       "op": "upsert"
     },
     {
       "seq": 5,
       "at": "2026-11-28T10:00:00Z",
       "type": "inbox",
-      "id": "close-proposal:t1",
+      "id": "question:ITIAVZYpWK",
       "op": "upsert"
     },
     {
@@ -48,9 +34,46 @@
       "type": "inbox",
       "id": "approval:ap-self",
       "op": "upsert"
+    },
+    {
+      "seq": 10,
+      "at": "2026-11-28T10:00:00Z",
+      "type": "receipt",
+      "id": "rc_LyjhYOOXlzzRmFgkVL3SfP",
+      "op": "upsert"
+    },
+    {
+      "seq": 12,
+      "at": "2026-11-28T10:00:00Z",
+      "type": "agent",
+      "id": "00000000-0000-4000-8000-00000000003b",
+      "op": "upsert"
+    },
+    {
+      "seq": 13,
+      "at": "2026-11-28T10:00:00Z",
+      "type": "message",
+      "id": "m_dxFvgV3S3KuPmTIOIjdIja",
+      "op": "upsert",
+      "conversationId": "c_1e3sF6ZjtA62vMySYLY04WNB0bxLcibBQP1ZxEOxWlfSbody9DjS40K"
+    },
+    {
+      "seq": 14,
+      "at": "2026-11-28T10:00:00Z",
+      "type": "message",
+      "id": "m_XNzM-r3hsd_MyBkOaNmm5R",
+      "op": "upsert",
+      "conversationId": "c_1e3sF6ZjtA62vMySYLY04WNB0bxLcibBQP1ZxEOxWlfSbody9DjS40K"
+    },
+    {
+      "seq": 15,
+      "at": "2026-11-28T10:00:00Z",
+      "type": "conversation",
+      "id": "c_1e3sF6ZjtA62vMySYLY04WNB0bxLcibBQP1ZxEOxWlfSbody9DjS40K",
+      "op": "upsert"
     }
   ],
-  "durableSeq": 9,
+  "durableSeq": 15,
   "hasMore": false,
   "reset": false
 }

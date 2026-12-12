@@ -1,7 +1,7 @@
 import Foundation
 
 // What the inbox, the board, conversations and desktops send and take, field for field as the
-// contract package names it (`Contracts/lumenbox-contract`, `lumenbox-contract` 1.11.8). Written
+// contract package names it (`Contracts/lumenbox-contract`, `lumenbox-contract` 1.29.27). Written
 // from `openapi/v1.openapi.json`; `ContractPackageTests` reads every example in the package with
 // these, and fails when the package names a resource that has no model here. As in
 // `DeviceModels.swift`: extensible enumerations arrive as `OpenEnum`, and times stay strings.
@@ -10,6 +10,10 @@ import Foundation
 
 /// `Agent`: one of the installation's agents.
 public struct Agent: Codable, Sendable, Equatable, Identifiable {
+    public private(set) var unreadCount: Int64?
+    public private(set) var unreadIn: [AgentUnreadIn]?
+    public private(set) var pause: AgentPause?
+
     public enum Status: String, Codable, Sendable, Equatable {
         /// In a turn now.
         case working
@@ -92,6 +96,8 @@ public enum WorkState: String, Codable, Sendable, Equatable, CaseIterable {
 
 /// `DeliverableRef`: what a work handed over, as `Work` lists it.
 public struct DeliverableRef: Codable, Sendable, Equatable, Identifiable {
+    public private(set) var path: String?
+
     /// What `GET /deliverables/{id}` names. Opaque.
     public let id: String
     public let name: String
@@ -112,6 +118,13 @@ public struct DeliverableRef: Codable, Sendable, Equatable, Identifiable {
 
 /// `Work`: one card of the board.
 public struct Work: Codable, Sendable, Equatable, Identifiable {
+    public private(set) var stage: String?
+    public private(set) var needsPerson: Bool?
+    public private(set) var waitReason: String?
+    public private(set) var waitEndsWhen: String?
+    public private(set) var settled: String?
+    public private(set) var settledAt: String?
+
     /// What the person owes on it, when `waitsOnMe`.
     public enum WaitKind: String, Codable, Sendable, Equatable {
         case question, review
@@ -346,6 +359,13 @@ public struct Changes: Codable, Sendable, Equatable {
 
 /// `Conversation`.
 public struct Conversation: Codable, Sendable, Equatable, Identifiable {
+    public private(set) var routineId: String?
+    public private(set) var hasUnread: Bool?
+    public private(set) var unreadCount: Int64?
+    public private(set) var lastActivityAt: String?
+    public private(set) var lastViewedAt: String?
+    public private(set) var latest: ConversationLatest?
+
     public enum Kind: String, Codable, Sendable, Equatable {
         /// The agent's own, the page's chat.
         case main
@@ -432,6 +452,9 @@ public struct MessageQuestion: Codable, Sendable, Equatable {
 
 /// `Message`: one message of a conversation. Ids rise in the order of the conversation.
 public struct Message: Codable, Sendable, Equatable, Identifiable {
+    public private(set) var attachments: [MessageAttachment]?
+    public private(set) var routineId: String?
+
     public enum Kind: String, Codable, Sendable, Equatable {
         /// What a person said.
         case person
@@ -847,6 +870,8 @@ public struct DesktopClipboardResult: Codable, Sendable, Equatable {
 
 /// `InboxApproval`: the action an `approval` item asks consent for.
 public struct InboxApproval: Codable, Sendable, Equatable {
+    public private(set) var fingerprint: String?
+
     /// What the action does, in the policy gate's classes: `reach`, `spend`, `credential`,
     /// `irreversible` and `run-later` leave the box or touch authority.
     public enum Tier: String, Codable, Sendable, Equatable {
@@ -954,6 +979,12 @@ public struct InboxCloseProposal: Codable, Sendable, Equatable {
 /// `actions`; a kind this client was not built with reads as `.other`, with its title and detail,
 /// so it can still be shown and opened on the page.
 public struct InboxItem: Codable, Sendable, Equatable, Identifiable {
+    public private(set) var ifIgnored: String?
+    public private(set) var urgent: Bool?
+    public private(set) var event: LedgerEvent?
+    public private(set) var forkId: String?
+    public private(set) var routineId: String?
+
     public enum Kind: String, Codable, Sendable, Equatable {
         case approval, outbox, question, secret
         case closeProposal = "close-proposal"
@@ -1133,6 +1164,8 @@ public struct DevicePushRequest: Codable, Sendable, Equatable {
 
 /// `DevicePush`: what the server says a device is woken for.
 public struct DevicePush: Codable, Sendable, Equatable {
+    public private(set) var quietCatchUp: String?
+
     public let deviceId: String
     /// Its handle, as given.
     public let connId: String
@@ -1186,6 +1219,16 @@ public struct NotificationWork: Codable, Sendable, Equatable {
 
 /// `Notification`: what `GET /notifications/{seq}` answers for a wake (`docs/110 §4.6`).
 public struct NotificationSummary: Codable, Sendable, Equatable {
+    public private(set) var actions: [String]?
+    public private(set) var stepUpRequired: Bool?
+    public private(set) var agentId: String?
+    public private(set) var agentName: String?
+    public private(set) var conversationId: String?
+    public private(set) var workId: String?
+    public private(set) var ifIgnored: String?
+    public private(set) var silent: Bool?
+    public private(set) var urgent: Bool?
+
     public enum Kind: String, Codable, Sendable, Equatable {
         case approval, outbox, question, secret
         case closeProposal = "close-proposal"
