@@ -138,6 +138,7 @@ public final class InboxFlow {
         // A reading of the list before this one is not this list: whatever it still has to say —
         // its page, its failure — is dropped once another has begun.
         generation += 1
+        retiredInReading.removeAll()
         let asked = generation
         if items.isEmpty {
             items = cachedItems()
@@ -153,7 +154,7 @@ public final class InboxFlow {
         do {
             let page = try JSONDecoder().decode(InboxPage.self, from: try await get("/api/v1/inbox", over: transport))
             guard asked == generation else { return }
-            let waiting = answeredHere()
+            let waiting = answeredHere().union(retiredInReading)
             items = page.items.filter { !waiting.contains($0.id) }
             nextCursor = page.nextCursor
             phase = .ready
@@ -219,7 +220,7 @@ public final class InboxFlow {
         do {
             let page = try JSONDecoder().decode(InboxPage.self, from: try await get("/api/v1/inbox?cursor=\(Self.query(cursor))", over: transport))
             guard asked == generation else { return }
-            let known = Set(items.map(\.id)).union(answeredHere())
+            let known = Set(items.map(\.id)).union(answeredHere()).union(retiredInReading)
             items += page.items.filter { !known.contains($0.id) }
             nextCursor = page.nextCursor
             if !readingBehind { remember() }
@@ -377,12 +378,13 @@ public final class InboxFlow {
 
     // Recovery must never be replayed by the offline queue. Only retain the key for an
     // ambiguous attempt, scoped to this flow and this exact preview and choice.
-    private struct ReplyAttempt {
+    private struct ReplyAttempt: Hashable {
+        let itemID: String
         let token: String
         let action: ReplyDecision
-        let key = UUID().uuidString.lowercased()
     }
-    private var attempts: [String: ReplyAttempt] = [:]
+    private var attempts: [ReplyAttempt: String] = [:]
+    private var retiredInReading: Set<String> = []
     private let replyScope = UUID()
 
     public struct Preview: Sendable {
@@ -396,8 +398,8 @@ public final class InboxFlow {
     }
 
     private func retireReply(_ id: String) {
-        attempts[id] = nil
-        generation += 1
+        attempts = attempts.filter { $0.key.itemID != id }
+        retiredInReading.insert(id)
         items.removeAll { $0.id == id }
         remember()
     }
@@ -432,18 +434,14 @@ public final class InboxFlow {
         defer { answering = nil }
         let transport = try await transportProvider()
         guard items.contains(item), store.isCurrentInstallation(preview.installation) else { throw Problem.notAllowedHere }
-        let previous = attempts[item.id]
-        let attempt: ReplyAttempt
-        if let previous, previous.token == reply.recoveryToken, previous.action == action {
-            attempt = previous
-        } else {
-            attempt = ReplyAttempt(token: reply.recoveryToken, action: action)
-            attempts[item.id] = attempt
-        }
+        try Task.checkCancellation()
+        let attempt = ReplyAttempt(itemID: item.id, token: reply.recoveryToken, action: action)
+        let key = attempts[attempt] ?? UUID().uuidString.lowercased()
+        attempts[attempt] = key
         let body = InboxReplyDecision(action: action.rawValue, recoveryToken: reply.recoveryToken)
         let response = try await transport.send(TransportRequest(
             method: "POST", path: replyPath(item.id), headers: Self.json,
-            body: try JSONEncoder().encode(body), idempotencyKey: attempt.key
+            body: try JSONEncoder().encode(body), idempotencyKey: key
         ))
         guard store.isCurrentInstallation(preview.installation) else { throw Problem.notAllowedHere }
         try checkReply(response, id: item.id)

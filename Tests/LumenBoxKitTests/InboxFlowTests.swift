@@ -31,6 +31,7 @@ struct InboxFlowTests {
         var holdNextAnswer: Gate?
         /// Holds the next reading of the list until the test lets it go.
         var holdNextRead: Gate?
+        var readStarted: Gate?
         /// What the list is answered with instead of a page, when set.
         var inboxPage: Data?
         var replyOutcome = "sent"
@@ -61,6 +62,7 @@ struct InboxFlowTests {
                     await gate.wait()
                 } else if !request.path.contains("cursor="), let gate = holdNextRead {
                     holdNextRead = nil
+                    await readStarted?.release()
                     await gate.wait()
                 }
                 if !request.path.contains("cursor="), let raw = inboxPage { return TransportResponse(statusCode: 200, body: raw) }
@@ -181,13 +183,15 @@ struct InboxFlowTests {
         #expect(!world.server.requests.contains { $0.method == "POST" })
         world.server.down = true
         await #expect(throws: URLError.self) { try await flow.recoverReply(preview, action: .resend) }
+        await #expect(throws: URLError.self) { try await flow.recoverReply(preview, action: .discard) }
         world.server.down = false
         world.server.replyOutcome = "unconfirmed"
         let result = try await flow.recoverReply(preview, action: .resend)
         #expect(result == "unconfirmed")
         #expect(flow.items == [item])
         let posts = world.server.requests.filter { $0.method == "POST" }
-        #expect(posts.count == 2)
+        #expect(posts.count == 3)
+        #expect(posts[1].idempotencyKey != posts.first?.idempotencyKey)
         #expect(posts.first?.idempotencyKey != nil && posts.first?.idempotencyKey == posts.last?.idempotencyKey)
         let body = try JSONDecoder().decode(InboxReplyDecision.self, from: #require(posts.last?.body))
         #expect(body.action == "resend" && body.recoveryToken == preview.reply.recoveryToken)
@@ -210,9 +214,19 @@ struct InboxFlowTests {
         let flow = makeFlow(world)
         await flow.load()
         let preview = try await flow.previewReply(item)
+        world.server.inbox.append(question(id: "question:other"))
+        let slow = Gate()
+        let started = Gate()
+        world.server.readStarted = started
+        world.server.holdNextRead = slow
+        let refresh = Task { await flow.load() }
+        await started.wait()
         let result = try await flow.recoverReply(preview, action: .resend)
         #expect(result == "sent")
         #expect(flow.items == [question()])
+        await slow.release()
+        await refresh.value
+        #expect(flow.items == [question(), question(id: "question:other")])
         await flow.load()
         let fresh = try await flow.previewReply(item)
         try world.store.wipeConnection(id: "org-acme")

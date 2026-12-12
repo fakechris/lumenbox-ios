@@ -21,6 +21,7 @@ private struct ReplyPreviewSheet: View {
     @Environment(\.dismiss) private var dismiss
     @State private var preview: InboxFlow.Preview?
     @State private var failure: String?
+    @State private var request: Task<Void, Never>?
     @State private var busy = false
 
     var body: some View {
@@ -46,7 +47,7 @@ private struct ReplyPreviewSheet: View {
                 }
                 if let failure {
                     Text(verbatim: failure)
-                    Button("Refresh preview") { Task { await load() } }
+                    Button("Refresh preview") { request = Task { await load() } }
                 }
                 if busy { ProgressView() }
             }
@@ -54,9 +55,9 @@ private struct ReplyPreviewSheet: View {
             .navigationTitle("Review reply")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
-                Button("Close") { dismiss() }.disabled(busy)
+                Button("Close") { dismiss() }
             }
-            .interactiveDismissDisabled(busy)
+            .onDisappear { request?.cancel() }
             .task { await load() }
         }
     }
@@ -76,7 +77,7 @@ private struct ReplyPreviewSheet: View {
     private func submit(_ value: InboxFlow.Preview, _ action: ReplyDecision) {
         guard !busy else { return }
         busy = true
-        Task {
+        request = Task {
             defer { busy = false }
             do {
                 let result = try await flow.recoverReply(value, action: action)
