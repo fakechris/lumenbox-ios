@@ -59,10 +59,13 @@ struct NeedsYouQuickActionsTests {
         #expect(NeedsYouQuickAction.allowOnce.decision(on: approval(actions: [.allow], scopes: [.known(.session), .known(.once)])) == .allowOnce)
     }
 
-    @Test("Refused from the banner: refused as the list stands — refusing guards nothing, so it asks for no proof")
+    @Test("Refused from the banner: refused as the list stands, where no proof came to be asked for since")
     func refused() {
         #expect(NeedsYouQuickAction.deny.decision(on: approval(actions: [.allow, .deny], scopes: [.known(.once)])) == .deny)
-        #expect(NeedsYouQuickAction.deny.decision(on: approval(actions: [.deny], scopes: [], stepUpRequired: true)) == .deny)
+        #expect(NeedsYouQuickAction.deny.decision(on: approval(actions: [.deny], scopes: [])) == .deny)
+        // Refusing needs no proof in the app; from a banner an item that came to need one is only
+        // opened, as it is for allowing.
+        #expect(NeedsYouQuickAction.deny.decision(on: approval(actions: [.deny], scopes: [], stepUpRequired: true)) == .open)
     }
 
     @Test("Gone from the list, no longer offering it, or needing a proof since: the item is opened and nothing is decided")

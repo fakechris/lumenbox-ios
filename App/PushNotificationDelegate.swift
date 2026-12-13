@@ -16,6 +16,11 @@ struct PushNotificationTap: Sendable {
     let deliveredAt: Date
     /// Nil for a plain tap on the banner: it opens the item, and decides nothing.
     let action: NeedsYouQuickAction?
+    /// How many times the app's own lock had covered the app as the tap arrived (`AppLock.coverings`):
+    /// a button's decision belongs to the covering it was tapped under, and is dropped by the next
+    /// (`INV-2283`). Taken as the tap arrives, before anything is read or waited for — never where
+    /// the decision is made, which may be after a prompt was dismissed meanwhile.
+    var covering = 0
 
     init?(_ response: UNNotificationResponse) {
         guard let reference = WakeNotificationReference(userInfo: response.notification.request.content.userInfo) else {
@@ -62,6 +67,10 @@ final class PushNotificationDelegate: NSObject, UIApplicationDelegate, UNUserNot
         didSet { openPendingTap() }
     }
     @ObservationIgnored private var pendingTap: PushNotificationTap?
+    /// The app's own lock's count of its coverings (`AppLock.coverings`), read as a tap arrives.
+    /// Nil until the tabs stand: before that no prompt of this launch was dismissed, so a tap that
+    /// launched the app was tapped under the lock's first covering.
+    @ObservationIgnored var coveringAtTap: (@MainActor () -> Int)?
 
     override init() {
         let keychain = SystemKeychainStore()
@@ -348,6 +357,8 @@ final class PushNotificationDelegate: NSObject, UIApplicationDelegate, UNUserNot
     private func opened(_ tap: PushNotificationTap) async {
         // Loop ① begins with the tap (`LoopLedger`): an answer that follows is timed from here.
         loop.note(.tap)
+        var tap = tap
+        tap.covering = coveringAtTap?() ?? 0
         guard let openNotification else {
             pendingTap = tap
             return

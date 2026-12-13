@@ -46,8 +46,10 @@ extension NeedsYouQuickAction {
                   item.approval?.scopes.contains(.known(.once)) == true else { return .open }
             return .allowOnce
         case .deny:
-            // Refusing guards nothing, so it is not held back by a proof (`InboxFlow.deny`).
-            guard item.allows(.deny) else { return .open }
+            // Only what the item offers, and where no proof came to be asked for since. Refusing
+            // without a proof is the app's own way (`InboxFlow.deny`): from a banner, an item that
+            // changed is opened and nothing is decided, refusing included.
+            guard !item.stepUpRequired, item.allows(.deny) else { return .open }
             return .deny
         }
     }
