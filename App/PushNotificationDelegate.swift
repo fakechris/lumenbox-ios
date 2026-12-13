@@ -8,11 +8,14 @@ import Observation
 import UIKit
 import UserNotifications
 
-/// A tapped banner as it may be carried to the main actor: what it names, and when it was
-/// delivered. The system's own objects stay where they were read.
+/// A tapped banner as it may be carried to the main actor: what it names, when it was
+/// delivered, and — where a button under it was tapped rather than the banner (`INV-2283`) —
+/// which one. The system's own objects stay where they were read.
 struct PushNotificationTap: Sendable {
     let reference: WakeNotificationReference
     let deliveredAt: Date
+    /// Nil for a plain tap on the banner: it opens the item, and decides nothing.
+    let action: NeedsYouQuickAction?
 
     init?(_ response: UNNotificationResponse) {
         guard let reference = WakeNotificationReference(userInfo: response.notification.request.content.userInfo) else {
@@ -20,6 +23,7 @@ struct PushNotificationTap: Sendable {
         }
         self.reference = reference
         deliveredAt = response.notification.date
+        action = NeedsYouQuickAction(rawValue: response.actionIdentifier)
     }
 }
 
@@ -80,6 +84,9 @@ final class PushNotificationDelegate: NSObject, UIApplicationDelegate, UNUserNot
         // A push while the app is in front, and a tap on one, are answered from here — set before
         // anything is delivered, a tap that launched the app included.
         UNUserNotificationCenter.current().delegate = self
+        // What a "needs you" banner may offer under the thumb (`INV-2283`), told to the system
+        // before the first of them arrives: a banner names one of these, never a button of its own.
+        UNUserNotificationCenter.current().setNotificationCategories(NeedsYouQuickActionButtons.categories)
         Task { @MainActor in
             do {
                 let authorized = try await UNUserNotificationCenter.current().requestAuthorization(
@@ -366,14 +373,16 @@ final class PushNotificationDelegate: NSObject, UIApplicationDelegate, UNUserNot
         completionHandler([.banner, .list, .sound])
     }
 
-    /// A banner was tapped. Swiping one away on the lock screen is not a tap, and a notification
-    /// that names no wake is not one of this app's: neither opens anything.
+    /// A banner was tapped, or a button under it (`INV-2283`): both open the item, and the button
+    /// says what comes of it there. Swiping one away on the lock screen is not a tap, and a
+    /// notification that names no wake is not one of this app's: neither opens anything.
     nonisolated func userNotificationCenter(
         _ center: UNUserNotificationCenter,
         didReceive response: UNNotificationResponse,
         withCompletionHandler completionHandler: @escaping () -> Void
     ) {
-        guard response.actionIdentifier == UNNotificationDefaultActionIdentifier,
+        guard response.actionIdentifier == UNNotificationDefaultActionIdentifier
+                || NeedsYouQuickAction(rawValue: response.actionIdentifier) != nil,
               let tap = PushNotificationTap(response) else {
             completionHandler()
             return

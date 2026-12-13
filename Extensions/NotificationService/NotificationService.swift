@@ -197,6 +197,9 @@ private final class NotificationServiceCompletion: @unchecked Sendable {
         if let itemId = resolved.itemId {
             content.userInfo = reference.naming(itemId: itemId, kind: resolved.kind).objectUserInfo
         }
+        // The buttons the item offers now (`NeedsYouNotificationCategory`, `INV-2283`), as the app
+        // registered them; none where it offers none.
+        content.categoryIdentifier = resolved.category?.rawValue ?? ""
         // That one installation's share of what waits; the app counts every installation while it
         // is open (`INV-2697`).
         if let badge = resolved.badge {

@@ -398,6 +398,52 @@ struct MainTabsView: View {
         // A later tap came while this one was being read: where the app lands is that one's to say.
         guard generation == latestTap else { return }
         land(destination)
+        // A button under the banner (`INV-2283`): what it comes to is decided from the list just
+        // read, with the item on screen — and, where the app's own lock is on, once it is open.
+        if let action = tap.action {
+            await act(action, itemId: tap.reference.itemId, on: connection)
+        }
+    }
+
+    /// What a button under the banner came to (`NeedsYouQuickAction.decision(on:)`): allowed for
+    /// this one call, or refused — or nothing, where the item no longer offers it, and then the
+    /// person is simply brought to it. It is the app's own way of answering an approval that is
+    /// asked (`InboxFlow`), so what could not go through is said on the item, and kept to go.
+    private func act(_ action: NeedsYouQuickAction, itemId: String?, on connection: InstallationConnection) async {
+        guard let itemId else { return }
+        let flow = model.inbox(for: connection)
+        await whenTheAppIsUnlocked {
+            // Only a list read now is decided on: what was kept from before says nothing of what
+            // the item offers now, and where it could not be read the item is only opened.
+            guard case .ready = flow.phase, let item = flow.items.first(where: { $0.id == itemId }) else { return }
+            switch action.decision(on: item) {
+            case .allowOnce:
+                await flow.allow(item, scope: .once, prompt: String(localized: "Allow this action"))
+            case .deny:
+                await flow.deny(item, reason: nil)
+            case .open:
+                break
+            }
+        }
+    }
+
+    /// Runs `decide` once the app's own lock is open — at once where it is off — and not at all
+    /// where the person left it covered: the prompt dismissed, or the app gone from the front
+    /// (`AppLock.waiting(since:)`).
+    private func whenTheAppIsUnlocked(_ decide: @escaping @MainActor () async -> Void) async {
+        let covering = appLock.coverings
+        while appLock.waiting(since: covering) == .waits {
+            await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+                withObservationTracking {
+                    _ = appLock.state
+                    _ = appLock.enabled
+                } onChange: {
+                    continuation.resume()
+                }
+            }
+        }
+        guard appLock.waiting(since: covering) == .go else { return }
+        await decide()
     }
 
     /// The tap's route: the installation's inbox read now, and its conversations when the item's

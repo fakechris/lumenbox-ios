@@ -56,6 +56,17 @@
         }
       }
     },
+    "Open and verify": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "打开并验证"
+          }
+        }
+      }
+    },
     "Refresh preview": {
       "extractionState": "manual",
       "localizations": {
