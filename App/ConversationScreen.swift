@@ -418,7 +418,7 @@ struct ConversationScreen: View {
                 // Above the composer and outside what scrolls: what the agent waits for, and
                 // — where others read it too — who reads what is about to be sent.
                 needDock
-                if !dockLayout.composerOneLine { audienceNotice }
+                if !dockLayout.composerOneLine && !keyboardUp { audienceNotice }
                 composer
             }
         }
@@ -743,8 +743,8 @@ struct ConversationScreen: View {
 
     /// Above the composer, before the person sends (`INV-2995`): who they are signed in as, and
     /// who else reads it — an organisation's agent's own conversation is every member's with
-    /// access to the agent. An agent in the person's own sandbox is said first. Put away, like
-    /// the agent's bar, while an open card or the keyboard has the room (`NeedDockLayout`).
+    /// access to the agent. An agent in the person's own sandbox is said first. Put away while an
+    /// open card has the room (`NeedDockLayout`) and while the keyboard is up.
     @ViewBuilder
     private var audienceNotice: some View {
         if case .membersWithAccess(let agentName, let inOwnBox)? = audience {

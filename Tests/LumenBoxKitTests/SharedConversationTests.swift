@@ -36,6 +36,8 @@ private final class MembersServer: @unchecked Sendable {
     /// What `POST …/read` is refused with; nil: it is answered.
     var readRefusal: (status: Int, code: String)?
     var down = false
+    /// What `GET /boxes` throws, as a session throws the device's access removed; nil: it answers.
+    var boxesThrow: (any Error)?
     /// A look whose answer the test holds: taken as it stands when it arrives, answered when let go.
     var holdNextRead: ChatGate?
     /// An answer of `GET /me` the test holds: as it stood when it was asked, given when let go.
@@ -84,6 +86,7 @@ private final class MembersServer: @unchecked Sendable {
             return answer
         }
         if request.method == "GET", path.hasPrefix("/api/v1/boxes") {
+            if let thrown = boxesThrow { throw thrown }
             if let refusal = boxesRefusal { return refused(refusal.status, refusal.code) }
             guard let boxes else { return refused(404, "api-not-found") }
             return try json(BoxList(items: boxes))
@@ -143,7 +146,10 @@ private final class MembersServer: @unchecked Sendable {
         TransportResponse(statusCode: 200, body: try JSONEncoder().encode(value))
     }
 
+    /// A refusal in the server's envelope; `http-404` is one with no envelope at all — a server
+    /// from before the operation, as `InstallationProblem.check` reads it.
     private func refused(_ status: Int, _ code: String) -> TransportResponse {
+        if code == "http-404" { return TransportResponse(statusCode: status, body: Data("not found".utf8)) }
         let body = ["code": code, "error": "refused for the test", "requestId": "r-1"] as [String: Any]
         return TransportResponse(statusCode: status, body: (try? JSONSerialization.data(withJSONObject: body)) ?? Data())
     }
@@ -582,7 +588,7 @@ struct SharedConversationTests {
     func aLookRefusedOnce() async throws {
         let world = try makeWorld()
         defer { remove(world) }
-        world.server.readRefusal = (404, "api-not-found")
+        world.server.readRefusal = (404, "http-404")
         world.server.conversations = [conversation("c-1"), conversation("c-2", agent: "a-2")]
         world.server.unread = ["dee": ["c-1": 1, "c-2": 1]]
         let flow = makeList(world)
@@ -659,6 +665,96 @@ struct SharedConversationTests {
         #expect(flow.unreadSaid.isEmpty)
     }
 
+    @Test("A conversation gone stops its own look only: the others are still told")
+    func aConversationGoneStopsItsOwnLook() async throws {
+        let world = try makeWorld()
+        defer { remove(world) }
+        world.server.readRefusal = (404, "api-not-found")
+        world.server.conversations = [conversation("c-1"), conversation("c-2", agent: "a-2")]
+        world.server.unread = ["dee": ["c-1": 1, "c-2": 1]]
+        let flow = makeList(world)
+        await flow.load()
+        flow.markOpened(flow.conversations[0])
+        try await waitUntil { world.server.asked("dee", prefix: readPath).count == 1 }
+        try await waitUntil { flow.unread(flow.conversations[0]) == nil }
+        #expect(!flow.hasNews(flow.conversations[0]), "looked at here, whatever became of it there")
+
+        // Another conversation: its look is told all the same.
+        world.server.readRefusal = nil
+        flow.markOpened(flow.conversations[1])
+        try await waitUntil { world.server.unread["dee"]?["c-2"] == 0 }
+    }
+
+    @Test("What a listing wrote down before is no look: the server's count stands over it, and nothing is told")
+    func aListingIsNoLook() async throws {
+        let world = try makeWorld()
+        defer { remove(world) }
+        // The record as the app kept it from before unread was the server's to keep: when each
+        // conversation was first listed, opened or not.
+        let listed = try #require(world.store.connection(byId: "org-acme"))
+        let offline = try #require(try world.store.offlineStore(forConnectionId: "org-acme", underSession: listed.installationSessionID))
+        try offline.put(["c-1": "2026-12-01T10:00:00Z"], table: "conversations", key: "opened")
+        world.server.conversations = [conversation("c-1")]
+        world.server.unread = ["dee": ["c-1": 3]]
+        let flow = makeList(world)
+        await flow.load()
+        #expect(flow.unread(flow.conversations[0]) == 3, "the server's count stands")
+        #expect(flow.hasNews(flow.conversations[0]))
+        try await Task.sleep(for: .milliseconds(80))
+        #expect(world.server.asked("dee", prefix: readPath).isEmpty, "nobody looked, so nothing is told")
+
+        // Looked at now: read here, and told.
+        flow.markOpened(flow.conversations[0])
+        #expect(!flow.hasNews(flow.conversations[0]))
+        try await waitUntil { world.server.unread["dee"]?["c-1"] == 0 }
+    }
+
+    @Test("A look is kept across launches: one the server was not told is told when it next counts the conversation unread")
+    func aLookIsKept() async throws {
+        let world = try makeWorld()
+        defer { remove(world) }
+        world.server.conversations = [conversation("c-1")]
+        world.server.unread = ["dee": ["c-1": 1]]
+        let flow = makeList(world)
+        await flow.load()
+        world.server.down = true
+        flow.markOpened(flow.conversations[0])
+        try await Task.sleep(for: .milliseconds(80))
+        world.server.down = false
+
+        // The next launch: still read here, and the server is told at last.
+        let relaunched = makeList(world)
+        await relaunched.load()
+        #expect(!relaunched.hasNews(relaunched.conversations[0]))
+        try await waitUntil { world.server.unread["dee"]?["c-1"] == 0 }
+    }
+
+    @Test("What the server said is kept: a launch with nothing to reach still knows what is news and what was looked at")
+    func whatWasSaidIsKept() async throws {
+        let world = try makeWorld()
+        defer { remove(world) }
+        world.server.conversations = [conversation("c-1"), conversation("c-2", agent: "a-2")]
+        world.server.unread = ["dee": ["c-1": 1, "c-2": 0]]
+        let flow = makeList(world)
+        await flow.load()
+        flow.markOpened(flow.conversations[0])
+        try await waitUntil { world.server.unread["dee"]?["c-1"] == 0 }
+
+        // Written in since, in a conversation never opened here.
+        world.server.conversations[1] = conversation("c-2", agent: "a-2", updatedAt: "2026-12-01T10:20:00Z")
+        world.server.unread = ["dee": ["c-1": 0, "c-2": 1]]
+        await flow.load()
+        #expect(flow.hasNews(flow.conversations[1]))
+
+        // The next launch, with nothing to reach.
+        world.server.down = true
+        let relaunched = makeList(world)
+        await relaunched.load()
+        #expect(relaunched.hasNews(relaunched.conversations[1]), "still news")
+        #expect(relaunched.unread(relaunched.conversations[1]) == 1)
+        #expect(!relaunched.hasNews(relaunched.conversations[0]), "and what was looked at is still read")
+    }
+
     @Test("One look under way at a time to a conversation: one asked for meanwhile goes after it")
     func oneLookAtATime() async throws {
         let world = try makeWorld()
@@ -724,6 +820,22 @@ struct SharedConversationTests {
         stale.markOpened(stale.conversations[0])
         try await Task.sleep(for: .milliseconds(80))
         #expect(world.server.asked("dee", prefix: readPath).isEmpty)
+    }
+
+    @Test("The device's access removed, as the session throws it at the boxes, takes them along")
+    func accessRemovedThrownAtTheBoxes() async throws {
+        let world = try makeWorld()
+        defer { remove(world) }
+        world.server.agents = [agent("a-1", box: "box-dee", boxName: "Dee's sandbox")]
+        world.server.boxes = [try box("box-dee", "Dee's sandbox")]
+        let roster = makeRoster(world)
+        await roster.load()
+        #expect(roster.heldBoxIds == ["box-dee"])
+        world.server.boxesThrow = DeviceSessionError.accessRemoved
+        await roster.load()
+        #expect(roster.phase == .failed(.accessRemoved))
+        #expect(roster.heldBoxIds == nil)
+        #expect(roster.cachedBoxes() == nil, "and nothing of it is kept")
     }
 
     @Test("A conversation on a page behind the first is known by the server's word too")

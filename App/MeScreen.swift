@@ -239,7 +239,8 @@ struct MeScreen: View {
     }
 
     /// Who is signed in to an organisation, as its server last said (`INV-2995`): one
-    /// installation's member is never said of another, and until its server said, nobody is.
+    /// installation's member is never said of another. Until its server answered, nothing is said; when
+    /// it answered nothing could be read, that is said.
     @ViewBuilder
     private func signedInAs(_ installation: InstallationConnection) -> some View {
         let identity = model.identity(for: installation)
@@ -248,7 +249,7 @@ struct MeScreen: View {
                 .font(.caption)
                 .foregroundStyle(.secondary)
                 .accessibilityIdentifier("me.signed-in-as")
-        } else if identity.phase != .idle {
+        } else if case .failed = identity.phase {
             Text("Who is signed in is not confirmed yet.")
                 .font(.caption)
                 .foregroundStyle(.secondary)

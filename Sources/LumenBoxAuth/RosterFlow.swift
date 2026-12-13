@@ -166,11 +166,12 @@ public final class RosterFlow {
             if let offline = try? sessionStore.offline() {
                 try? offline.put(read.items, table: "roster", key: "boxes")
             }
-        } catch let problem as InstallationProblem {
+        } catch {
+            // The device's access removed comes as the session throws it (`DeviceSessionError`), or as
+            // the server's refusal: taken as `InstallationProblem` either way.
+            let problem = InstallationProblem.of(error)
             guard asked == generation, case .accessRemoved = problem else { return }
             failed(problem)
-        } catch {
-            // Not read, and not understood: nothing is said of a sandbox until it is.
         }
     }
 
