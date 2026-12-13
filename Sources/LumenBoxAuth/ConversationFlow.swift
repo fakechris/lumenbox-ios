@@ -149,6 +149,14 @@ public final class ConversationFlow {
     /// could not be opened when the conversation was opened — a Keychain not unlocked yet — is
     /// asked again, until it can be (`INV-2994`).
     private var foundWhatWasKept = false
+    /// The ids of what was sent from this phone in the conversation — the server's message ids and
+    /// the `clientMessageId`s each went out under (`INV-2995`) — the newest `keptSentIds` of them,
+    /// kept with the record. `nil` until read out of the store; a store that cannot be opened just
+    /// now is asked again (`INV-2994`).
+    private var sentFromHere: Set<String>?
+    /// The same ids in the order they were sent, oldest first.
+    private var sentInOrder: [String] = []
+    private static let keptSentIds = 1000
     private let transportProvider: @Sendable () async throws -> any StreamingTransport
     private let reconnectDelay: @Sendable (Int) -> TimeInterval
     private let now: @Sendable () -> Date
@@ -312,6 +320,39 @@ public final class ConversationFlow {
         askedToReadNow.formIntersection(Set(ids))
         if let failure = sendNowFailure, !ids.contains(failure.sentId) { sendNowFailure = nil }
     }
+
+    /// Whether a person's message is one this phone sent (`INV-2995`). In an organisation every member with
+    /// access to the agent writes in its own conversation, and the record says of a person on the page
+    /// or on a phone no `from`: a person's words are this phone's by the ids the server answered its
+    /// sends with — an echo's own id is one — here or before a relaunch. Whose they are otherwise
+    /// is not said (`MessageSpeaker`).
+    public func wasSentFromHere(_ message: Message) -> Bool {
+        let known = sentFromHereIds()
+        return (message.sentIds ?? [message.id]).contains { known.contains($0) }
+    }
+
+    /// The ids read out of the store, once it can be; none while it cannot.
+    private func sentFromHereIds() -> Set<String> {
+        if let sentFromHere { return sentFromHere }
+        guard let offline = try? sessionStore.offline(),
+              let kept = try? offline.value([String].self, table: "messages", key: Self.sentKey(conversationId)) else { return [] }
+        sentInOrder = kept
+        let known = Set(kept)
+        sentFromHere = known
+        return known
+    }
+
+    private func rememberSent(_ ids: [String]) {
+        _ = sentFromHereIds()
+        for id in ids where !sentInOrder.contains(id) { sentInOrder.append(id) }
+        if sentInOrder.count > Self.keptSentIds { sentInOrder.removeFirst(sentInOrder.count - Self.keptSentIds) }
+        let known = Set(sentInOrder)
+        sentFromHere = known
+        guard let offline = try? sessionStore.offline() else { return }
+        try? offline.put(sentInOrder, table: "messages", key: Self.sentKey(conversationId))
+    }
+
+    private static func sentKey(_ conversationId: String) -> String { "sent:" + conversationId }
 
     /// A message shown, and the agent has not taken it in yet: a person's, whose `sentIds` names
     /// one that is queued. An echo, whose id is that sent id, by it.
@@ -1249,6 +1290,7 @@ public final class ConversationFlow {
     /// Its words are the ones shown as pending, or — after a relaunch, when the list sent what
     /// waited — the queued action's.
     private func taken(_ sent: MessageSent, queued action: PendingOutboundAction) {
+        rememberSent([sent.messageId, sent.clientMessageId])
         let message = pending.first { $0.id == sent.clientMessageId }
         pending.removeAll { $0.id == sent.clientMessageId }
         // Queued behind the turn under way, and read once a step ends: said at once, and as the
