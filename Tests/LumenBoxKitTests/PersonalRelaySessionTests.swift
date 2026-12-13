@@ -39,21 +39,30 @@ private final class RecordingKeychain: KeychainStoreProtocol, @unchecked Sendabl
     }
     private var failingKey: String?
 
+    /// Unreadable, as a Keychain is before the phone's first unlock after a restart.
+    var isUnreadable: Bool {
+        get { lock.withLock { unreadable } }
+        set { lock.withLock { unreadable = newValue } }
+    }
+    private var unreadable = false
+
     var allWrites: [(namespace: String, key: String, data: Data)] {
         lock.withLock { writes }
     }
 
     func write(namespace: String, key: String, data: Data) throws {
-        if lock.withLock({ failingKey == key }) { throw KeychainFailure() }
+        if lock.withLock({ failingKey == key || unreadable }) { throw KeychainFailure() }
         lock.withLock { writes.append((namespace, key, data)) }
         try inner.write(namespace: namespace, key: key, data: data)
     }
 
     func read(namespace: String, key: String) throws -> Data? {
-        try inner.read(namespace: namespace, key: key)
+        if lock.withLock({ unreadable }) { throw KeychainFailure() }
+        return try inner.read(namespace: namespace, key: key)
     }
 
     func deleteNamespace(_ namespace: String) throws {
+        if lock.withLock({ unreadable }) { throw KeychainFailure() }
         try inner.deleteNamespace(namespace)
     }
 
@@ -307,6 +316,35 @@ struct PersonalRelaySessionTests {
         #expect(response.statusCode == 200)
         #expect(paths(after: count, world.frame) == ["/api/v1/auth/refresh", "/api/v1/inbox"])
         #expect(authorization(try #require(world.frame.allRequests.last).headers) == "Bearer lbxd_2")
+        await relaunched.disconnect()
+    }
+
+    @Test("Launched while the Keychain answers nothing, a pairing is neither used nor forgotten: the Mac stays, and is reached once it answers (`INV-2994`)")
+    func unreadableKeychainKeepsThePairing() async throws {
+        let world = try await makeWorld()
+        defer { Task { await self.tearDown(world) } }
+        let (first, _) = try await paired(world)
+        await first.disconnect()
+        let listed = world.store.connection(byId: PersonalRelaySession.installationId)
+
+        // The phone restarted and has not been unlocked since: the Keychain answers nothing.
+        let relaunched = makeSession(world)
+        world.keychain.isUnreadable = true
+        var said: (any Error)?
+        do {
+            try await relaunched.connect()
+        } catch {
+            said = error
+        }
+        #expect(said != nil, "nothing is asked of the Mac without the credential")
+        #expect(await relaunched.state == .disconnected)
+        #expect(world.store.connection(byId: PersonalRelaySession.installationId) == listed, "the pairing is not forgotten for it")
+
+        world.keychain.isUnreadable = false
+        try await relaunched.connect()
+        let transport = try await relaunched.transport()
+        let response = try await transport.send(TransportRequest(method: "GET", path: "/api/v1/inbox"))
+        #expect(response.statusCode == 200, "and the Mac is reached once it answers")
         await relaunched.disconnect()
     }
 

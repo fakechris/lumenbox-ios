@@ -37,7 +37,9 @@ public final class RosterFlow {
     private var generation = 0
 
     public let connectionId: String
-    private let store: InstallationStore
+    /// This flow's store, under the session the flow was made in (`INV-2994`): of none once
+    /// another stands, so nothing of what this reads or keeps reaches a sign-in that replaced it.
+    private let sessionStore: OfflineStoreOfSession
     private let transportProvider: @Sendable () async throws -> any APITransport
     private let pageLimit: Int
     private let maxPages: Int
@@ -53,7 +55,7 @@ public final class RosterFlow {
         maxPages: Int = 100
     ) {
         self.connectionId = connectionId
-        self.store = store
+        self.sessionStore = OfflineStoreOfSession(store: store, connectionId: connectionId)
         self.transportProvider = transportProvider
         self.pageLimit = max(1, min(pageLimit, 100))
         self.maxPages = max(1, maxPages)
@@ -63,18 +65,18 @@ public final class RosterFlow {
 
     /// What was last read, from the encrypted cache.
     public func cachedAgents() -> [Agent] {
-        guard let offline = try? store.offlineStore(forConnectionId: connectionId) else { return [] }
+        guard let offline = try? sessionStore.offline() else { return [] }
         return (try? offline.value([Agent].self, table: "roster", key: "agents")) ?? []
     }
 
     public func cachedDoing() -> [String: Int] {
-        guard let offline = try? store.offlineStore(forConnectionId: connectionId) else { return [:] }
+        guard let offline = try? sessionStore.offline() else { return [:] }
         return (try? offline.value([String: Int].self, table: "roster", key: "doing")) ?? [:]
     }
 
     /// What was last read of one agent's work, from the encrypted cache.
     public func cachedWork(agentId: String) -> [Work] {
-        guard let offline = try? store.offlineStore(forConnectionId: connectionId) else { return [] }
+        guard let offline = try? sessionStore.offline() else { return [] }
         return (try? offline.value([Work].self, table: "roster", key: "work:" + agentId)) ?? []
     }
 
@@ -160,13 +162,13 @@ public final class RosterFlow {
             }
             guard workGenerations[agentId] == asked else { return }
             agentWork[agentId] = read
-            if let offline = try? store.offlineStore(forConnectionId: connectionId) {
+            if let offline = try? sessionStore.offline() {
                 try? offline.put(read, table: "roster", key: "work:" + agentId)
             }
         } catch let problem as InstallationProblem where problem == .accessRemoved {
             guard workGenerations[agentId] == asked else { return }
             agentWork[agentId] = nil
-            if let offline = try? store.offlineStore(forConnectionId: connectionId) {
+            if let offline = try? sessionStore.offline() {
                 try? offline.put([Work](), table: "roster", key: "work:" + agentId)
             }
         } catch {
@@ -218,7 +220,7 @@ public final class RosterFlow {
     }
 
     private func remember() {
-        guard let offline = try? store.offlineStore(forConnectionId: connectionId) else { return }
+        guard let offline = try? sessionStore.offline() else { return }
         try? offline.put(agents, table: "roster", key: "agents")
         try? offline.put(doing, table: "roster", key: "doing")
     }

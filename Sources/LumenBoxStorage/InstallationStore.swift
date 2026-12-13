@@ -472,6 +472,18 @@ public final class InstallationStore: @unchecked Sendable {
         return try offlineStoreLocked(forConnectionId: id)
     }
 
+    /// The connection's store for what was made under the installation's session `expected` — and
+    /// for nothing once another session is current: the person signed in again, or someone else did
+    /// on this phone (`INV-2994`) — nor once the connection is no longer listed, whatever became
+    /// of its key. What was made under the old one is then given no store, so it writes into
+    /// neither the new session's queue nor its cache, and reads neither. Nil, then.
+    public func offlineStore(forConnectionId id: String, underSession expected: UUID?) throws -> ConnectionOfflineStore? {
+        lock.lock()
+        defer { lock.unlock() }
+        guard let current = connections[id], current.installationSessionID == expected else { return nil }
+        return try offlineStoreLocked(forConnectionId: id)
+    }
+
     private func offlineStoreLocked(forConnectionId id: String) throws -> ConnectionOfflineStore {
         let sessionID = connections[id]?.installationSessionID
         if let open = offlineStores[id] {

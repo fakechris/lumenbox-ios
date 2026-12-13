@@ -92,6 +92,9 @@ public final class InboxFlow {
     private var flushing = false
     public let connectionId: String
     private let store: InstallationStore
+    /// This flow's store, under the session the flow was made in (`INV-2994`): of none once
+    /// another stands, so nothing of what this reads or keeps reaches a sign-in that replaced it.
+    private let sessionStore: OfflineStoreOfSession
     private let transportProvider: @Sendable () async throws -> any APITransport
     private let deviceId: @Sendable () async -> String?
     /// Signs the step-up proofs with the key this device registered at its sign-in; nil when this
@@ -113,6 +116,7 @@ public final class InboxFlow {
     ) {
         self.connectionId = connectionId
         self.store = store
+        self.sessionStore = OfflineStoreOfSession(store: store, connectionId: connectionId)
         self.transportProvider = transportProvider
         self.deviceId = deviceId
         self.signer = signer
@@ -127,7 +131,7 @@ public final class InboxFlow {
     /// What was last read, from the encrypted cache: what there is to browse while the Mac sleeps
     /// or is away.
     public func cachedItems() -> [InboxItem] {
-        guard let offline = try? store.offlineStore(forConnectionId: connectionId) else { return [] }
+        guard let offline = try? sessionStore.offline() else { return [] }
         return (try? InboxCache.items(in: offline)) ?? []
     }
 
@@ -496,7 +500,7 @@ public final class InboxFlow {
         guard !flushing else { return }
         flushing = true
         defer { flushing = false }
-        guard let offline = try? store.offlineStore(forConnectionId: connectionId) else { return }
+        guard let offline = try? sessionStore.offline() else { return }
         // None whose send is under way (`act`): an answer is sent once.
         let pending = ownWaiting(offline).filter { !inFlight.contains($0.clientMessageId) }
         guard !pending.isEmpty else {
@@ -556,7 +560,7 @@ public final class InboxFlow {
     /// The items whose answers are still waiting to be taken: answered on this phone, and not to
     /// be answered twice because the server still lists them.
     private func answeredHere() -> Set<String> {
-        guard let offline = try? store.offlineStore(forConnectionId: connectionId) else { return [] }
+        guard let offline = try? sessionStore.offline() else { return [] }
         return Set(ownWaiting(offline).compactMap { Self.item(of: $0) })
     }
 
@@ -580,16 +584,23 @@ public final class InboxFlow {
         answering = item.id
         lastAnswerProblem = nil
         defer { answering = nil }
-        guard let offline = try? store.offlineStore(forConnectionId: connectionId) else {
-            return failed(item, .unexpected)
-        }
+        // Of a sign-in that was replaced: nothing is asked of the person for it (`INV-2994`).
+        guard !sessionStore.isReplaced else { return failed(item, .notAllowedHere) }
         let idempotencyKey = UUID().uuidString.lowercased()
         let clientMessageId = "dec_\(UUID().uuidString.lowercased())"
         inFlight.insert(clientMessageId)
         defer { inFlight.remove(clientMessageId) }
+        // The store is taken after the proof, not before it: the sign-in can be replaced while the
+        // person answers it, and what is queued here is then not the replacement's to send.
+        let offline: ConnectionOfflineStore
         let payload: Data
         do {
             payload = try await body()
+            guard !sessionStore.isReplaced else { return failed(item, .notAllowedHere) }
+            guard let taken = try? sessionStore.offline() else {
+                return failed(item, .unexpected)
+            }
+            offline = taken
             _ = try offline.enqueueOutboundAction(OutboundActionDraft(
                 idempotencyKey: idempotencyKey,
                 clientMessageId: clientMessageId,
@@ -697,7 +708,7 @@ public final class InboxFlow {
 
     /// Writes the list down, with the count the list of installations shows, and counts what waits.
     private func remember() {
-        guard let offline = try? store.offlineStore(forConnectionId: connectionId) else { return }
+        guard let offline = try? sessionStore.offline() else { return }
         try? InboxCache.write(items, to: offline)
         try? store.setNeedsYouCount(items.count, forConnectionId: connectionId)
         if counted != items.count {
