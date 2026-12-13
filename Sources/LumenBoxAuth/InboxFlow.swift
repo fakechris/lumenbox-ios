@@ -584,16 +584,23 @@ public final class InboxFlow {
         answering = item.id
         lastAnswerProblem = nil
         defer { answering = nil }
-        guard let offline = try? sessionStore.offline() else {
-            return failed(item, .unexpected)
-        }
+        // Of a sign-in that was replaced: nothing is asked of the person for it (`INV-2994`).
+        guard !sessionStore.isReplaced else { return failed(item, .notAllowedHere) }
         let idempotencyKey = UUID().uuidString.lowercased()
         let clientMessageId = "dec_\(UUID().uuidString.lowercased())"
         inFlight.insert(clientMessageId)
         defer { inFlight.remove(clientMessageId) }
+        // The store is taken after the proof, not before it: the sign-in can be replaced while the
+        // person answers it, and what is queued here is then not the replacement's to send.
+        let offline: ConnectionOfflineStore
         let payload: Data
         do {
             payload = try await body()
+            guard !sessionStore.isReplaced else { return failed(item, .notAllowedHere) }
+            guard let taken = try? sessionStore.offline() else {
+                return failed(item, .unexpected)
+            }
+            offline = taken
             _ = try offline.enqueueOutboundAction(OutboundActionDraft(
                 idempotencyKey: idempotencyKey,
                 clientMessageId: clientMessageId,

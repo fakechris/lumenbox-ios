@@ -3,6 +3,7 @@ import Security
 import Testing
 @testable import LumenBoxAuth
 @testable import LumenBoxContract
+@testable import LumenBoxSecurity
 @testable import LumenBoxStorage
 @testable import LumenBoxTransport
 
@@ -135,6 +136,27 @@ private var modelNotConfigured: InstallationProblem {
     .refused(code: "model-not-configured", message: "refused for the test", status: 409)
 }
 
+/// How many times a proof was asked of the person.
+private final class ProofAsks: @unchecked Sendable {
+    private let lock = NSLock()
+    private var count = 0
+
+    func note() { lock.withLock { count += 1 } }
+    var times: Int { lock.withLock { count } }
+}
+
+/// An approval that asks for the person's proof.
+private func stepUpApproval(_ id: String) -> InboxItem {
+    InboxItem(
+        id: "approval:\(id)", kind: .known(.approval), title: "Allow git push", detail: "git push origin main",
+        decision: true, actions: [.known(.allow), .known(.deny)], stepUpRequired: true,
+        approval: InboxApproval(
+            id: id, description: "git push origin main", scopes: [.known(.once), .known(.session)],
+            requestedAt: "2026-12-01T11:00:00Z"
+        )
+    )
+}
+
 /// A server whose certificate the phone will not vouch for — an organisation's own root not
 /// trusted yet, a portal in the way — for its first `refusals` streams.
 private final class UntrustedFirst: StreamingTransport, @unchecked Sendable {
@@ -245,6 +267,73 @@ struct SessionIsolationTests {
         #expect(try world.store.replaceConnectionSession(replacement, matchingSessionID: listed.installationSessionID))
         #expect(try world.store.offlineStore(forConnectionId: "org-acme", underSession: listed.installationSessionID) == nil, "the session that was is given nothing")
         #expect(try world.store.offlineStore(forConnectionId: "org-acme", underSession: replacement.installationSessionID) != nil, "the one that stands is")
+    }
+
+    @Test("A connection no longer listed is given no store, though its key is still kept: a legacy one, with no session of its own, too")
+    func aConnectionNoLongerListedIsGivenNoStore() throws {
+        let world = try makeWorld()
+        defer { remove(world) }
+        try world.store.addConnection(InstallationConnection(
+            id: "old-org", connId: "c-old", kind: .organisation, displayName: "Old",
+            serverOriginOrRelayURL: "https://old.example.net", installationSessionID: nil
+        ))
+        #expect(try world.store.offlineStore(forConnectionId: "old-org") != nil, "its key is kept")
+        #expect(!OfflineStoreOfSession(store: world.store, connectionId: "old-org").isReplaced, "listed as it is, it stands")
+
+        // The list is started over, as when it cannot be read at a launch; the Keychain keeps the key.
+        let listless = try InstallationStore(
+            keychain: world.keychain, rootDirectory: world.root.appendingPathComponent("elsewhere", isDirectory: true)
+        )
+        #expect(try listless.offlineStore(forConnectionId: "old-org", underSession: nil) == nil, "nothing is opened for what is no longer an installation")
+        #expect(OfflineStoreOfSession(store: listless, connectionId: "old-org").isReplaced, "and what was made under it says so")
+    }
+
+    @Test("An answer whose proof is asked under a sign-in that is replaced meanwhile is queued nowhere")
+    func anAnswerIsQueuedNowhereOnceItsSignInIsReplaced() async throws {
+        let world = try World.make()
+        defer { world.cleanup() }
+        _ = try await world.signIn(through: world.session())
+        let chat = ChatServer()
+        chat.inbox = [stepUpApproval("i-1")]
+        // The proof waits, as the system's prompt does while the person answers it.
+        let held = ChatGate()
+        let signer = BiometricStepUpSigner(provider: InMemoryStepUpKeyProvider(keyId: "iphone-15.stepup", biometricGate: { _ in await held.wait() }))
+        let old = InboxFlow(
+            connectionId: World.installation.id, store: world.store,
+            transportProvider: { chat as any APITransport }, deviceId: { "dev_1" }, signer: signer
+        )
+        await old.load()
+        let item = try #require(old.items.first)
+
+        let answering = Task { await old.allow(item, scope: .once, prompt: "Allow") }
+        try await held.waitUntilArrived(within: .seconds(5))
+        try replaceSession(of: world, asAnotherPerson: false)
+        await held.release()
+
+        #expect(await answering.value == .notAllowedHere)
+        let offline = try world.store.offlineStore(forConnectionId: World.installation.id)
+        #expect(try offline.pendingOutboundActions().isEmpty, "the proof was for a sign-in that was replaced: nothing is queued for the one that stands")
+    }
+
+    @Test("An inbox under a sign-in that was replaced asks the person for no proof")
+    func aStaleInboxAsksForNoProof() async throws {
+        let world = try World.make()
+        defer { world.cleanup() }
+        _ = try await world.signIn(through: world.session())
+        let chat = ChatServer()
+        chat.inbox = [stepUpApproval("i-1")]
+        let asks = ProofAsks()
+        let signer = BiometricStepUpSigner(provider: InMemoryStepUpKeyProvider(keyId: "iphone-15.stepup", biometricGate: { _ in asks.note() }))
+        let old = InboxFlow(
+            connectionId: World.installation.id, store: world.store,
+            transportProvider: { chat as any APITransport }, deviceId: { "dev_1" }, signer: signer
+        )
+        await old.load()
+        let item = try #require(old.items.first)
+        try replaceSession(of: world, asAnotherPerson: false)
+
+        #expect(await old.allow(item, scope: .once, prompt: "Allow") == .notAllowedHere)
+        #expect(asks.times == 0, "nothing is asked of the person for a sign-in that was replaced")
     }
 
     @Test("A conversation opened under a sign-in that was replaced queues nothing into the replacement, and says why")
@@ -544,6 +633,56 @@ struct UnreadableKeychainTests {
         let failed = try #require(relaunched.pending.first)
         #expect(relaunched.letGo(of: failed.id))
         #expect(makeFlow(store: try relaunchedStore(world), over: world.server).pending.isEmpty, "nor found again")
+    }
+
+    @Test("Read while what was kept could not be read, a conversation is not said changed again once it can be")
+    func readBeforeRestoredStaysRead() async throws {
+        let world = try makeWorld()
+        defer { remove(world) }
+        let first = makeListFlow(world)
+        await first.load()
+        first.apply(change(1, .conversation, id: "c-1"))
+        #expect(first.changed == ["c-1"])
+
+        // Relaunched while the Keychain answers nothing. Over a line that asks no credential, the
+        // list is read and the conversation opened: that cannot be written down just now.
+        world.keychain.isUnreadable = true
+        let relaunched = makeListFlow(store: try relaunchedStore(world), over: world.server)
+        await relaunched.load()
+        relaunched.markRead("c-1")
+
+        world.keychain.isUnreadable = false
+        await relaunched.load()
+        #expect(relaunched.changed.isEmpty, "read is read, whatever was kept says")
+        let keptChanged = try offline(world).value([String].self, table: "conversations", key: "changed") ?? []
+        #expect(keptChanged.isEmpty, "and what is kept says so too")
+    }
+
+    @Test("Cleared while what was kept could not be read, where a conversation was opened does not come back with it")
+    func clearedBeforeRestoredStaysCleared() async throws {
+        let world = try makeWorld()
+        defer { remove(world) }
+        let first = makeListFlow(world)
+        world.server.conversations = [conversation(id: "c-1")]
+        await first.load()
+        let opened = try #require(first.conversations.first)
+        first.markOpened(opened)
+
+        // Relaunched while the Keychain answers nothing; the conversation is deleted meanwhile.
+        world.keychain.isUnreadable = true
+        let relaunched = makeListFlow(store: try relaunchedStore(world), over: world.server)
+        await relaunched.load()
+        relaunched.apply(ChangeRecord(
+            seq: 2, at: "2026-12-01T11:00:00Z", type: .known(.conversation), id: "c-1", op: .known(.delete)
+        ))
+        #expect(relaunched.openedAt["c-1"] == nil)
+
+        // Back with more in it; the Keychain answers again.
+        world.server.conversations = [later("c-1")]
+        world.keychain.isUnreadable = false
+        await relaunched.load()
+        let back = try #require(relaunched.conversations.first)
+        #expect(!relaunched.hasNews(back), "a conversation this phone has no record of counts from where it stands now")
     }
 
     @Test("Read late, where each conversation was opened does not unmark what was opened since: a conversation opened meanwhile, away when it is read, is news when it is back with more")

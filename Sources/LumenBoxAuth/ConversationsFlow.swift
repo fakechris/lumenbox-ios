@@ -108,6 +108,10 @@ public final class ConversationsFlow {
     private var resetCount = 0
     /// Whether persisted `durableSeq` and `changed` markers have been restored for this flow.
     private var restoredPosition = false
+    /// Read, and deleted, while what was kept could not be read (`INV-2994`): what was kept says
+    /// nothing of them once it can be read again.
+    private var readBeforeRestored: Set<String> = []
+    private var clearedBeforeRestored: Set<String> = []
 
     public let connectionId: String
     /// This flow's store, under the session the flow was made in (`INV-2994`): of none once
@@ -359,6 +363,7 @@ public final class ConversationsFlow {
                 conversations.removeAll { $0.id == change.id }
                 changedUpdated = changed.remove(change.id) != nil
                 openedAt[change.id] = nil
+                if !restoredPosition { clearedBeforeRestored.insert(change.id) }
                 keepOpened()
                 remember()
             } else {
@@ -591,6 +596,8 @@ public final class ConversationsFlow {
 
     /// Read now: nothing is new in it any more.
     public func markRead(_ conversationId: String) {
+        // Read before what was kept could be read: it stays read, whatever was kept says.
+        if !restoredPosition { readBeforeRestored.insert(conversationId) }
         if changed.remove(conversationId) != nil {
             keepChanged()
         }
@@ -687,10 +694,19 @@ public final class ConversationsFlow {
         if let savedChanged = try? offline.value([String].self, table: "conversations", key: "changed") {
             changed.formUnion(savedChanged)
         }
+        // Read late: what was read, and what was cleared, meanwhile stays so.
+        changed.subtract(readBeforeRestored)
         if let savedOpened = try? offline.value([String: String].self, table: "conversations", key: "opened") {
-            // Read late, what was marked as opened since is not unmarked.
-            for (id, at) in savedOpened where openedAt[id] == nil { openedAt[id] = at }
+            // What was marked as opened since is not unmarked.
+            for (id, at) in savedOpened where openedAt[id] == nil && !clearedBeforeRestored.contains(id) { openedAt[id] = at }
         }
+        if !readBeforeRestored.isEmpty || !clearedBeforeRestored.isEmpty {
+            // What was kept could not be told of them when they happened: it is told now.
+            keepChanged()
+            keepOpened()
+        }
+        readBeforeRestored = []
+        clearedBeforeRestored = []
     }
 
     private func keepOpened() {

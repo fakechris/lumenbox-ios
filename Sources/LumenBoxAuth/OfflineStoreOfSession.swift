@@ -16,7 +16,7 @@ struct OfflineStoreOfSession {
     private let connectionId: String
     private let sessionID: UUID?
 
-    /// Under the session current now: the one what is made under it is made in.
+    /// Under the session that stands now.
     init(store: InstallationStore, connectionId: String) {
         self.store = store
         self.connectionId = connectionId
@@ -28,8 +28,10 @@ struct OfflineStoreOfSession {
         try store.offlineStore(forConnectionId: connectionId, underSession: sessionID)
     }
 
-    /// Whether another session of the installation stands now, and this is of one that was.
+    /// Whether another session of the installation stands now, and this is of one that was — or
+    /// the installation is no longer listed at all.
     var isReplaced: Bool {
-        store.connection(byId: connectionId)?.installationSessionID != sessionID
+        guard let current = store.connection(byId: connectionId) else { return true }
+        return current.installationSessionID != sessionID
     }
 }
