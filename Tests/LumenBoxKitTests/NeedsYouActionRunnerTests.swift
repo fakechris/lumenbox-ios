@@ -14,11 +14,15 @@ import Testing
 struct NeedsYouActionRunnerTests {
     /// The installation, as the tests script it: what waits, and how it answers the list and an approval.
     private final class Server: APITransport, @unchecked Sendable {
-        enum List { case page, notSent, refused(Int, String), stall }
+        enum List { case page, notSent, refused(Int, String), held }
         enum Answer { case taken, notSent, refused(Int, String) }
 
         private let lock = NSLock()
         private var log: [TransportRequest] = []
+        private var readStarted = false
+        private var readStartedWaiter: CheckedContinuation<Void, Never>?
+        private var readHold: CheckedContinuation<Void, Never>?
+        private var readReleased = false
         var items: [InboxItem] = []
         var nextCursor: String? = nil
         var listAnswers: List = .page
@@ -26,6 +30,48 @@ struct NeedsYouActionRunnerTests {
 
         var approvals: [TransportRequest] { lock.withLock { log.filter { $0.method == "POST" } } }
         var reads: [TransportRequest] { lock.withLock { log.filter { $0.method == "GET" } } }
+
+        func waitUntilReadStarted() async {
+            await withCheckedContinuation { continuation in
+                let already = lock.withLock { () -> Bool in
+                    if readStarted { return true }
+                    readStartedWaiter = continuation
+                    return false
+                }
+                if already { continuation.resume() }
+            }
+        }
+
+        private func markReadStarted() {
+            let waiter: CheckedContinuation<Void, Never>? = lock.withLock {
+                readStarted = true
+                let w = readStartedWaiter
+                readStartedWaiter = nil
+                return w
+            }
+            waiter?.resume()
+        }
+
+        func releaseRead() {
+            let continuation: CheckedContinuation<Void, Never>? = lock.withLock {
+                readReleased = true
+                let held = readHold
+                readHold = nil
+                return held
+            }
+            continuation?.resume()
+        }
+
+        private func waitForReadRelease() async {
+            await withCheckedContinuation { continuation in
+                let resumeNow = lock.withLock { () -> Bool in
+                    if readReleased { return true }
+                    readHold = continuation
+                    return false
+                }
+                if resumeNow { continuation.resume() }
+            }
+        }
 
         func send(_ request: TransportRequest) async throws -> TransportResponse {
             lock.withLock { log.append(request) }
@@ -35,8 +81,11 @@ struct NeedsYouActionRunnerTests {
                     return TransportResponse(statusCode: 200, body: try JSONEncoder().encode(InboxPage(items: items, nextCursor: nextCursor)))
                 case .notSent: throw URLError(.notConnectedToInternet)
                 case .refused(let status, let code): return try refused(status, code)
-                case .stall:
-                    try await Task.sleep(for: .seconds(10))
+                case .held:
+                    // Uninterruptible wait: returns a ready page only when the test releases it,
+                    // proving cancellation after the deadline stops any follow-on answer/enqueue.
+                    markReadStarted()
+                    await waitForReadRelease()
                     return TransportResponse(statusCode: 200, body: try JSONEncoder().encode(InboxPage(items: items, nextCursor: nil)))
                 }
             }
@@ -199,18 +248,95 @@ struct NeedsYouActionRunnerTests {
         #expect(world.flow.lastAnswerProblem == InboxFlow.AnswerProblem(itemId: "approval:7", problem: .accessRemoved))
     }
 
-    @Test("Exceeding the background deadline ends in a visible timeout failure, never silently")
+    @Test("Exceeding the background deadline ends in a visible timeout failure and never enqueues a decision if the read completes late")
     func timeoutIsVisibleFailure() async throws {
+        // 1. Real deadline expiry records the offline problem and returns .timedOut.
+        let expiring = try makeWorld()
+        defer {
+            expiring.server.releaseRead()
+            try? FileManager.default.removeItem(at: expiring.root)
+        }
+        expiring.server.items = [approval()]
+        expiring.server.listAnswers = .held
+        let timedOut = await run(.allowOnce, in: expiring, timeout: .milliseconds(30))
+        #expect(timedOut == .timedOut)
+        #expect(!timedOut.goesUnsaid)
+        #expect(expiring.flow.lastAnswerProblem == InboxFlow.AnswerProblem(itemId: "approval:7", problem: .offline))
+
+        // 2. Deterministically cancel while GET /inbox is in flight, then release GET /inbox to
+        // return a ready page: the cancelled operation must not proceed to answer or enqueue.
+        let world = try makeWorld()
+        defer {
+            world.server.releaseRead()
+            try? FileManager.default.removeItem(at: world.root)
+        }
+        world.server.items = [approval()]
+        world.server.listAnswers = .held
+        world.server.approvalsAreAnswered = .notSent
+
+        let running = Task { @MainActor in
+            await run(.allowOnce, in: world, timeout: .seconds(10))
+        }
+        await world.server.waitUntilReadStarted()
+        running.cancel()
+        let outcome = await running.value
+        #expect(outcome == .timedOut)
+        #expect(world.server.reads.count == 1, "GET /inbox was in flight when cancelled")
+        #expect(world.flow.lastAnswerProblem == InboxFlow.AnswerProblem(itemId: "approval:7", problem: .offline))
+
+        world.server.releaseRead()
+        for _ in 0..<20 {
+            await Task.yield()
+            try await Task.sleep(for: .milliseconds(5))
+        }
+        #expect(world.server.approvals.isEmpty, "a timed-out action must not post after deadline")
+        #expect(world.flow.queued == 0, "a timed-out action must not enqueue a decision after deadline")
+    }
+
+    @Test("A cancelled InboxFlow.allow call never enqueues a decision into the outbound queue")
+    func cancelledAllowNeverEnqueues() async throws {
+        let world = try makeWorld()
+        defer { try? FileManager.default.removeItem(at: world.root) }
+        let item = approval()
+        world.server.items = [item]
+        world.server.approvalsAreAnswered = .notSent
+        await world.flow.load()
+
+        let task = Task { @MainActor in
+            withUnsafeCurrentTask { $0?.cancel() }
+            return await world.flow.allow(item, scope: .once, prompt: "Allow this action")
+        }
+        let problem = await task.value
+        #expect(problem == .offline)
+        #expect(world.server.approvals.isEmpty)
+        #expect(world.flow.queued == 0)
+    }
+
+    @Test("A successful fresh reload clears a recovered read failure, while preserving an answer refusal on the same item")
+    func reloadClearsRecoveredReadFailureOnly() async throws {
         let world = try makeWorld()
         defer { try? FileManager.default.removeItem(at: world.root) }
         world.server.items = [approval()]
-        world.server.listAnswers = .stall
-
-        let outcome = await run(.allowOnce, in: world, timeout: .milliseconds(40))
-        #expect(outcome == .timedOut)
-        #expect(!outcome.goesUnsaid)
-        #expect(world.server.approvals.isEmpty)
+        world.server.listAnswers = .notSent
+        #expect(await run(.allowOnce, in: world) == .unreadable(.offline))
         #expect(world.flow.lastAnswerProblem == InboxFlow.AnswerProblem(itemId: "approval:7", problem: .offline))
+
+        // Tapping "Try again" reloads cleanly: the stale read error clears even though the item remains.
+        world.server.listAnswers = .page
+        await world.flow.load()
+        #expect(world.flow.items.count == 1)
+        #expect(world.flow.lastAnswerProblem == nil)
+
+        // By contrast, a real server refusal on the item stays visible across a reload while the item remains.
+        world.server.approvalsAreAnswered = .refused(409, "conflict")
+        let refused = await run(.allowOnce, in: world)
+        guard case .refusedByServer = refused else {
+            Issue.record("expected refusedByServer, got \(refused)")
+            return
+        }
+        #expect(world.flow.lastAnswerProblem != nil)
+        await world.flow.load()
+        #expect(world.flow.lastAnswerProblem != nil, "server refusal stays visible until answered again or item leaves")
     }
 
     @Test("Signed in again since the banner was delivered: nothing is asked of the installation at all")
@@ -240,6 +366,8 @@ struct NeedsYouActionRunnerTests {
         #expect(await run(.allowOnce, in: world) == .keptToGo)
         #expect(world.flow.lastAnswerWaits)
         #expect(world.flow.queued == 1)
+        #expect(world.flow.lastBannerReceipt?.item.id == "approval:7")
+        #expect(world.flow.lastBannerReceipt?.yetToGo == true, "pending receipt says not sent yet")
         let first = try #require(world.server.approvals.first?.idempotencyKey)
 
         // The installation is reached again: the same answer goes again, under the same key.

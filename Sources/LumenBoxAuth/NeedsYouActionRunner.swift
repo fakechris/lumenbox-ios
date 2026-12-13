@@ -219,7 +219,9 @@ public enum NeedsYouActionRunner {
         // The app's own lock is on: nothing is decided in the background behind it.
         guard !appLocked else { return .needsTheApp }
         if let prepare { await prepare() }
+        guard !Task.isCancelled else { return .timedOut }
         await inbox.load()
+        guard !Task.isCancelled else { return .timedOut }
         // Only a list read now: one kept from before says nothing of what the item offers now.
         guard inbox.readOnLatestLoading, case .ready = inbox.phase else {
             let problem = inbox.lastReadProblem ?? .offline
@@ -237,13 +239,17 @@ public enum NeedsYouActionRunner {
             return .noLongerWaits
         }
         guard action.decision(on: item) != .open else { return .needsTheApp }
+        guard !Task.isCancelled else { return .timedOut }
         if let problem = await answer(item) {
             if case .refused("step-up-required", _, _) = problem { return .needsTheApp }
             return .refusedByServer(problem)
         }
-        if inbox.lastAnswerWaits { return .keptToGo }
         let decided: NeedDockState.Answer = action == .deny ? .refused : .allowed(.once)
-        inbox.noteBannerReceipt(item: item, answer: decided, now: now())
+        if inbox.lastAnswerWaits {
+            inbox.noteBannerReceipt(item: item, answer: decided, yetToGo: true, now: now())
+            return .keptToGo
+        }
+        inbox.noteBannerReceipt(item: item, answer: decided, yetToGo: false, now: now())
         return action == .deny ? .refused : .allowed
     }
 }

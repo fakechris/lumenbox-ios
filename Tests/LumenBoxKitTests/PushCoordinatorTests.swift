@@ -283,6 +283,52 @@ struct PushCoordinatorTests {
         #expect(reopened.connection(byId: legacy.id)?.redactLockScreenNotifications == false, "migration never overrides a later opt-out")
     }
 
+    @Test func lockScreenRedactionMigrationFailureThrowsInsteadOfExposingLegacyFalse() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer {
+            try? FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: root.path)
+            try? FileManager.default.removeItem(at: root)
+        }
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        let legacy = InstallationConnection(
+            id: "org-readonly",
+            connId: "c_readonly_1",
+            kind: .organisation,
+            displayName: "Readonly org",
+            serverOriginOrRelayURL: "https://readonly.example",
+            redactLockScreenNotifications: false
+        )
+        try JSONEncoder().encode([legacy.id: legacy]).write(to: root.appendingPathComponent("installations.json"))
+        // Make the directory read-only so migration cannot rewrite the list or lock file.
+        try FileManager.default.setAttributes([.posixPermissions: 0o555], ofItemAtPath: root.path)
+
+        #expect(throws: Error.self) {
+            _ = try InstallationStore(keychain: InMemoryKeychainStore(), rootDirectory: root)
+        }
+    }
+
+    @Test func corruptIndexRecoveryMarksMigrationCompleteSoLaterOptOutPersists() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        try Data("{not valid json".utf8).write(to: root.appendingPathComponent("installations.json"))
+
+        let keychain = InMemoryKeychainStore()
+        let store = try InstallationStore(keychain: keychain, rootDirectory: root)
+        let connection = InstallationConnection(
+            id: "org-post-corrupt",
+            connId: "c_post_corrupt_1",
+            kind: .organisation,
+            displayName: "Post corrupt",
+            serverOriginOrRelayURL: "https://post-corrupt.example"
+        )
+        try store.addConnection(connection)
+        try store.setLockScreenRedaction(false, forConnectionId: connection.id)
+
+        let reopened = try InstallationStore(keychain: keychain, rootDirectory: root)
+        #expect(reopened.connection(byId: connection.id)?.redactLockScreenNotifications == false, "opt-out after corrupt recovery must persist")
+    }
+
     @Test func apnsRegistrationExchangesAndCachesGatewayCapability() async throws {
         let capability = "LumenPushToken[AbCdEfGhIjKlMnOpQrSt12]"
         let response = try JSONEncoder().encode(GatewayResponse(pushToken: capability))

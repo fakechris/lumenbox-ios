@@ -256,16 +256,16 @@ public final class InstallationStore: @unchecked Sendable {
         listLockFileURL = rootDirectory.appendingPathComponent("installations.lock")
         redactionDefaultMarkerURL = rootDirectory.appendingPathComponent("redaction-default.v1")
         try FileManager.default.createDirectory(at: rootDirectory, withIntermediateDirectories: true)
-        migrateRedactionDefaultIfNeeded()
+        try migrateRedactionDefaultIfNeeded()
         // A list that cannot be read is started over.
         if let data = try? Data(contentsOf: listFileURL) {
             connections = (try? JSONDecoder().decode([String: InstallationConnection].self, from: data)) ?? [:]
         }
     }
 
-    private func migrateRedactionDefaultIfNeeded() {
+    private func migrateRedactionDefaultIfNeeded() throws {
         guard !FileManager.default.fileExists(atPath: redactionDefaultMarkerURL.path) else { return }
-        _ = try? InstallationListFileLock.withLock(at: listLockFileURL) {
+        try InstallationListFileLock.withLock(at: listLockFileURL) {
             guard !FileManager.default.fileExists(atPath: redactionDefaultMarkerURL.path) else { return }
             guard FileManager.default.fileExists(atPath: listFileURL.path) else {
                 try Data().write(to: redactionDefaultMarkerURL, options: .atomic)
@@ -317,6 +317,10 @@ public final class InstallationStore: @unchecked Sendable {
                 throw InstallationStoreError.installationIndexUnavailable
             }
             try FileManager.default.removeItem(at: listFileURL)
+            // Corrupt index recovered: mark the migration boundary complete so later opt-outs stay.
+            if !FileManager.default.fileExists(atPath: redactionDefaultMarkerURL.path) {
+                try Data().write(to: redactionDefaultMarkerURL, options: .atomic)
+            }
             connections = [:]
             return true
         }

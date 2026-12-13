@@ -333,26 +333,36 @@ struct NeedsYouScreen: View {
     }
 
     /// An installation that could not be asked says so where its items would be; the others still
-    /// show. One installation alone is said over the whole list instead.
+    /// show. One installation alone with an empty cache is said over the whole list instead; when
+    /// cached items keep the phase ready, its read failure (e.g. expired credentials) still surfaces
+    /// recovery controls here (`INV-2699`).
     @ViewBuilder
     private var failures: some View {
-        if one == nil {
-            ForEach(sources.filter { $0.flow.phase.failure != nil }) { source in
-                Section(source.installation.displayName) {
-                    if let failure = source.flow.phase.failure {
-                        failure.message
-                        if failure.needsSignInAgain,
-                           source.installation.kind == .organisation,
-                           let signInAgain {
-                            Button("Sign in again") {
-                                signInAgain(source.installation.serverOriginOrRelayURL)
-                            }
+        ForEach(sources.filter { failureToShow(for: $0) != nil }) { source in
+            if let failure = failureToShow(for: source) {
+                Section {
+                    failure.message
+                    if failure.needsSignInAgain,
+                       source.installation.kind == .organisation,
+                       let signInAgain {
+                        Button("Sign in again") {
+                            signInAgain(source.installation.serverOriginOrRelayURL)
                         }
-                        Button("Try again") { Task { await source.flow.load() } }
                     }
+                    Button("Try again") { Task { await source.flow.load() } }
+                } header: {
+                    if one == nil { Text(source.installation.displayName) }
                 }
             }
         }
+    }
+
+    private func failureToShow(for source: NeedsYouSource) -> InstallationProblem? {
+        if one != nil {
+            guard !box.entries.isEmpty else { return nil }
+            return source.flow.lastReadProblem
+        }
+        return source.flow.phase.failure ?? source.flow.lastReadProblem
     }
 
     @ViewBuilder

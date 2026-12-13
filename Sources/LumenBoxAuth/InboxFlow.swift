@@ -76,6 +76,10 @@ public final class InboxFlow {
     /// where the card stood if the agent's conversation is opened right after and nothing else of
     /// that agent waits.
     public private(set) var lastBannerReceipt: NeedDockState.Receipt?
+    /// Whether `lastAnswerProblem` came from a failed read before an answer was submitted
+    /// (`noteAnswerProblem`), so a subsequent successful fresh read clears it while preserving
+    /// unrelated server refusals.
+    private var lastProblemWasFromRead = false
     /// Which reading of the list stands (`load()`): a page asked for by an earlier one is dropped.
     private var generation = 0
     /// What waits here as it was last written down, for `onCountChange`: told only when the number moves.
@@ -188,9 +192,10 @@ public final class InboxFlow {
             readOnLatestLoading = true
             remember()
             if readsBehindFirstPage { await readBehindFirstPage(asked) }
-            if asked == generation, nextCursor == nil, let failure = lastAnswerProblem,
-               !items.contains(where: { $0.id == failure.itemId }) {
+            if asked == generation, let failure = lastAnswerProblem,
+               lastProblemWasFromRead || (nextCursor == nil && !items.contains(where: { $0.id == failure.itemId })) {
                 lastAnswerProblem = nil
+                lastProblemWasFromRead = false
             }
             if asked == generation, let receipt = lastBannerReceipt,
                items.contains(where: { $0.agentId == receipt.item.agentId }) {
@@ -628,11 +633,13 @@ public final class InboxFlow {
         let payload: Data
         do {
             payload = try await body()
+            guard !Task.isCancelled else { return .offline }
             guard !sessionStore.isReplaced else { return failed(item, .notAllowedHere) }
             guard let taken = try? sessionStore.offline() else {
                 return failed(item, .unexpected)
             }
             offline = taken
+            guard !Task.isCancelled else { return .offline }
             _ = try offline.enqueueOutboundAction(OutboundActionDraft(
                 idempotencyKey: idempotencyKey,
                 clientMessageId: clientMessageId,
@@ -715,20 +722,27 @@ public final class InboxFlow {
 
     /// Records why an answer made from a notification banner could not even reach the server
     /// (`INV-2699`), so tapping the failure notice opens the item's dock card with why and how to
-    /// recover.
+    /// recover. Cleared automatically on the next successful fresh read.
     public func noteAnswerProblem(_ problem: Problem, for itemId: String) {
         lastAnswerProblem = AnswerProblem(itemId: itemId, problem: problem)
+        lastProblemWasFromRead = true
     }
 
-    /// Records the receipt of an answer taken from a notification banner (`INV-2699`), so an open
-    /// conversation of the same agent shows its one-line receipt where the card stood.
-    public func noteBannerReceipt(item: InboxItem, answer: NeedDockState.Answer, now: Date) {
-        let ack = lastOutcome.flatMap { NeedDock.acknowledges($0, item) ? $0 : nil }
+    /// Records the receipt of an answer taken (or kept to go) from a notification banner
+    /// (`INV-2699`), so an open conversation of the same agent shows its one-line receipt where
+    /// the card stood.
+    public func noteBannerReceipt(
+        item: InboxItem,
+        answer: NeedDockState.Answer,
+        yetToGo: Bool = false,
+        now: Date
+    ) {
+        let ack = yetToGo ? nil : lastOutcome.flatMap { NeedDock.acknowledges($0, item) ? $0 : nil }
         lastBannerReceipt = NeedDockState.Receipt(
             item: item,
             answer: answer,
             at: ack.flatMap { APITime.parse($0.at) } ?? now,
-            yetToGo: ack == nil
+            yetToGo: yetToGo || ack == nil
         )
     }
 
@@ -736,6 +750,7 @@ public final class InboxFlow {
     private func done(_ item: InboxItem, _ outcome: DecisionAck?) {
         items.removeAll { $0.id == item.id }
         lastAnswerProblem = nil
+        lastProblemWasFromRead = false
         if let receipt = lastBannerReceipt, receipt.item.agentId == item.agentId {
             lastBannerReceipt = nil
         }
@@ -764,6 +779,7 @@ public final class InboxFlow {
             remember()
         }
         lastAnswerProblem = AnswerProblem(itemId: itemId, problem: problem)
+        lastProblemWasFromRead = false
     }
 
     /// Writes the list down, with the count the list of installations shows, and counts what waits.
