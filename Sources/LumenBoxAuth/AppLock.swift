@@ -16,14 +16,10 @@ public final class AppLock {
         case asking
     }
 
-    public static let defaultsKey = "appLock.enabled"
+    nonisolated public static let defaultsKey = "appLock.enabled"
 
     public private(set) var state: State = .open
     public private(set) var enabled: Bool
-    /// Counts the coverings: the app going to the back, a prompt dismissed, and the lock turned
-    /// on. A decision waiting behind the cover (`waiting(since:)`) belongs to one covering, and
-    /// is dropped by the next.
-    public private(set) var coverings = 0
     /// Whether the app asks when it next comes to the front: so after the launch, and after each
     /// time it left the front — not after a prompt the app itself raised, for one dismissed would
     /// raise another the moment the app was in front again.
@@ -34,13 +30,28 @@ public final class AppLock {
     private var attempt = 0
 
     private let defaults: UserDefaults
+    /// Optional App Group defaults mirrored so the notification service extension knows whether
+    /// the app's own lock is on and omits quick-action buttons while it is (`INV-2699`).
+    private let mirror: UserDefaults?
     private let authenticate: @Sendable (_ reason: String) async throws -> Void
 
+    /// Whether the app's own lock is recorded as enabled in `defaults` (either the app's standard
+    /// defaults or the App Group mirror read by the notification service extension, `INV-2699`).
+    nonisolated public static func isEnabled(in defaults: UserDefaults) -> Bool {
+        defaults.bool(forKey: defaultsKey)
+    }
+
     /// Covered from the first frame when it is on: the app has not been to the front yet.
-    public init(defaults: UserDefaults, authenticate: @escaping @Sendable (_ reason: String) async throws -> Void) {
+    public init(
+        defaults: UserDefaults,
+        mirror: UserDefaults? = nil,
+        authenticate: @escaping @Sendable (_ reason: String) async throws -> Void
+    ) {
         self.defaults = defaults
+        self.mirror = mirror
         self.authenticate = authenticate
         enabled = defaults.bool(forKey: Self.defaultsKey)
+        mirror?.set(enabled, forKey: Self.defaultsKey)
         if enabled { state = .locked }
     }
 
@@ -50,9 +61,9 @@ public final class AppLock {
         attempt += 1
         enabled = on
         defaults.set(on, forKey: Self.defaultsKey)
+        mirror?.set(on, forKey: Self.defaultsKey)
         state = on ? .locked : .open
         asksOnFront = on
-        if on { coverings += 1 }
     }
 
     /// The app came to the front: ask at once when it is covered and this is a coming from
@@ -69,7 +80,6 @@ public final class AppLock {
     public func wentToBack() {
         guard enabled else { return }
         attempt += 1
-        coverings += 1
         state = .locked
         asksOnFront = true
     }
@@ -88,30 +98,6 @@ public final class AppLock {
         } catch {
             guard asking == attempt else { return }
             state = .locked
-            coverings += 1
         }
-    }
-}
-
-public extension AppLock {
-    /// What a decision that waits for this lock does, as the lock stands now — a decision asked
-    /// for from a notification's button (`INV-2283`), which is made where the person sees it,
-    /// never behind the cover.
-    enum Waiting: Equatable, Sendable {
-        /// Still covered: it waits.
-        case waits
-        /// The person was recognised, or the lock is off: it is decided now.
-        case go
-        /// The app was covered again since the tap — it left the front, or the prompt was
-        /// dismissed — and the tap is dropped: a decision made at a later unlock, unasked for
-        /// since, is not what was tapped.
-        case drop
-    }
-
-    /// For a decision that began to wait when the lock's coverings stood at `covering`.
-    func waiting(since covering: Int) -> Waiting {
-        guard enabled else { return .go }
-        guard state == .open else { return covering == coverings ? .waits : .drop }
-        return covering == coverings ? .go : .drop
     }
 }

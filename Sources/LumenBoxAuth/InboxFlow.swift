@@ -61,6 +61,21 @@ public final class InboxFlow {
     public private(set) var lastOutcome: DecisionAck?
     /// Answers made on this phone that the server has not taken yet.
     public private(set) var queued: Int = 0
+    /// Whether the list as it stands was read from the installation on its latest reading (`load()`):
+    /// a reading that could not reach it leaves what was read before standing, and says so here. An
+    /// answer made from a notification is made on a list read now, never on one kept
+    /// (`NeedsYouActionRunner`, `INV-2699`).
+    public private(set) var readOnLatestLoading = false
+    /// Why the latest reading did not go through, when it did not: said where a list kept from before
+    /// still stands and the phase cannot say it (`INV-2699`).
+    public private(set) var lastReadProblem: Problem?
+    /// Whether the answer made last waits to go — it did not reach the installation, and is kept under
+    /// its key — rather than having been taken (`INV-2699`).
+    public private(set) var lastAnswerWaits = false
+    /// The last answer made from a notification banner (`INV-2699`): shown as a one-line receipt
+    /// where the card stood if the agent's conversation is opened right after and nothing else of
+    /// that agent waits.
+    public private(set) var lastBannerReceipt: NeedDockState.Receipt?
     /// Which reading of the list stands (`load()`): a page asked for by an earlier one is dropped.
     private var generation = 0
     /// What waits here as it was last written down, for `onCountChange`: told only when the number moves.
@@ -144,17 +159,25 @@ public final class InboxFlow {
         generation += 1
         retiredInReading.removeAll()
         let asked = generation
+        readOnLatestLoading = false
+        lastReadProblem = nil
         if items.isEmpty {
             items = cachedItems()
             phase = items.isEmpty ? .loading : .ready
         }
         await flushQueued()
         guard asked == generation else { return }
-        guard let transport = try? await transportProvider() else {
+        let transport: any APITransport
+        do {
+            transport = try await transportProvider()
+        } catch {
             guard asked == generation else { return }
-            if items.isEmpty { phase = .failed(.offline) }
+            let problem = InstallationProblem.of(error)
+            lastReadProblem = problem
+            failedRead(problem)
             return
         }
+        guard asked == generation else { return }
         do {
             let page = try JSONDecoder().decode(InboxPage.self, from: try await get("/api/v1/inbox", over: transport))
             guard asked == generation else { return }
@@ -162,18 +185,26 @@ public final class InboxFlow {
             items = page.items.filter { !waiting.contains($0.id) }
             nextCursor = page.nextCursor
             phase = .ready
+            readOnLatestLoading = true
             remember()
             if readsBehindFirstPage { await readBehindFirstPage(asked) }
             if asked == generation, nextCursor == nil, let failure = lastAnswerProblem,
                !items.contains(where: { $0.id == failure.itemId }) {
                 lastAnswerProblem = nil
             }
+            if asked == generation, let receipt = lastBannerReceipt,
+               items.contains(where: { $0.agentId == receipt.item.agentId }) {
+                lastBannerReceipt = nil
+            }
         } catch let problem as Problem {
             guard asked == generation else { return }
+            lastReadProblem = problem
             failedRead(problem)
         } catch {
             guard asked == generation else { return }
-            failedRead(InstallationProblem.of(error))
+            let problem = InstallationProblem.of(error)
+            lastReadProblem = problem
+            failedRead(problem)
         }
     }
 
@@ -583,6 +614,7 @@ public final class InboxFlow {
         guard answering == nil else { return failed(item, .busy) }
         answering = item.id
         lastAnswerProblem = nil
+        lastAnswerWaits = false
         defer { answering = nil }
         // Of a sign-in that was replaced: nothing is asked of the person for it (`INV-2994`).
         guard !sessionStore.isReplaced else { return failed(item, .notAllowedHere) }
@@ -616,7 +648,7 @@ public final class InboxFlow {
             return failed(item, .unexpected)
         }
         guard let transport = try? await transportProvider() else {
-            done(item, nil)
+            keptToGo(item)
             return nil
         }
         do {
@@ -632,10 +664,10 @@ public final class InboxFlow {
             done(item, outcome)
         } catch let problem as Problem {
             if InstallationProblem.isFinal(problem) { return failed(item, problem) }
-            done(item, nil)
+            keptToGo(item)
         } catch {
             // Not sent, or not understood: it waits here, under the same key.
-            done(item, nil)
+            keptToGo(item)
         }
         return nil
     }
@@ -681,16 +713,44 @@ public final class InboxFlow {
         if items.isEmpty { phase = .failed(problem) }
     }
 
+    /// Records why an answer made from a notification banner could not even reach the server
+    /// (`INV-2699`), so tapping the failure notice opens the item's dock card with why and how to
+    /// recover.
+    public func noteAnswerProblem(_ problem: Problem, for itemId: String) {
+        lastAnswerProblem = AnswerProblem(itemId: itemId, problem: problem)
+    }
+
+    /// Records the receipt of an answer taken from a notification banner (`INV-2699`), so an open
+    /// conversation of the same agent shows its one-line receipt where the card stood.
+    public func noteBannerReceipt(item: InboxItem, answer: NeedDockState.Answer, now: Date) {
+        let ack = lastOutcome.flatMap { NeedDock.acknowledges($0, item) ? $0 : nil }
+        lastBannerReceipt = NeedDockState.Receipt(
+            item: item,
+            answer: answer,
+            at: ack.flatMap { APITime.parse($0.at) } ?? now,
+            yetToGo: ack == nil
+        )
+    }
+
     /// The answer went through, or waits to: the item is answered on this phone.
     private func done(_ item: InboxItem, _ outcome: DecisionAck?) {
         items.removeAll { $0.id == item.id }
         lastAnswerProblem = nil
+        if let receipt = lastBannerReceipt, receipt.item.agentId == item.agentId {
+            lastBannerReceipt = nil
+        }
         if let outcome { lastOutcome = outcome }
         remember()
         onAnswered?(now())
     }
 
-    @discardableResult
+    /// The answer did not go through, and is kept to go under its key: the item is answered on this
+    /// phone all the same (`INV-2699`).
+    private func keptToGo(_ item: InboxItem) {
+        lastAnswerWaits = true
+        done(item, nil)
+    }
+
     private func failed(_ item: InboxItem, _ problem: Problem) -> Problem {
         failed(item.id, problem)
         return problem

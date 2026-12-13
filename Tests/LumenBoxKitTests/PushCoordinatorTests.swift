@@ -233,7 +233,7 @@ struct PushCoordinatorTests {
         #expect(PushConnectionSyncIdentity(connection) != PushConnectionSyncIdentity(replacement))
     }
 
-    @Test func lockScreenRedactionPersistsWithTheInstallation() throws {
+    @Test func lockScreenRedactionDefaultsOnAndPersistsUserEdits() throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: root) }
         let keychain = InMemoryKeychainStore()
@@ -245,13 +245,42 @@ struct PushCoordinatorTests {
             displayName: "Private org",
             serverOriginOrRelayURL: "https://private.example"
         )
+        #expect(connection.redactLockScreenNotifications == true, "lock-screen redaction defaults on (INV-2699)")
         try store.addConnection(connection)
-
-        try store.setLockScreenRedaction(true, forConnectionId: connection.id)
         #expect(store.connection(byId: connection.id)?.redactLockScreenNotifications == true)
 
+        try store.setLockScreenRedaction(false, forConnectionId: connection.id)
+        #expect(store.connection(byId: connection.id)?.redactLockScreenNotifications == false)
+        let reopenedOff = try InstallationStore(keychain: keychain, rootDirectory: root)
+        #expect(reopenedOff.connection(byId: connection.id)?.redactLockScreenNotifications == false, "an explicit opt-out persists")
+
+        try reopenedOff.setLockScreenRedaction(true, forConnectionId: connection.id)
+        let reopenedOn = try InstallationStore(keychain: keychain, rootDirectory: root)
+        #expect(reopenedOn.connection(byId: connection.id)?.redactLockScreenNotifications == true)
+    }
+
+    @Test func lockScreenRedactionMigrationTurnsLegacyInstallationsOnOnceAndRespectsLaterOptOut() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        // Simulate a pre-INV-2699 installations.json (explicit false, no migration marker yet).
+        let legacy = InstallationConnection(
+            id: "org-legacy",
+            connId: "c_legacy_1",
+            kind: .organisation,
+            displayName: "Legacy org",
+            serverOriginOrRelayURL: "https://legacy.example",
+            redactLockScreenNotifications: false
+        )
+        try JSONEncoder().encode([legacy.id: legacy]).write(to: root.appendingPathComponent("installations.json"))
+
+        let keychain = InMemoryKeychainStore()
+        let migrated = try InstallationStore(keychain: keychain, rootDirectory: root)
+        #expect(migrated.connection(byId: legacy.id)?.redactLockScreenNotifications == true, "upgraded installations turn redaction on once")
+
+        try migrated.setLockScreenRedaction(false, forConnectionId: legacy.id)
         let reopened = try InstallationStore(keychain: keychain, rootDirectory: root)
-        #expect(reopened.connection(byId: connection.id)?.redactLockScreenNotifications == true)
+        #expect(reopened.connection(byId: legacy.id)?.redactLockScreenNotifications == false, "migration never overrides a later opt-out")
     }
 
     @Test func apnsRegistrationExchangesAndCachesGatewayCapability() async throws {
@@ -426,22 +455,23 @@ struct PushCoordinatorTests {
             connId: "c_personal_1",
             kind: .personalMac,
             displayName: "Studio Mac",
-            serverOriginOrRelayURL: "wss://relay.example"
+            serverOriginOrRelayURL: "wss://relay.example",
+            redactLockScreenNotifications: false
         )
         let organisation = InstallationConnection(
             id: "organisation",
             connId: "c_organisation_1",
             kind: .organisation,
             displayName: "Org server",
-            serverOriginOrRelayURL: "https://org.example"
+            serverOriginOrRelayURL: "https://org.example",
+            redactLockScreenNotifications: false
         )
         let redacted = InstallationConnection(
             id: "redacted",
             connId: "c_redacted_1",
             kind: .organisation,
             displayName: "Private org",
-            serverOriginOrRelayURL: "https://private.example",
-            redactLockScreenNotifications: true
+            serverOriginOrRelayURL: "https://private.example"
         )
         try store.addConnection(personal)
         try store.addConnection(organisation)
@@ -449,10 +479,10 @@ struct PushCoordinatorTests {
 
         let summary = NotificationSummary(
             seq: 42,
-            itemId: "approval:42",
-            kind: .known(.approval),
-            title: "Approval needs you",
-            body: "Review the confidential request",
+            itemId: "question:42",
+            kind: .known(.question),
+            title: "Question needs you",
+            body: "Review the schedule choice",
             at: "2026-11-28T10:00:00Z"
         )
         let personalTransport = PushTestTransport { _ in
@@ -469,12 +499,12 @@ struct PushCoordinatorTests {
         }
 
         let personalBanner = await resolver.resolve(WakePayload(connId: personal.connId, seq: 42))
-        #expect(personalBanner.title == "Approval needs you")
-        #expect(personalBanner.body == "Review the confidential request")
+        #expect(personalBanner.title == "Question needs you")
+        #expect(personalBanner.body == "Review the schedule choice")
         #expect(personalTransport.requests().first?.path == "/api/v1/notifications/42")
 
         let organisationBanner = await resolver.resolve(WakePayload(connId: organisation.connId, seq: 42))
-        #expect(organisationBanner.title == "Approval needs you")
+        #expect(organisationBanner.title == "Question needs you")
         #expect(organisationTransport.requests().first?.path == "/api/v1/notifications/42")
 
         let redactedBanner = await resolver.resolve(WakePayload(connId: redacted.connId, seq: 42))

@@ -92,6 +92,7 @@ struct ConversationScreen: View {
     @Environment(\.scenePhase) private var scenePhase
     /// The roster stands beside this conversation, on an iPad in its regular width (`INV-2688`).
     @Environment(\.rosterBeside) private var rosterBeside
+    @Environment(\.signInAgain) private var signInAgain
     @State private var drafting = ""
     @State private var attachments: [Upload] = []
     @State private var photos: [PhotosPickerItem] = []
@@ -674,13 +675,20 @@ struct ConversationScreen: View {
     /// What the agent waits on the person for (`NeedDockView`, `INV-2698`): one card above the
     /// composer, the next taking its place as each is answered, and one line where the last was.
     private var needDock: some View {
-        NeedDockView(
+        let reauthenticate: (() -> Void)? = if let connection, connection.kind == .organisation, let signInAgain {
+            { signInAgain(connection.serverOriginOrRelayURL) }
+        } else {
+            nil
+        }
+        return NeedDockView(
             entries: dockEntries,
             state: dock,
             inbox: inbox,
             keyboardUp: keyboardUp,
             openAtMost: NeedDockLayout.openAtMost(visibleHeight: pageHeight),
             readOnly: dockReadOnly,
+            agentId: agentId,
+            signInAgain: reauthenticate,
             toLocate: $toLocate,
             marked: $dockMarked,
             opened: { composing = false },

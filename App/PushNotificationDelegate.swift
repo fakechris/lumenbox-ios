@@ -8,26 +8,35 @@ import Observation
 import UIKit
 import UserNotifications
 
-/// A tapped banner as it may be carried to the main actor: what it names, when it was
-/// delivered, and — where a button under it was tapped rather than the banner (`INV-2283`) —
-/// which one. The system's own objects stay where they were read.
+/// Weak bridge to the live `AppModel` and `AppLock` created in `LumenBoxApp.init()`, so
+/// `PushNotificationDelegate` can run background notification actions (`INV-2699`) without
+/// waiting for SwiftUI views to appear.
+@MainActor
+enum AppRuntime {
+    static weak var model: AppModel?
+    static weak var appLock: AppLock?
+}
+
+/// A tapped banner as it may be carried to the main actor: its notification identifier, what it
+/// names, when it was delivered, its title (for naming the item on a failure notice), and — where
+/// a button under it was tapped rather than the banner (`INV-2283`, `INV-2699`) — which one.
 struct PushNotificationTap: Sendable {
+    let identifier: String
     let reference: WakeNotificationReference
     let deliveredAt: Date
+    let bannerTitle: String
     /// Nil for a plain tap on the banner: it opens the item, and decides nothing.
     let action: NeedsYouQuickAction?
-    /// How many times the app's own lock had covered the app as the tap arrived (`AppLock.coverings`):
-    /// a button's decision belongs to the covering it was tapped under, and is dropped by the next
-    /// (`INV-2283`). Taken as the tap arrives, before anything is read or waited for — never where
-    /// the decision is made, which may be after a prompt was dismissed meanwhile.
-    var covering = 0
 
     init?(_ response: UNNotificationResponse) {
-        guard let reference = WakeNotificationReference(userInfo: response.notification.request.content.userInfo) else {
+        let content = response.notification.request.content
+        guard let reference = WakeNotificationReference(userInfo: content.userInfo) else {
             return nil
         }
+        identifier = response.notification.request.identifier
         self.reference = reference
         deliveredAt = response.notification.date
+        bannerTitle = content.title
         action = NeedsYouQuickAction(rawValue: response.actionIdentifier)
     }
 }
@@ -67,10 +76,9 @@ final class PushNotificationDelegate: NSObject, UIApplicationDelegate, UNUserNot
         didSet { openPendingTap() }
     }
     @ObservationIgnored private var pendingTap: PushNotificationTap?
-    /// The app's own lock's count of its coverings (`AppLock.coverings`), read as a tap arrives.
-    /// Nil until the tabs stand: before that no prompt of this launch was dismissed, so a tap that
-    /// launched the app was tapped under the lock's first covering.
-    @ObservationIgnored var coveringAtTap: (@MainActor () -> Int)?
+    /// Fallback `AppModel` created only if iOS wakes this delegate in the background before
+    /// `LumenBoxApp.init()` has populated `AppRuntime.model`.
+    @ObservationIgnored private var backgroundModel: AppModel?
 
     override init() {
         let keychain = SystemKeychainStore()
@@ -357,8 +365,6 @@ final class PushNotificationDelegate: NSObject, UIApplicationDelegate, UNUserNot
     private func opened(_ tap: PushNotificationTap) async {
         // Loop ① begins with the tap (`LoopLedger`): an answer that follows is timed from here.
         loop.note(.tap)
-        var tap = tap
-        tap.covering = coveringAtTap?() ?? 0
         guard let openNotification else {
             pendingTap = tap
             return
@@ -370,6 +376,120 @@ final class PushNotificationDelegate: NSObject, UIApplicationDelegate, UNUserNot
         guard let openNotification, let tap = pendingTap else { return }
         pendingTap = nil
         Task { await openNotification(tap) }
+    }
+
+    /// Executes a non-foreground banner button (`.allowOnce` / `.deny`) without opening the app
+    /// (`INV-2699`): re-reads `/inbox`, verifies the item and its actions now, submits with the
+    /// persisted `Idempotency-Key`, and replaces the banner on any failure or status change so
+    /// nothing fails silently.
+    private func answerInBackground(_ tap: PushNotificationTap, action: NeedsYouQuickAction) async {
+        guard let itemId = tap.reference.itemId else {
+            UNUserNotificationCenter.current().removeDeliveredNotifications(withIdentifiers: [tap.identifier])
+            return
+        }
+        let model: AppModel
+        if let live = AppRuntime.model {
+            backgroundModel = nil
+            model = live
+        } else if let existing = backgroundModel {
+            model = existing
+        } else if let created = try? AppModel() {
+            backgroundModel = created
+            model = created
+        } else {
+            let notice = NeedsYouActionNotice.make(
+                outcome: .unreadable(.unexpected),
+                action: action,
+                installationName: WakeNotificationResolver.fallbackTitle,
+                bannerTitle: tap.bannerTitle,
+                reference: tap.reference,
+                copy: .localized
+            )
+            await Self.postNotice(identifier: tap.identifier, notice: notice)
+            return
+        }
+
+        guard model.store.reloadConnectionsFromDisk() else {
+            let notice = NeedsYouActionNotice.make(
+                outcome: .unreadable(.unexpected),
+                action: action,
+                installationName: WakeNotificationResolver.fallbackTitle,
+                bannerTitle: tap.bannerTitle,
+                reference: tap.reference,
+                copy: .localized
+            )
+            await Self.postNotice(identifier: tap.identifier, notice: notice)
+            return
+        }
+        guard let connection = model.store.connection(byConnId: tap.reference.connId) else {
+            UNUserNotificationCenter.current().removeDeliveredNotifications(withIdentifiers: [tap.identifier])
+            return
+        }
+        if model.answered == nil {
+            model.answered = { [weak self] at in self?.noteLoop(.answer, at: at) }
+        }
+        loop.note(.tap)
+        let appLocked = AppRuntime.appLock?.enabled ?? AppLock.isEnabled(in: .standard)
+        let inbox = model.inbox(for: connection)
+        let outcome = await NeedsYouActionRunner.run(
+            action,
+            itemId: itemId,
+            connection: connection,
+            deliveredAt: tap.deliveredAt,
+            sessions: sessions,
+            appLocked: appLocked,
+            timeout: NeedsYouActionRunner.defaultTimeout,
+            inbox: inbox,
+            prepare: {
+                switch connection.kind {
+                case .personalMac:
+                    if (try? await model.personal.transport()) == nil {
+                        _ = try? await model.personal.session.connect()
+                    }
+                case .organisation:
+                    _ = await model.session(for: connection).restore()
+                }
+            }
+        ) { item in
+            switch action {
+            case .deny: await inbox.deny(item, reason: nil)
+            case .allowOnce, .verify: await inbox.allow(item, scope: .once, prompt: String(localized: "Allow this action"))
+            }
+        }
+
+        if let notice = NeedsYouActionNotice.make(
+            outcome: outcome,
+            action: action,
+            installationName: connection.displayName,
+            bannerTitle: tap.bannerTitle,
+            reference: tap.reference,
+            appLocked: appLocked,
+            copy: .localized
+        ) {
+            await Self.postNotice(identifier: tap.identifier, notice: notice)
+        } else {
+            UNUserNotificationCenter.current().removeDeliveredNotifications(withIdentifiers: [tap.identifier])
+            if outcome != .notThisSignIn {
+                if model.installations.isEmpty {
+                    let total = model.store.topLevelNeedsYouProjection().reduce(0) { $0 + $1.needsYouCount }
+                    try? await UNUserNotificationCenter.current().setBadgeCount(total)
+                } else {
+                    await model.syncBadge()
+                }
+            }
+        }
+    }
+
+    private nonisolated static func postNotice(identifier: String, notice: NeedsYouActionNotice?) async {
+        guard let notice else { return }
+        let content = UNMutableNotificationContent()
+        content.title = notice.title
+        content.body = notice.body
+        content.sound = .default
+        content.categoryIdentifier = notice.category?.rawValue ?? ""
+        content.userInfo = notice.reference.objectUserInfo
+        let request = UNNotificationRequest(identifier: identifier, content: content, trigger: nil)
+        try? await UNUserNotificationCenter.current().add(request)
     }
 
     // MARK: - UNUserNotificationCenterDelegate
@@ -384,21 +504,22 @@ final class PushNotificationDelegate: NSObject, UIApplicationDelegate, UNUserNot
         completionHandler([.banner, .list, .sound])
     }
 
-    /// A banner was tapped, or a button under it (`INV-2283`): both open the item, and the button
-    /// says what comes of it there. Swiping one away on the lock screen is not a tap, and a
-    /// notification that names no wake is not one of this app's: neither opens anything.
+    /// A banner was tapped, or a button under it (`INV-2283`, `INV-2699`): allowing once and
+    /// refusing run here in the background while keeping the system awake until they finish;
+    /// tapping the banner itself or "Open and verify" brings the app to the item.
     nonisolated func userNotificationCenter(
         _ center: UNUserNotificationCenter,
-        didReceive response: UNNotificationResponse,
-        withCompletionHandler completionHandler: @escaping () -> Void
-    ) {
+        didReceive response: UNNotificationResponse
+    ) async {
         guard response.actionIdentifier == UNNotificationDefaultActionIdentifier
                 || NeedsYouQuickAction(rawValue: response.actionIdentifier) != nil,
               let tap = PushNotificationTap(response) else {
-            completionHandler()
+            return
+        }
+        if let action = tap.action, action.decidesWithoutApp {
+            await answerInBackground(tap, action: action)
             return
         }
         Task { @MainActor [weak self] in await self?.opened(tap) }
-        completionHandler()
     }
 }

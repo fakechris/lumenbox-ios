@@ -64,6 +64,7 @@ struct NeedsYouScreen: View {
 
     enum Editor: String { case denyReason, reject, edit, answer, save, work }
 
+    @Environment(\.signInAgain) private var signInAgain
     @State private var editing: Editing?
     /// The answer that did not go through, when the list's own buttons made it; an open editor
     /// says what went wrong itself.
@@ -340,6 +341,13 @@ struct NeedsYouScreen: View {
                 Section(source.installation.displayName) {
                     if let failure = source.flow.phase.failure {
                         failure.message
+                        if failure.needsSignInAgain,
+                           source.installation.kind == .organisation,
+                           let signInAgain {
+                            Button("Sign in again") {
+                                signInAgain(source.installation.serverOriginOrRelayURL)
+                            }
+                        }
                         Button("Try again") { Task { await source.flow.load() } }
                     }
                 }
@@ -378,6 +386,13 @@ struct NeedsYouScreen: View {
         } description: {
             problem.message
         } actions: {
+            if problem.needsSignInAgain,
+               let installation = one?.installation,
+               installation.kind == .organisation,
+               let signInAgain {
+                Button("Sign in again") { signInAgain(installation.serverOriginOrRelayURL) }
+                    .buttonStyle(.borderedProminent)
+            }
             Button("Try again") { Task { await load() } }
                 .buttonStyle(.borderedProminent)
         }

@@ -1,10 +1,12 @@
 import Foundation
 import LumenBoxContract
 
-/// A button under a "needs you" banner (`INV-2283`). Which buttons a banner has is decided when
-/// the notification is read, from the server's own word of the item (`Notification.actions`,
-/// `stepUpRequired`); what a tapped one does is decided again when the app opens, from the list
-/// as it stands then (`decision(on:)`). The banner itself decides nothing.
+/// A button under a "needs you" banner (`INV-2283`, `INV-2699`). Which buttons a banner has is
+/// decided when the notification is read, from the server's own word of the item
+/// (`Notification.actions`, `stepUpRequired`); what a tapped one does is decided again from a fresh
+/// read of `/inbox` (`decision(on:)`). Allowing once and refusing run in the background without
+/// opening the app; verifying opens the app so the person can read and prove it. The banner itself
+/// decides nothing.
 public enum NeedsYouQuickAction: String, CaseIterable, Sendable, Equatable {
     /// A tool approval is allowed for this one call. Never for the session, never always: those
     /// are the app's to ask for.
@@ -18,6 +20,10 @@ public enum NeedsYouQuickAction: String, CaseIterable, Sendable, Equatable {
     /// Every button asks for the device to be unlocked first: none is under a thumb on a locked
     /// screen.
     public var requiresUnlock: Bool { true }
+
+    /// Whether this button runs in the background without bringing the app to the front (`INV-2699`):
+    /// allowing once and refusing do; verifying opens the app.
+    public var decidesWithoutApp: Bool { self != .verify }
 }
 
 /// What a tapped button comes to, against the list as it stands when the app opens.
