@@ -52,7 +52,9 @@ public final class BoardFlow {
     private static let fetchedAtMost = 12
 
     public let connectionId: String
-    private let store: InstallationStore
+    /// This flow's store, under the session the flow was made in (`INV-2994`): of none once
+    /// another stands, so nothing of what this reads or keeps reaches a sign-in that replaced it.
+    private let sessionStore: OfflineStoreOfSession
     private let transportProvider: @Sendable () async throws -> any APITransport
 
     public init(
@@ -61,7 +63,7 @@ public final class BoardFlow {
         transportProvider: @escaping @Sendable () async throws -> any APITransport
     ) {
         self.connectionId = connectionId
-        self.store = store
+        self.sessionStore = OfflineStoreOfSession(store: store, connectionId: connectionId)
         self.transportProvider = transportProvider
     }
 
@@ -69,12 +71,12 @@ public final class BoardFlow {
 
     /// What was last read, from the encrypted cache.
     public func cachedBoard() -> Board? {
-        guard let offline = try? store.offlineStore(forConnectionId: connectionId) else { return nil }
+        guard let offline = try? sessionStore.offline() else { return nil }
         return try? offline.value(Board.self, table: "board", key: "board")
     }
 
     public func cachedWork() -> [Work] {
-        guard let offline = try? store.offlineStore(forConnectionId: connectionId) else { return [] }
+        guard let offline = try? sessionStore.offline() else { return [] }
         return (try? offline.value([Work].self, table: "work", key: "list")) ?? []
     }
 
@@ -451,7 +453,7 @@ public final class BoardFlow {
     }
 
     private func remember() {
-        guard let offline = try? store.offlineStore(forConnectionId: connectionId) else { return }
+        guard let offline = try? sessionStore.offline() else { return }
         if let board { try? offline.put(board, table: "board", key: "board") }
         try? offline.put(work, table: "work", key: "list")
     }

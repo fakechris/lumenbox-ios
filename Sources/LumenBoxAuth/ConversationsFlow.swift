@@ -110,7 +110,9 @@ public final class ConversationsFlow {
     private var restoredPosition = false
 
     public let connectionId: String
-    private let store: InstallationStore
+    /// This flow's store, under the session the flow was made in (`INV-2994`): of none once
+    /// another stands, so nothing of what this reads or keeps reaches a sign-in that replaced it.
+    private let sessionStore: OfflineStoreOfSession
     private let transportProvider: @Sendable () async throws -> any StreamingTransport
     private let reconnectDelay: @Sendable (Int) -> TimeInterval
     private let refreshDelay: @Sendable () -> TimeInterval
@@ -129,7 +131,7 @@ public final class ConversationsFlow {
         refreshDelay: @escaping @Sendable () -> TimeInterval = { 0.3 }
     ) {
         self.connectionId = connectionId
-        self.store = store
+        self.sessionStore = OfflineStoreOfSession(store: store, connectionId: connectionId)
         self.transportProvider = transportProvider
         self.reconnectDelay = reconnectDelay
         self.refreshDelay = refreshDelay
@@ -139,7 +141,7 @@ public final class ConversationsFlow {
 
     /// What was last read, from the encrypted cache.
     public func cachedConversations() -> [Conversation] {
-        guard let offline = try? store.offlineStore(forConnectionId: connectionId) else { return [] }
+        guard let offline = try? sessionStore.offline() else { return [] }
         return (try? offline.value([Conversation].self, table: "conversations", key: "list")) ?? []
     }
 
@@ -512,6 +514,8 @@ public final class ConversationsFlow {
             }
             var openedStream: (any ServerEventStream)?
             do {
+                // From where the ledger was left — read now, if it could not be when watching began.
+                readPosition()
                 let events = try await transport.openEvents(TransportRequest(
                     method: "GET", path: "/api/v1/events",
                     headers: ["accept": "text/event-stream", "last-event-id": String(durableSeq)]
@@ -628,7 +632,11 @@ public final class ConversationsFlow {
     public func conversation(_ id: String) -> ConversationFlow {
         if let flow = children[id] { return flow }
         let canWrite = conversations.first { $0.id == id }?.canWrite ?? true
-        let flow = ConversationFlow(connectionId: connectionId, conversationId: id, canWrite: canWrite, store: store, transportProvider: transportProvider)
+        // Under the list's own session: replaced with the list, never standing under another.
+        let flow = ConversationFlow(
+            connectionId: connectionId, conversationId: id, canWrite: canWrite,
+            sessionStore: sessionStore, transportProvider: transportProvider
+        )
         children[id] = flow
         return flow
     }
@@ -655,7 +663,7 @@ public final class ConversationsFlow {
 
     private func remember() {
         readPosition()
-        guard let offline = try? store.offlineStore(forConnectionId: connectionId) else { return }
+        guard let offline = try? sessionStore.offline() else { return }
         try? offline.put(conversations, table: "conversations", key: "list")
         // A conversation this phone has no record of counts from where it stands now.
         var counted = false
@@ -668,8 +676,11 @@ public final class ConversationsFlow {
 
     private func readPosition() {
         guard !restoredPosition else { return }
+        // A store that cannot be opened just now — a Keychain not unlocked yet — has not said where
+        // the ledger was left. Nothing stands in for that: it is asked again, before a stream is
+        // opened (`INV-2994`).
+        guard let offline = try? sessionStore.offline() else { return }
         restoredPosition = true
-        guard let offline = try? store.offlineStore(forConnectionId: connectionId) else { return }
         if durableSeq == 0, let kept = try? offline.durableSeq() {
             durableSeq = kept
         }
@@ -677,27 +688,28 @@ public final class ConversationsFlow {
             changed.formUnion(savedChanged)
         }
         if let savedOpened = try? offline.value([String: String].self, table: "conversations", key: "opened") {
-            openedAt = savedOpened
+            // Read late, what was marked as opened since is not unmarked.
+            for (id, at) in savedOpened where openedAt[id] == nil { openedAt[id] = at }
         }
     }
 
     private func keepOpened() {
-        guard let offline = try? store.offlineStore(forConnectionId: connectionId) else { return }
+        guard let offline = try? sessionStore.offline() else { return }
         try? offline.put(openedAt, table: "conversations", key: "opened")
     }
 
     private func keepPosition() {
-        guard let offline = try? store.offlineStore(forConnectionId: connectionId) else { return }
+        guard let offline = try? sessionStore.offline() else { return }
         try? offline.advanceDurableSeq(durableSeq)
     }
 
     private func resetPosition() {
-        guard let offline = try? store.offlineStore(forConnectionId: connectionId) else { return }
+        guard let offline = try? sessionStore.offline() else { return }
         try? offline.resetDurableSeq(to: durableSeq)
     }
 
     private func keepChanged() {
-        guard let offline = try? store.offlineStore(forConnectionId: connectionId) else { return }
+        guard let offline = try? sessionStore.offline() else { return }
         try? offline.put(Array(changed).sorted(), table: "conversations", key: "changed")
     }
 
@@ -712,7 +724,7 @@ public final class ConversationsFlow {
     /// The words kept from before go first, each under its own key, routed through each
     /// conversation's own serialized drain so a stall in one conversation never blocks another.
     private func flushQueued(over transport: any APITransport) async {
-        guard let offline = try? store.offlineStore(forConnectionId: connectionId) else { return }
+        guard let offline = try? sessionStore.offline() else { return }
         var seen: Set<String> = []
         var ids: [String] = []
         for action in (try? offline.pendingOutboundActions()) ?? [] where action.kind == "message" {

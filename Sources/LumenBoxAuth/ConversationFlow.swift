@@ -142,7 +142,13 @@ public final class ConversationFlow {
     public var isPersonalMac: Bool { connectionId == PersonalRelaySession.installationId }
     /// The installation this conversation is of (`InstallationConnection.id`).
     public let connectionId: String
-    private let store: InstallationStore
+    /// This conversation's store, under the session the conversation was opened in (`INV-2994`):
+    /// of none once another stands.
+    private let sessionStore: OfflineStoreOfSession
+    /// Whether what was sent from here and not settled was read out of the store. A store that
+    /// could not be opened when the conversation was opened — a Keychain not unlocked yet — is
+    /// asked again, until it can be (`INV-2994`).
+    private var foundWhatWasKept = false
     private let transportProvider: @Sendable () async throws -> any StreamingTransport
     private let reconnectDelay: @Sendable (Int) -> TimeInterval
     private let now: @Sendable () -> Date
@@ -170,7 +176,7 @@ public final class ConversationFlow {
     private var rejectedSendResults: [String: InstallationProblem] = [:]
 
     /// - Parameter reconnectDelay: how long to wait before the `attempt`th reconnect in a row (from 1).
-    public init(
+    public convenience init(
         connectionId: String,
         conversationId: String,
         canWrite: Bool,
@@ -179,18 +185,39 @@ public final class ConversationFlow {
         reconnectDelay: @escaping @Sendable (Int) -> TimeInterval = PersonalMacFlow.backoff,
         now: @escaping @Sendable () -> Date = { Date() }
     ) {
+        self.init(
+            connectionId: connectionId, conversationId: conversationId, canWrite: canWrite,
+            sessionStore: OfflineStoreOfSession(store: store, connectionId: connectionId),
+            transportProvider: transportProvider, reconnectDelay: reconnectDelay, now: now
+        )
+    }
+
+    /// Under the session of the list that opens it (`ConversationsFlow.conversation(_:)`): replaced
+    /// with the list, and never standing under another sign-in than the list's (`INV-2994`).
+    init(
+        connectionId: String,
+        conversationId: String,
+        canWrite: Bool,
+        sessionStore: OfflineStoreOfSession,
+        transportProvider: @escaping @Sendable () async throws -> any StreamingTransport,
+        reconnectDelay: @escaping @Sendable (Int) -> TimeInterval = PersonalMacFlow.backoff,
+        now: @escaping @Sendable () -> Date = { Date() }
+    ) {
         self.connectionId = connectionId
         self.conversationId = conversationId
         self.canWrite = canWrite
-        self.store = store
+        self.sessionStore = sessionStore
         self.transportProvider = transportProvider
         self.reconnectDelay = reconnectDelay
         self.now = now
         // What this phone keeps of what was sent from here and not settled: found again where it
-        // was sent, after a relaunch or a switch of conversations (`INV-2993`).
-        let found = Self.found(store: store, connectionId: connectionId, conversationId: conversationId)
-        pending = found
-        queued = found.filter { $0.state == .queued }.count
+        // was sent, after a relaunch or a switch of conversations (`INV-2993`). A store that cannot
+        // be opened just now says nothing; it is asked again (`findWhatWasKept`).
+        if let found = try? Self.found(in: sessionStore, conversationId: conversationId) {
+            pending = found
+            queued = found.filter { $0.state == .queued }.count
+            foundWhatWasKept = true
+        }
     }
 
     /// What is not settled in a conversation, as this phone keeps it (`INV-2993`): each message
@@ -198,13 +225,17 @@ public final class ConversationFlow {
     /// is kept no longer in the queue but here, until the person takes its words back or lets it go.
     /// A message kept with neither — in the queue it is not, and refused it was not — was taken as
     /// the app died, and is let go of. Oldest first.
-    private static func found(store: InstallationStore, connectionId: String, conversationId: String) -> [Pending] {
-        guard let offline = try? store.offlineStore(forConnectionId: connectionId) else { return [] }
+    private static func found(in sessionStore: OfflineStoreOfSession, conversationId: String) throws -> [Pending] {
+        guard let offline = try sessionStore.offline() else { return [] }
+        return try found(in: offline, conversationId: conversationId)
+    }
+
+    /// Throws when the queue cannot be read: it says nothing about what is in it, so nothing is
+    /// found for now, and nothing is let go of below as taken — and it is asked again.
+    private static func found(in offline: ConnectionOfflineStore, conversationId: String) throws -> [Pending] {
         var found: [Pending] = []
         var seen: Set<String> = []
-        // A queue that cannot be read says nothing about what is in it: nothing is found for now,
-        // and nothing is let go of below as taken.
-        guard let waiting = try? offline.pendingOutboundActions() else { return [] }
+        let waiting = try offline.pendingOutboundActions()
         let path = messagesPath(conversationId)
         for action in waiting where action.kind == "message" && action.path == path {
             let body = try? JSONDecoder().decode(SendMessage.self, from: Data(action.payloadJSON.utf8))
@@ -230,6 +261,19 @@ public final class ConversationFlow {
             }
         }
         return found.sorted { $0.at < $1.at }
+    }
+
+    /// Finds what was sent from here and not settled, unless it was found when the conversation was
+    /// opened: a store that could not be read then is asked again whenever the conversation
+    /// drains — as it does to load, and after every send — until it answers. What it says joins
+    /// what is shown by id — a send under way stands as it is — and comes first, as it is older
+    /// (`INV-2994`).
+    private func findWhatWasKept() {
+        guard !foundWhatWasKept,
+              let found = try? Self.found(in: sessionStore, conversationId: conversationId) else { return }
+        foundWhatWasKept = true
+        let shown = Set(pending.map(\.id))
+        pending = found.filter { !shown.contains($0.id) } + pending
     }
 
     /// What is kept for a queued message, when it is kept for it in this conversation and not in another.
@@ -296,7 +340,7 @@ public final class ConversationFlow {
 
     /// What was last read, from the encrypted cache.
     public func cachedMessages() -> [Message] {
-        guard let offline = try? store.offlineStore(forConnectionId: connectionId) else { return [] }
+        guard let offline = try? sessionStore.offline() else { return [] }
         return (try? offline.value([Message].self, table: "messages", key: conversationId)) ?? []
     }
 
@@ -828,6 +872,13 @@ public final class ConversationFlow {
     @discardableResult
     public func send(_ words: String, attachmentIds: [String] = [], uploads: [Upload] = []) async -> InstallationProblem? {
         let words = words.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !sessionStore.isReplaced else {
+            // The sign-in this conversation was opened under was replaced. Its own way of sending
+            // went with it, and what is written here is not the new sign-in's to send from here:
+            // it stays with the person, to send from the conversation as the new sign-in opens it.
+            lastProblem = .notSignedIn
+            return lastProblem
+        }
         guard canWrite else {
             lastProblem = .notWritable
             return lastProblem
@@ -866,7 +917,7 @@ public final class ConversationFlow {
     @discardableResult
     public func letGo(of id: String) -> Bool {
         guard case .failed? = pending.first(where: { $0.id == id })?.state else { return false }
-        guard let offline = try? store.offlineStore(forConnectionId: connectionId),
+        guard let offline = try? sessionStore.offline(),
               (try? KeptMessages.letGo(clientMessageId: id, in: offline)) != nil else {
             lastProblem = .unexpected
             return false
@@ -1008,7 +1059,7 @@ public final class ConversationFlow {
 
     private func deliver(_ message: Pending) async {
         lastProblem = nil
-        guard let offline = try? store.offlineStore(forConnectionId: connectionId) else {
+        guard let offline = try? sessionStore.offline() else {
             set(message.id, .failed(.unexpected))
             lastProblem = .unexpected
             return
@@ -1061,7 +1112,8 @@ public final class ConversationFlow {
     /// Runs one FIFO drain pass for this conversation. Returns `true` if draining stalled on a
     /// transient failure or unavailable transport (so callers do not immediately hammer or reorder).
     private func drainOnce(over preferredTransport: (any APITransport)?) async -> Bool {
-        guard let offline = try? store.offlineStore(forConnectionId: connectionId) else { return false }
+        findWhatWasKept()
+        guard let offline = try? sessionStore.offline() else { return false }
         let initial = ownWaiting(offline)
         queued = initial.count
         guard !initial.isEmpty else { return false }
@@ -1250,7 +1302,7 @@ public final class ConversationFlow {
     }
 
     private func remember() {
-        guard let offline = try? store.offlineStore(forConnectionId: connectionId) else { return }
+        guard let offline = try? sessionStore.offline() else { return }
         let kept = messages.filter { !$0.id.hasPrefix(Self.standInPrefix) }
         try? offline.put(Array(kept.suffix(100)), table: "messages", key: conversationId)
     }
