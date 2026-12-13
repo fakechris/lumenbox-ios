@@ -29,6 +29,10 @@ public struct ResolvedBannerContent: Sendable, Equatable {
     /// reference is not shown (`INV-2687`). Nil on a fallback: it names nothing.
     public let itemId: String?
     public let kind: String?
+    /// The buttons the banner has (`NeedsYouNotificationCategory`, `INV-2283`): only for a
+    /// notification that was read with its words — what was not read is not decided from the
+    /// banner — and nil on a fallback, which names nothing to decide.
+    public let category: NeedsYouNotificationCategory?
 
     public init(
         title: String,
@@ -36,7 +40,8 @@ public struct ResolvedBannerContent: Sendable, Equatable {
         usedFallback: Bool,
         badge: Int? = nil,
         itemId: String? = nil,
-        kind: String? = nil
+        kind: String? = nil,
+        category: NeedsYouNotificationCategory? = nil
     ) {
         self.title = title
         self.body = body
@@ -44,6 +49,7 @@ public struct ResolvedBannerContent: Sendable, Equatable {
         self.badge = badge
         self.itemId = itemId
         self.kind = kind
+        self.category = category
     }
 }
 
@@ -140,6 +146,7 @@ public struct WakeNotificationResolver: Sendable {
                     title: currentConnection.displayName,
                     body: fallbackBody,
                     usedFallback: false,
+                    // Its words hidden on the lock screen: no button decides what was not read.
                     badge: badge,
                     itemId: summary.itemId,
                     kind: summary.kind.rawValue
@@ -151,7 +158,10 @@ public struct WakeNotificationResolver: Sendable {
                 usedFallback: false,
                 badge: badge,
                 itemId: summary.itemId,
-                kind: summary.kind.rawValue
+                kind: summary.kind.rawValue,
+                category: NeedsYouNotificationCategory.of(
+                    kind: summary.kind, actions: summary.actions, stepUpRequired: summary.stepUpRequired
+                )
             )
         } catch {
             guard let currentConnection = latestConnection(for: conn, wake: wake) else { return fallbackContent }
