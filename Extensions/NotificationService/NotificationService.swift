@@ -87,7 +87,12 @@ public final class NotificationService: UNNotificationServiceExtension {
 
         return WakeNotificationResolver(
             store: store,
-            fallbackBody: String(localized: "An item needs your attention")
+            fallbackBody: String(localized: "An item needs your attention"),
+            openToReadBody: String(localized: "Open LumenBox to read it."),
+            decidesFromBanner: {
+                let defaults = UserDefaults(suiteName: Self.appGroupIdentifier) ?? .standard
+                return !AppLock.isEnabled(in: defaults)
+            }
         ) { connection in
             switch connection.kind {
             case .personalMac:
@@ -197,9 +202,16 @@ private final class NotificationServiceCompletion: @unchecked Sendable {
         if let itemId = resolved.itemId {
             content.userInfo = reference.naming(itemId: itemId, kind: resolved.kind).objectUserInfo
         }
-        // The buttons the item offers now (`NeedsYouNotificationCategory`, `INV-2283`), as the app
-        // registered them; none where it offers none.
+        // The buttons the item offers now (`NeedsYouNotificationCategory`, `INV-2283`, `INV-2699`),
+        // as the app registered them; none where it offers none, under redaction, or under App Lock.
         content.categoryIdentifier = resolved.category?.rawValue ?? ""
+        // Ordinary "needs you" items stay active (never time-sensitive); quiet hours are passive;
+        // only server-escalated urgent events use time-sensitive (`INV-2699`).
+        switch resolved.interruption {
+        case .passive: content.interruptionLevel = .passive
+        case .active: content.interruptionLevel = .active
+        case .timeSensitive: content.interruptionLevel = .timeSensitive
+        }
         // That one installation's share of what waits; the app counts every installation while it
         // is open (`INV-2697`).
         if let badge = resolved.badge {

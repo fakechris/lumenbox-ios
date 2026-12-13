@@ -31,7 +31,7 @@ struct PushNotificationFixture: View {
     @State private var presentingPreferences = false
     @State private var status = Status.starting
     @State private var savedLevel = ""
-    @State private var redactLockScreen = false
+    @State private var redactLockScreen = true
 
     var body: some View {
         NavigationStack {

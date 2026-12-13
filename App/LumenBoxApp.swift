@@ -19,15 +19,20 @@ struct LumenBoxApp: App {
     @AppStorage(Appearance.textSizeKey) private var textSize = Appearance.TextSize.standard.rawValue
 
     init() {
+        let model: AppModel?
         #if DEBUG
         let arguments = ProcessInfo.processInfo.arguments
         let isFixture = arguments.contains(Self.organizationQrFixtureArgument)
             || arguments.contains(PushNotificationFixture.launchArgument)
-        _model = State(initialValue: isFixture ? nil : (try? AppModel()))
+        model = isFixture ? nil : (try? AppModel())
         #else
-        _model = State(initialValue: try? AppModel())
+        model = try? AppModel()
         #endif
-        _appLock = State(initialValue: AppLock.system())
+        let appLock = AppLock.system()
+        _model = State(initialValue: model)
+        _appLock = State(initialValue: appLock)
+        AppRuntime.model = model
+        AppRuntime.appLock = appLock
     }
 
     var body: some Scene {
@@ -192,8 +197,6 @@ struct MainTabsView: View {
         .onAppear {
             model.reload()
             pushDelegate.openNotification = { tap in await openPush(tap) }
-            // A tapped banner's button is decided under the covering the tap arrived in (`INV-2283`).
-            pushDelegate.coveringAtTap = { appLock.coverings }
         }
         // Loop ① on this phone (`INV-2701`): each answer is told from where it is made, and kept
         // where the taps on banners are.
@@ -345,6 +348,7 @@ struct MainTabsView: View {
             if tab == .matters, model.needsYouBox.isWaiting { matters = .needsYou }
         }
         .environment(\.openTaskConversation, openTaskConversation)
+        .environment(\.signInAgain, signInAgain)
     }
 
     /// Where a task's page sends the conversation its task was asked in (`INV-2688`): to the
@@ -400,58 +404,6 @@ struct MainTabsView: View {
         // A later tap came while this one was being read: where the app lands is that one's to say.
         guard generation == latestTap else { return }
         land(destination)
-        // A button under the banner (`INV-2283`): what it comes to is decided from the list just
-        // read, with the item on screen — and, where the app's own lock is on, once it is open.
-        if let action = tap.action {
-            await act(action, itemId: tap.reference.itemId, covering: tap.covering, on: connection)
-        }
-    }
-
-    /// What a button under the banner came to (`NeedsYouQuickAction.decision(on:)`): allowed for
-    /// this one call, or refused — or nothing, where the item no longer offers it, and then the
-    /// person is simply brought to it. It is the app's own way of answering an approval that is
-    /// asked (`InboxFlow`), so what could not go through is said on the item, and kept to go.
-    /// - Parameter covering: the lock's coverings as the tap arrived (`PushNotificationTap.covering`).
-    private func act(
-        _ action: NeedsYouQuickAction,
-        itemId: String?,
-        covering: Int,
-        on connection: InstallationConnection
-    ) async {
-        guard let itemId else { return }
-        let flow = model.inbox(for: connection)
-        await whenTheAppIsUnlocked(tappedUnder: covering) {
-            // Only a list read now is decided on: what was kept from before says nothing of what
-            // the item offers now, and where it could not be read the item is only opened.
-            guard case .ready = flow.phase, let item = flow.items.first(where: { $0.id == itemId }) else { return }
-            switch action.decision(on: item) {
-            case .allowOnce:
-                await flow.allow(item, scope: .once, prompt: String(localized: "Allow this action"))
-            case .deny:
-                await flow.deny(item, reason: nil)
-            case .open:
-                break
-            }
-        }
-    }
-
-    /// Runs `decide` once the app's own lock is open — at once where it is off — and not at all
-    /// where the person left it covered since the tap: the prompt dismissed, or the app gone from
-    /// the front (`AppLock.waiting(since:)`). The covering is the tap's own, from before anything
-    /// was read: one dismissed while the list was being read drops the tap all the same.
-    private func whenTheAppIsUnlocked(tappedUnder covering: Int, _ decide: @escaping @MainActor () async -> Void) async {
-        while appLock.waiting(since: covering) == .waits {
-            await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
-                withObservationTracking {
-                    _ = appLock.state
-                    _ = appLock.enabled
-                } onChange: {
-                    continuation.resume()
-                }
-            }
-        }
-        guard appLock.waiting(since: covering) == .go else { return }
-        await decide()
     }
 
     /// The tap's route: the installation's inbox read now, and its conversations when the item's
@@ -624,5 +576,18 @@ struct StaleSignInAlert: ViewModifier {
 extension View {
     func staleSignInAlert(_ isPresented: Binding<Bool>) -> some View {
         modifier(StaleSignInAlert(isPresented: isPresented))
+    }
+}
+
+/// Opens organisation sign-in again for a given server address (`INV-2699`), so a dock card or
+/// `Needs you` failure state can recover directly without navigating away to 我.
+private struct SignInAgainKey: EnvironmentKey {
+    static let defaultValue: (@MainActor (_ address: String) -> Void)? = nil
+}
+
+extension EnvironmentValues {
+    var signInAgain: (@MainActor (_ address: String) -> Void)? {
+        get { self[SignInAgainKey.self] }
+        set { self[SignInAgainKey.self] = newValue }
     }
 }

@@ -12,7 +12,7 @@ struct PushPreferencesScreen: View {
     @State private var quietHoursEnabled = false
     @State private var quietFrom = Date()
     @State private var quietUntil = Date()
-    @State private var redactLockScreen = false
+    @State private var redactLockScreen = true
     @State private var loaded = false
     @State private var outcome: SyncOutcome?
 

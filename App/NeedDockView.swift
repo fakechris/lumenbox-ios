@@ -87,6 +87,11 @@ struct NeedDockView: View {
     let openAtMost: CGFloat
     /// Nothing can be asked of the installation now: shown as it stands, with nothing to answer.
     let readOnly: Bool
+    /// The agent whose conversation holds this dock: used to match a receipt recorded from a
+    /// notification banner (`INV-2699`).
+    var agentId: String? = nil
+    /// Re-opens sign-in for this installation when a failure needs a fresh sign-in (`INV-2699`).
+    var signInAgain: (() -> Void)? = nil
     /// The item a box or a notification named: found and opened once it is among the entries. The
     /// screen is told when it is found, and lets it go.
     @Binding var toLocate: String?
@@ -116,11 +121,27 @@ struct NeedDockView: View {
     /// The item an answer is under way for, when one is: nothing else is tapped meanwhile.
     private var busy: String? { inbox?.answering }
 
+    /// The receipt standing where the card was: one made from this card, or one recorded when the
+    /// person answered this agent's approval from a notification banner (`INV-2699`).
+    private var shownReceipt: NeedDockState.Receipt? {
+        if let receipt = state.receipt { return receipt }
+        if let banner = inbox?.lastBannerReceipt, banner.item.agentId == agentId { return banner }
+        return nil
+    }
+
+    /// Why an answer for `item` did not go through — either made from this card or recorded when
+    /// a notification button failed (`INV-2699`).
+    private func shownFailure(for item: InboxItem) -> InboxFlow.AnswerProblem? {
+        if let failure, failure.itemId == item.id { return failure }
+        if let recorded = inbox?.lastAnswerProblem, recorded.itemId == item.id { return recorded }
+        return nil
+    }
+
     var body: some View {
         Group {
             if let item = shown.item {
                 card(item)
-            } else if let receipt = state.receipt {
+            } else if let receipt = shownReceipt {
                 settledLine(receipt)
             }
         }
@@ -312,10 +333,22 @@ struct NeedDockView: View {
                         Text(item.detail)
                     }
                     InboxItemBody(item: item)
-                    if let failure, failure.itemId == item.id {
-                        failure.problem.message
-                            .font(.footnote)
-                            .foregroundStyle(.red)
+                    if let failure = shownFailure(for: item) {
+                        VStack(alignment: .leading, spacing: 6) {
+                            failure.problem.message
+                                .font(.footnote)
+                                .foregroundStyle(.red)
+                            if failure.problem.needsSignInAgain, let signInAgain {
+                                Button("Sign in again", action: signInAgain)
+                                    .buttonStyle(.borderedProminent)
+                                    .controlSize(.small)
+                            } else if let inbox,
+                                      failure.problem == .offline || failure.problem == .unexpected {
+                                Button("Try again") { Task { await inbox.load() } }
+                                    .buttonStyle(.bordered)
+                                    .controlSize(.small)
+                            }
+                        }
                     }
                     offers(item)
                 }

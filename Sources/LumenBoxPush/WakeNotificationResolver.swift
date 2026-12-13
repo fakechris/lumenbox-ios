@@ -17,6 +17,15 @@ public enum LumenPushToken {
 }
 
 public struct ResolvedBannerContent: Sendable, Equatable {
+    /// How strongly the notification interrupts (`INV-2699`): ordinary "needs you" items stay
+    /// `.active` (never `.timeSensitive`), quiet-hours items are `.passive`, and only server-escalated
+    /// urgent events use `.timeSensitive`.
+    public enum Interruption: Equatable, Sendable {
+        case passive
+        case active
+        case timeSensitive
+    }
+
     public let title: String
     public let body: String
     public let usedFallback: Bool
@@ -29,10 +38,10 @@ public struct ResolvedBannerContent: Sendable, Equatable {
     /// reference is not shown (`INV-2687`). Nil on a fallback: it names nothing.
     public let itemId: String?
     public let kind: String?
-    /// The buttons the banner has (`NeedsYouNotificationCategory`, `INV-2283`): only for a
-    /// notification that was read with its words — what was not read is not decided from the
-    /// banner — and nil on a fallback, which names nothing to decide.
+    /// The buttons the banner has (`NeedsYouNotificationCategory`, `INV-2283`, `INV-2699`): only
+    /// when lock-screen redaction is off, the app's own lock is off, and the notification was read.
     public let category: NeedsYouNotificationCategory?
+    public let interruption: Interruption
 
     public init(
         title: String,
@@ -41,7 +50,8 @@ public struct ResolvedBannerContent: Sendable, Equatable {
         badge: Int? = nil,
         itemId: String? = nil,
         kind: String? = nil,
-        category: NeedsYouNotificationCategory? = nil
+        category: NeedsYouNotificationCategory? = nil,
+        interruption: Interruption = .active
     ) {
         self.title = title
         self.body = body
@@ -50,13 +60,16 @@ public struct ResolvedBannerContent: Sendable, Equatable {
         self.itemId = itemId
         self.kind = kind
         self.category = category
+        self.interruption = interruption
     }
 }
 
-/// Wake-Only pull resolver used inside `UNNotificationServiceExtension` (`docs/110 §5`):
+/// Wake-Only pull resolver used inside `UNNotificationServiceExtension` (`docs/110 §5`, `INV-2699`):
 /// receives `{ connId, seq }` with zero business cleartext, fetches `GET /api/v1/notifications/{seq}`
-/// directly from the owner's Mac (`Noise_IK`) or organisation server, honours lock-screen redaction,
-/// and degrades gracefully to the generic banner when offline.
+/// directly from the owner's Mac (`Noise_IK`) or organisation server, honours lock-screen redaction
+/// (default on), keeps approval descriptions, draft bodies and secrets out of every notification,
+/// omits action buttons when the app's own lock is on, and degrades gracefully to the generic
+/// banner when offline.
 public struct WakeNotificationResolver: Sendable {
     /// The banner's title when the installation's own name is not at hand: the product's name.
     public static let fallbackTitle = "LumenBox"
@@ -66,15 +79,29 @@ public struct WakeNotificationResolver: Sendable {
     /// What the banner says when nothing better could be fetched or shown: the caller's words, in
     /// the person's language.
     private let fallbackBody: String
+    /// Generic body used when an item's body must never enter a notification — approval commands,
+    /// draft bodies, and secrets (`INV-2699`).
+    private let openToReadBody: String
+    /// Whether the banner may offer quick-action buttons: false when the app's own lock is on
+    /// (`INV-2699`), so nothing is decided behind it.
+    private let decidesFromBanner: @Sendable () -> Bool
 
-    /// - Parameter fallbackBody: the banner's body when nothing better can be said; the app's words.
+    /// - Parameters:
+    ///   - fallbackBody: the banner's body when nothing better can be said; the app's words.
+    ///   - openToReadBody: body shown when sensitive text (`approval`, `outbox`, `secret`) is
+    ///     withheld from the banner; defaults to `fallbackBody`.
+    ///   - decidesFromBanner: whether quick-action buttons may be attached (false under App Lock).
     public init(
         store: InstallationStore,
         fallbackBody: String,
+        openToReadBody: String? = nil,
+        decidesFromBanner: @escaping @Sendable () -> Bool = { true },
         transportForConnection: @escaping @Sendable (InstallationConnection) async -> (any APITransport)?
     ) {
         self.store = store
         self.fallbackBody = fallbackBody
+        self.openToReadBody = openToReadBody ?? fallbackBody
+        self.decidesFromBanner = decidesFromBanner
         self.transportForConnection = transportForConnection
     }
 
@@ -141,6 +168,9 @@ public struct WakeNotificationResolver: Sendable {
                 in: store,
                 arrived: summary.kind == .known(.work) ? nil : summary.itemId
             )
+            let interruption: ResolvedBannerContent.Interruption =
+                summary.urgent == true ? .timeSensitive
+                : (summary.silent == true ? .passive : .active)
             if currentConnection.redactLockScreenNotifications {
                 return ResolvedBannerContent(
                     title: currentConnection.displayName,
@@ -149,19 +179,41 @@ public struct WakeNotificationResolver: Sendable {
                     // Its words hidden on the lock screen: no button decides what was not read.
                     badge: badge,
                     itemId: summary.itemId,
-                    kind: summary.kind.rawValue
+                    kind: summary.kind.rawValue,
+                    interruption: interruption
                 )
             }
+            // Never in any notification, even with lock-screen redaction off (`INV-2699`):
+            // - secret: neither the secret's name (title) nor its description (body)
+            // - approval: body carries `approval.description` (commands, paths, arguments)
+            // - outbox: body carries `draft.body` (the unsent draft text)
+            let title: String
+            let body: String
+            switch summary.kind {
+            case .known(.secret):
+                title = currentConnection.displayName
+                body = openToReadBody
+            case .known(.approval), .known(.outbox):
+                title = summary.title
+                body = openToReadBody
+            default:
+                title = summary.title
+                body = summary.body
+            }
+            let category = decidesFromBanner()
+                ? NeedsYouNotificationCategory.of(
+                    kind: summary.kind, actions: summary.actions, stepUpRequired: summary.stepUpRequired
+                )
+                : nil
             return ResolvedBannerContent(
-                title: summary.title,
-                body: summary.body,
+                title: title,
+                body: body,
                 usedFallback: false,
                 badge: badge,
                 itemId: summary.itemId,
                 kind: summary.kind.rawValue,
-                category: NeedsYouNotificationCategory.of(
-                    kind: summary.kind, actions: summary.actions, stepUpRequired: summary.stepUpRequired
-                )
+                category: category,
+                interruption: interruption
             )
         } catch {
             guard let currentConnection = latestConnection(for: conn, wake: wake) else { return fallbackContent }

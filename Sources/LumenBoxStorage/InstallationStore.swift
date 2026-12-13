@@ -194,7 +194,7 @@ public struct InstallationConnection: Codable, Sendable, Hashable, Identifiable 
         serverOriginOrRelayURL: String,
         installationSessionID: UUID? = UUID(),
         needsYouCount: Int = 0,
-        redactLockScreenNotifications: Bool = false
+        redactLockScreenNotifications: Bool = true
     ) {
         self.id = id
         self.connId = connId
@@ -204,6 +204,19 @@ public struct InstallationConnection: Codable, Sendable, Hashable, Identifiable 
         self.installationSessionID = installationSessionID
         self.needsYouCount = needsYouCount
         self.redactLockScreenNotifications = redactLockScreenNotifications
+    }
+
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        id = try container.decode(String.self, forKey: .id)
+        connId = try container.decode(String.self, forKey: .connId)
+        kind = try container.decode(Kind.self, forKey: .kind)
+        displayName = try container.decode(String.self, forKey: .displayName)
+        serverOriginOrRelayURL = try container.decode(String.self, forKey: .serverOriginOrRelayURL)
+        installationSessionID = try container.decodeIfPresent(UUID.self, forKey: .installationSessionID)
+        needsYouCount = try container.decodeIfPresent(Int.self, forKey: .needsYouCount) ?? 0
+        // Default on (`INV-2699`): an older record without this key hides details on the lock screen.
+        redactLockScreenNotifications = try container.decodeIfPresent(Bool.self, forKey: .redactLockScreenNotifications) ?? true
     }
 }
 
@@ -229,6 +242,10 @@ public final class InstallationStore: @unchecked Sendable {
     /// next launch with the caches and credentials that go with them.
     private let listFileURL: URL
     private let listLockFileURL: URL
+    /// Written once lock-screen redaction has defaulted on (`INV-2699`): existing installations
+    /// saved under the earlier default (`false`) are turned on once, and any later choice to turn
+    /// it off stays off.
+    private let redactionDefaultMarkerURL: URL
     private var connections: [String: InstallationConnection] = [:]
     private var offlineStores: [String: OfflineStoreEntry] = [:]
 
@@ -237,10 +254,38 @@ public final class InstallationStore: @unchecked Sendable {
         self.rootDirectory = rootDirectory
         listFileURL = rootDirectory.appendingPathComponent("installations.json")
         listLockFileURL = rootDirectory.appendingPathComponent("installations.lock")
+        redactionDefaultMarkerURL = rootDirectory.appendingPathComponent("redaction-default.v1")
         try FileManager.default.createDirectory(at: rootDirectory, withIntermediateDirectories: true)
+        try migrateRedactionDefaultIfNeeded()
         // A list that cannot be read is started over.
         if let data = try? Data(contentsOf: listFileURL) {
             connections = (try? JSONDecoder().decode([String: InstallationConnection].self, from: data)) ?? [:]
+        }
+    }
+
+    private func migrateRedactionDefaultIfNeeded() throws {
+        guard !FileManager.default.fileExists(atPath: redactionDefaultMarkerURL.path) else { return }
+        try InstallationListFileLock.withLock(at: listLockFileURL) {
+            guard !FileManager.default.fileExists(atPath: redactionDefaultMarkerURL.path) else { return }
+            guard FileManager.default.fileExists(atPath: listFileURL.path) else {
+                try Data().write(to: redactionDefaultMarkerURL, options: .atomic)
+                return
+            }
+            let data = try Data(contentsOf: listFileURL)
+            guard var existing = try? JSONDecoder().decode([String: InstallationConnection].self, from: data) else {
+                // Leave a corrupt index untouched so recovery can quarantine the original bytes.
+                return
+            }
+            var changed = false
+            for (id, var connection) in existing where !connection.redactLockScreenNotifications {
+                connection.redactLockScreenNotifications = true
+                existing[id] = connection
+                changed = true
+            }
+            if changed {
+                try JSONEncoder().encode(existing).write(to: listFileURL, options: .atomic)
+            }
+            try Data().write(to: redactionDefaultMarkerURL, options: .atomic)
         }
     }
 
@@ -272,6 +317,10 @@ public final class InstallationStore: @unchecked Sendable {
                 throw InstallationStoreError.installationIndexUnavailable
             }
             try FileManager.default.removeItem(at: listFileURL)
+            // Corrupt index recovered: mark the migration boundary complete so later opt-outs stay.
+            if !FileManager.default.fileExists(atPath: redactionDefaultMarkerURL.path) {
+                try Data().write(to: redactionDefaultMarkerURL, options: .atomic)
+            }
             connections = [:]
             return true
         }

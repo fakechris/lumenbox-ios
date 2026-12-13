@@ -98,4 +98,25 @@ public extension InstallationProblem {
         default: false
         }
     }
+
+    /// Whether signing in to the installation again is the way out (`INV-2699`).
+    var needsSignInAgain: Bool {
+        switch self {
+        case .notSignedIn, .accessRemoved, .keyChanged, .stepUpRejected, .stepUpUnavailable: true
+        case .refused(_, _, let status): status == 401
+        default: false
+        }
+    }
+
+    /// Whether the item itself expired or vanished on the server (`404 api-not-found`, `410`, or
+    /// an expired code that is not a credential expiry, `INV-2699`).
+    var isExpiredOrGone: Bool {
+        guard !needsSignInAgain else { return false }
+        switch self {
+        case .refused("api-not-found", _, 404): return true
+        case .refused(_, _, 410): return true
+        case .refused(let code, _, _): return code.lowercased().contains("expired")
+        default: return false
+        }
+    }
 }

@@ -86,9 +86,13 @@ extension AppLock {
     }()
 
     /// The device's own lock: Face ID or Touch ID where they are, and the system passcode always
-    /// where it is set.
+    /// where it is set. Mirrored into the App Group defaults so the notification service extension
+    /// omits quick-action buttons while the lock is on (`INV-2699`).
     static func system() -> AppLock {
-        AppLock(defaults: .standard) { reason in
+        AppLock(
+            defaults: .standard,
+            mirror: UserDefaults(suiteName: AppModel.groupIdentifier)
+        ) { reason in
             let context = LAContext()
             _ = try await context.evaluatePolicy(.deviceOwnerAuthentication, localizedReason: reason)
         }

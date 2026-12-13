@@ -5530,6 +5530,171 @@
           }
         }
       }
+    },
+    "Open LumenBox to read it.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "打开 LumenBox 查看。"
+          }
+        }
+      }
+    },
+    "This one no longer needs you.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "这条已经不需要你了。"
+          }
+        }
+      }
+    },
+    "This now needs verifying.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "这条现在需要验证。"
+          }
+        }
+      }
+    },
+    "Unlock LumenBox to confirm.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "打开 LumenBox 确认。"
+          }
+        }
+      }
+    },
+    "Could not allow: cannot reach %@": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "没允许成：连不上「%@」"
+          }
+        }
+      }
+    },
+    "Could not refuse: cannot reach %@": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "没拒绝成：连不上「%@」"
+          }
+        }
+      }
+    },
+    "Could not allow: %@ unreachable, kept to send": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "没允许成：连不上「%@」，连上后再发"
+          }
+        }
+      }
+    },
+    "Could not refuse: %@ unreachable, kept to send": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "没拒绝成：连不上「%@」，连上后再发"
+          }
+        }
+      }
+    },
+    "Could not allow: sign in again": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "没允许成：需要重新登录"
+          }
+        }
+      }
+    },
+    "Could not refuse: sign in again": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "没拒绝成：需要重新登录"
+          }
+        }
+      }
+    },
+    "Could not allow: this one expired": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "没允许成：这条已过期"
+          }
+        }
+      }
+    },
+    "Could not refuse: this one expired": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "没拒绝成：这条已过期"
+          }
+        }
+      }
+    },
+    "Could not allow: open LumenBox to try again": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "没允许成：打开 LumenBox 再试"
+          }
+        }
+      }
+    },
+    "Could not refuse: open LumenBox to try again": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "没拒绝成：打开 LumenBox 再试"
+          }
+        }
+      }
+    },
+    "Open LumenBox to handle it.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "打开 LumenBox 处理。"
+          }
+        }
+      }
     }
   },
   "version": "1.0"
