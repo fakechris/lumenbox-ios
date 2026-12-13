@@ -535,7 +535,9 @@ struct SharedConversationTests {
         let flow = makeList(world)
         await flow.load()
         flow.markOpened(flow.conversations[0])
-        try await waitUntil { world.server.asked("dee", prefix: readPath).count == 1 }
+        // The server's record of the look, not its log of it: the two are written one after the
+        // other, and the server's word is armed again below.
+        try await waitUntil { world.server.unread["dee"]?["c-1"] == 0 }
 
         // Written in since: news.
         world.server.conversations = [conversation("c-1", updatedAt: "2026-12-01T10:20:00Z")]
@@ -834,8 +836,10 @@ struct SharedConversationTests {
         world.server.boxesThrow = DeviceSessionError.accessRemoved
         await roster.load()
         #expect(roster.phase == .failed(.accessRemoved))
+        #expect(roster.lastProblem == .accessRemoved, "and nothing asked after it says otherwise")
         #expect(roster.heldBoxIds == nil)
         #expect(roster.cachedBoxes() == nil, "and nothing of it is kept")
+        #expect(world.server.asked("dee", method: "GET", prefix: "/api/v1/work").count == 1, "the reading ends there")
     }
 
     @Test("A conversation on a page behind the first is known by the server's word too")
@@ -883,8 +887,10 @@ struct SharedConversationTests {
         world.server.boxesRefusal = (401, "access-removed")
         await roster.load()
         #expect(roster.phase == .failed(.accessRemoved))
+        #expect(roster.lastProblem == .accessRemoved)
         #expect(roster.heldBoxIds == nil)
         #expect(roster.cachedBoxes() == nil, "and nothing of it is kept")
+        #expect(world.server.asked("dee", method: "GET", prefix: "/api/v1/work").count == 1, "the reading ends there")
     }
 
     // MARK: - Who said it
