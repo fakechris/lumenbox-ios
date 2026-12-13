@@ -44,6 +44,11 @@ public final class ConversationsFlow {
     public private(set) var firstPageReads = 0
     /// The conversations with something new since they were last read, by id.
     public private(set) var changed: Set<String> = []
+    /// What the server says the caller has not looked at in each conversation it listed
+    /// (`Conversation.unreadCount`, `INV-2995`), by id: the person's own count, the same on the page
+    /// and on their other phones. `nil` for one it said nothing of — a server from before unread
+    /// was the server's to keep — and for one it did not list.
+    public private(set) var unreadSaid: [String: Int64] = [:]
     /// The change ledger's position: everything up to it has been looked at, and kept for the
     /// next launch.
     public private(set) var durableSeq: Int64 = 0
@@ -112,6 +117,17 @@ public final class ConversationsFlow {
     /// nothing of them once it can be read again.
     private var readBeforeRestored: Set<String> = []
     private var clearedBeforeRestored: Set<String> = []
+    /// The looks under way to the server, by conversation, and those to tell again once one ends
+    /// (`INV-2995`).
+    private var telling: Set<String> = []
+    private var toTellAgain: Set<String> = []
+    /// Whether the server is told of a look at all: not once it said it has no look to be told.
+    private var tells = true
+    /// The conversations looked at on this phone — opened here, in this launch or one before
+    /// (`markOpened`) — kept with the record. Only for these does the record stand over what the
+    /// server still counts (`said`); a conversation only ever listed is no look of this phone's, and
+    /// the server's word stands (`INV-2995`).
+    private var looked: Set<String> = []
 
     public let connectionId: String
     /// This flow's store, under the session the flow was made in (`INV-2994`): of none once
@@ -220,6 +236,8 @@ public final class ConversationsFlow {
             let added = page.items.filter { !known.contains($0.id) }
             conversations += added
             syncChildren(added)
+            added.forEach { takeUnread($0) }
+            keepUnread()
             nextCursor = page.nextCursor
             loadedBehind = true
             remember()
@@ -363,6 +381,8 @@ public final class ConversationsFlow {
                 conversations.removeAll { $0.id == change.id }
                 changedUpdated = changed.remove(change.id) != nil
                 openedAt[change.id] = nil
+                unreadSaid[change.id] = nil
+                keepUnread()
                 if !restoredPosition { clearedBeforeRestored.insert(change.id) }
                 keepOpened()
                 remember()
@@ -475,6 +495,8 @@ public final class ConversationsFlow {
             nextCursor = page.nextCursor
         }
         syncChildren(items)
+        items.forEach { takeUnread($0) }
+        keepUnread()
         phase = .ready
         lastProblem = nil
         firstPageReads += 1
@@ -605,14 +627,18 @@ public final class ConversationsFlow {
 
     // MARK: - What is new
 
-    /// Whether something was written in the conversation since it was last opened here (`INV-2697`).
-    /// The contract has no unread for a person — `unreadSentIds` is the other way round, what the
-    /// person sent that the agent has not taken in — so this phone keeps it itself: when the
-    /// conversation was last opened, as its `updatedAt` stood then, and anything later is news. One
-    /// never opened counts from when this phone first listed it, so a new phone does not find every
-    /// conversation new. It is this phone's own knowledge: another device does not change it.
+    /// Whether something was said in the conversation that the person has not looked at
+    /// (`INV-2697`, `INV-2995`).
+    ///
+    /// Where the server keeps unread (`unreadSaid`), its word is the news: read here, on the page or
+    /// on another phone, it is read for the person everywhere. Where it keeps none — a server from
+    /// before unread was the server's to keep — this phone keeps it itself: when the conversation
+    /// was last opened, as its `updatedAt` stood then, and anything later is news. One never opened
+    /// counts from when this phone first listed it, so a new phone does not find every conversation
+    /// new.
     public func hasNews(_ conversation: Conversation) -> Bool {
         readPosition()
+        if let said = unreadSaid[conversation.id] { return said > 0 }
         return Self.isLater(conversation.updatedAt, than: openedAt[conversation.id])
     }
 
@@ -620,9 +646,24 @@ public final class ConversationsFlow {
     /// after is news.
     public func markOpened(_ conversation: Conversation) {
         readPosition()
+        if looked.insert(conversation.id).inserted { keepLooked() }
+        // Looked at here: read here at once, whatever the server still counts, and it is told
+        // (`INV-2995`).
+        if let said = unreadSaid[conversation.id], said > 0 {
+            unreadSaid[conversation.id] = 0
+            keepUnread()
+            tell(conversation.id)
+        }
         guard openedAt[conversation.id] != conversation.updatedAt else { return }
         openedAt[conversation.id] = conversation.updatedAt
         keepOpened()
+    }
+
+    /// How much the server says the person has not looked at in the conversation, when it keeps
+    /// unread (`Conversation.unreadCount`, `INV-2995`); `nil` when it keeps none or did not list
+    /// the conversation.
+    public func unread(_ conversation: Conversation) -> Int64? {
+        unreadSaid[conversation.id]
     }
 
     /// Whether `updatedAt` is later than a time kept before. Times that cannot be read are compared
@@ -663,6 +704,7 @@ public final class ConversationsFlow {
             changed = []
             loadedBehind = false
             gone = []
+            unreadSaid = [:]
         }
         lastProblem = problem
         if conversations.isEmpty { phase = .failed(problem) }
@@ -672,7 +714,9 @@ public final class ConversationsFlow {
         readPosition()
         guard let offline = try? sessionStore.offline() else { return }
         try? offline.put(conversations, table: "conversations", key: "list")
-        // A conversation this phone has no record of counts from where it stands now.
+        // A conversation this phone has no record of counts from where it stands now. It is a listing's
+        // record, not a look: where the server keeps what the person has not looked at, its word stands
+        // over it (`said`, `INV-2995`).
         var counted = false
         for conversation in conversations where conversation.updatedAt != nil && openedAt[conversation.id] == nil {
             openedAt[conversation.id] = conversation.updatedAt
@@ -700,6 +744,13 @@ public final class ConversationsFlow {
             // What was marked as opened since is not unmarked.
             for (id, at) in savedOpened where openedAt[id] == nil && !clearedBeforeRestored.contains(id) { openedAt[id] = at }
         }
+        if let savedLooked = try? offline.value([String].self, table: "conversations", key: "looked") {
+            looked.formUnion(savedLooked)
+        }
+        // What the server last said of each conversation is kept with the record; said since, it stands.
+        if let savedUnread = try? offline.value([String: Int64].self, table: "conversations", key: "unread") {
+            unreadSaid.merge(savedUnread) { current, _ in current }
+        }
         if !readBeforeRestored.isEmpty || !clearedBeforeRestored.isEmpty {
             // What was kept could not be told of them when they happened: it is told now.
             keepChanged()
@@ -707,6 +758,97 @@ public final class ConversationsFlow {
         }
         readBeforeRestored = []
         clearedBeforeRestored = []
+    }
+
+    /// The server's count of what the person has not looked at in the conversation, as this phone's
+    /// own record stands (`INV-2995`): nothing later than what was opened here — in this launch or
+    /// one before — is unread here, whatever the server still counts. When this phone listed the
+    /// conversation and never opened it, its record is no look, and the server's count stands.
+    private func said(_ counted: Int64, of conversation: Conversation) -> Int64 {
+        guard counted > 0, looked.contains(conversation.id), let opened = openedAt[conversation.id] else { return counted }
+        return Self.isLater(conversation.updatedAt, than: opened) ? counted : 0
+    }
+
+    /// What the server says of a conversation's unread, taken as the list is read (`INV-2995`).
+    ///
+    /// A page from before a look here may still count what was opened here since: it is read all the
+    /// same, and the look is told again, so the page and the person's other phones come to say so.
+    /// What the server counts nothing of was read — here, on the page or on another phone — and this
+    /// phone's own record says so too.
+    private func takeUnread(_ item: Conversation) {
+        guard let counted = item.unreadCount else {
+            // A server from before unread was the server's to keep: this phone's own record decides.
+            unreadSaid[item.id] = nil
+            return
+        }
+        unreadSaid[item.id] = said(counted, of: item)
+        guard unreadSaid[item.id] == 0 else { return }
+        if Self.isLater(item.updatedAt, than: openedAt[item.id]) {
+            openedAt[item.id] = item.updatedAt
+            keepOpened()
+        }
+        if counted > 0 { tell(item.id) }
+    }
+
+    /// Has the server told of a look at the conversation (`POST /conversations/{id}/read`,
+    /// `INV-2995`): the person's own unread is gone there, on the page and on their other phones;
+    /// another member's is not touched. One look under way at a time to a conversation, and one asked
+    /// for meanwhile goes after it. Nothing is waited for: what the phone shows is its own.
+    private func tell(_ conversationId: String) {
+        guard tells else { return }
+        if telling.contains(conversationId) {
+            toTellAgain.insert(conversationId)
+            return
+        }
+        telling.insert(conversationId)
+        Task { await self.tellRead(conversationId) }
+    }
+
+    private func tellRead(_ conversationId: String) async {
+        defer {
+            telling.remove(conversationId)
+            if toTellAgain.remove(conversationId) != nil { tell(conversationId) }
+        }
+        guard !sessionStore.isReplaced, let transport = try? await transportProvider() else { return }
+        let response: TransportResponse
+        do {
+            response = try await transport.send(TransportRequest(
+                method: "POST", path: "/api/v1/conversations/\(Self.query(conversationId))/read",
+                headers: ["accept": "application/json"]
+            ))
+        } catch {
+            // Not told: the next listing that still counts it unread asks again.
+            return
+        }
+        // The answer says what the list says when it is read again; nothing is taken from it here,
+        // where a page read since may already stand beyond it.
+        if let problem = InstallationProblem.check(response) {
+            if case .accessRemoved = problem { failed(problem) }
+            // By the status alone, as "send now" is (`ConversationFlow.refuseSendNow`): a 404 with no
+            // code of the server's is a server without the look, and it is asked no more. One that
+            // names no conversation (`api-not-found`) is that conversation's alone — gone, or no longer
+            // the person's to read — and nothing more is said of it until the list is.
+            if case .refused(let code, _, 404) = problem {
+                if code == "api-not-found" {
+                    unreadSaid[conversationId] = nil
+                    keepUnread()
+                } else {
+                    tells = false
+                }
+            }
+        }
+    }
+
+    private func keepLooked() {
+        guard let offline = try? sessionStore.offline() else { return }
+        try? offline.put(Array(looked).sorted(), table: "conversations", key: "looked")
+    }
+
+    /// What the server said of each conversation is written down as it is read, so a launch with
+    /// nothing to reach still knows what is news and what was looked at.
+    private func keepUnread() {
+        guard let offline = try? sessionStore.offline() else { return }
+        try? offline.put(unreadSaid, table: "conversations", key: "unread")
     }
 
     private func keepOpened() {

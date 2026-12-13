@@ -319,6 +319,10 @@ struct ConversationScreen: View {
             roster.follow(agentId)
             await roster.loadWork(agentId: agentId)
         }
+        // Who is signed in here, for the words about to be sent (`INV-2995`).
+        .task(id: flow.connectionId) {
+            await identity?.load()
+        }
         // Written in while the person is here: read as it arrives, so only what comes after they
         // leave is news.
         .onChange(of: list.conversations.first { $0.id == flow.conversationId }?.updatedAt) { _, _ in
@@ -411,8 +415,10 @@ struct ConversationScreen: View {
         }
         .safeAreaInset(edge: .bottom, spacing: 0) {
             VStack(spacing: 0) {
-                // Above the composer and outside what scrolls: what the agent waits for.
+                // Above the composer and outside what scrolls: what the agent waits for, and
+                // — where others read it too — who reads what is about to be sent.
                 needDock
+                if !dockLayout.composerOneLine && !keyboardUp { audienceNotice }
                 composer
             }
         }
@@ -431,7 +437,10 @@ struct ConversationScreen: View {
             ForEach(timeline) { item in
                 switch item {
                 case .message(let message):
-                    MessageView(message: message, flow: flow, surroundings: surroundings)
+                    MessageView(
+                        message: message, flow: flow, surroundings: surroundings,
+                        installation: connection?.kind ?? .organisation
+                    )
                         .id(item.id)
                 case .processGroup(let group):
                     ProcessCapsule(group: group, expandedGroups: $expandedGroups)
@@ -704,6 +713,62 @@ struct ConversationScreen: View {
         guard let boardFlow else { throw InstallationProblem.unexpected }
         let record = try await boardFlow.deliverable(ref.id)
         return try await boardFlow.file(of: record)
+    }
+
+    // MARK: - Who reads it (`INV-2995`)
+
+    /// Who is signed in to this installation, asked as the conversation opens.
+    private var identity: IdentityFlow? {
+        connection.map { model.identity(for: $0) }
+    }
+
+    /// Who may read what the person is about to send here: the installation's kind, the
+    /// conversation, and the agent's box (`ConversationAudience`). Where the contract says nothing
+    /// of who reads — a personal installation's one Owner, another thread — nothing is said.
+    private var audience: ConversationAudience? {
+        guard let connection,
+              let conversation = list.conversations.first(where: { $0.id == flow.conversationId }) else { return nil }
+        let roster = model.roster(for: connection)
+        let found = ConversationAudience.of(
+            installation: connection.kind,
+            conversation: conversation,
+            agent: roster.agents.first { $0.id == conversation.agentId },
+            heldBoxIds: roster.heldBoxIds
+        )
+        switch found {
+        case .membersWithAccess: return found
+        case .owner, .asTheThreadIs: return nil
+        }
+    }
+
+    /// Above the composer, before the person sends (`INV-2995`): who they are signed in as, and
+    /// who else reads it — an organisation's agent's own conversation is every member's with
+    /// access to the agent. An agent in the person's own sandbox is said first. Put away while an
+    /// open card has the room (`NeedDockLayout`) and while the keyboard is up.
+    @ViewBuilder
+    private var audienceNotice: some View {
+        if case .membersWithAccess(let agentName, let inOwnBox)? = audience {
+            VStack(alignment: .leading, spacing: 2) {
+                if inOwnBox {
+                    Text(L10n.format("To %@ in your sandbox", agentName))
+                        .font(.caption)
+                }
+                Text(audienceWords)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+            .padding(.horizontal, 16)
+            .padding(.vertical, 4)
+            .accessibilityIdentifier("conversation.audience")
+        }
+    }
+
+    /// Who is signed in is said when the installation has said it; who else reads is said either way.
+    private var audienceWords: String {
+        if let name = identity?.me?.name, !name.isEmpty {
+            return L10n.format("Sending as %@. Other members with access to this agent may see your messages.", name)
+        }
+        return String(localized: "Other members with access to this agent may see your messages.")
     }
 
     // MARK: - The composer
@@ -1061,22 +1126,19 @@ struct MessageView: View {
     let message: Message
     let flow: ConversationFlow
     var surroundings = ConversationSurroundings()
+    /// The installation the conversation is of: on a personal one a person's words are its one
+    /// Owner's; in an organisation, only what this phone sent is this phone's (`INV-2995`).
+    var installation: InstallationConnection.Kind = .organisation
 
     var body: some View {
         switch message.kind {
         case .known(.person):
-            VStack(alignment: .trailing, spacing: 4) {
-                WordsView(text: message.text ?? "")
-                if flow.wasAskedToReadNow(message) {
-                    // Asked for at once: the agent takes it in once the step under way ends.
-                    Text("Asked to read it now")
-                        .font(.caption)
-                } else if flow.isUnread(message) {
-                    notReadYet
-                }
+            switch speaker {
+            case .me:
+                mine
+            default:
+                anotherPersons
             }
-            .frame(maxWidth: .infinity, alignment: .trailing)
-            .foregroundStyle(.secondary)
         case .known(.agent), .known(.teammate):
             AgentWordsView(
                 text: message.text ?? "", files: message.files ?? [], from: message.from,
@@ -1116,6 +1178,50 @@ struct MessageView: View {
                 }
             }
         }
+    }
+
+    /// Who said it, as far as the record says (`MessageSpeaker`, `INV-2995`).
+    private var speaker: MessageSpeaker {
+        MessageSpeaker.of(message, on: installation, sentFromHere: flow.wasSentFromHere(message))
+    }
+
+    /// What this phone sent: on this side, with the marks of what the agent has not taken in.
+    private var mine: some View {
+        VStack(alignment: .trailing, spacing: 4) {
+            WordsView(text: message.text ?? "")
+            if flow.wasAskedToReadNow(message) {
+                // Asked for at once: the agent takes it in once the step under way ends.
+                Text("Asked to read it now")
+                    .font(.caption)
+            } else if flow.isUnread(message) {
+                notReadYet
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .trailing)
+        .foregroundStyle(.secondary)
+    }
+
+    /// A person's words that are not known to be this phone's (`INV-2995`): on the other side,
+    /// under who said them — the chat they came through, or a member of the organisation, whose
+    /// name the record does not give.
+    private var anotherPersons: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            switch speaker {
+            case .personIn(let chat):
+                Text(chat)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            case .member:
+                Text("Someone")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            default:
+                EmptyView()
+            }
+            WordsView(text: message.text ?? "")
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .accessibilityIdentifier("conversation.words-from-another")
     }
 
     /// What a person sent that the agent has not taken in yet — queued behind what it is doing —

@@ -201,6 +201,9 @@ struct MeScreen: View {
                 Text(reached(installation))
                     .font(.caption)
                     .foregroundStyle(.secondary)
+                if installation.kind == .organisation {
+                    signedInAs(installation)
+                }
                 if let standing = standings[installation.id] {
                     StandingLine(
                         standing: standing,
@@ -223,11 +226,33 @@ struct MeScreen: View {
             }
         }
         .task(id: installation.id) {
-            // A personal Mac's standing is its flow's own.
-            if installation.kind == .personalMac { standings[installation.id] = InstallationStanding.of(model.personal.phase) }
+            // A personal Mac's standing is its flow's own; an organisation says who is signed in.
+            if installation.kind == .personalMac {
+                standings[installation.id] = InstallationStanding.of(model.personal.phase)
+            } else {
+                await model.identity(for: installation).load()
+            }
         }
         .onChange(of: model.personal.phase) { _, phase in
             if installation.kind == .personalMac { standings[installation.id] = InstallationStanding.of(phase) }
+        }
+    }
+
+    /// Who is signed in to an organisation, as its server last said (`INV-2995`): one
+    /// installation's member is never said of another. Until its server answered, nothing is said; when
+    /// it answered nothing could be read, that is said.
+    @ViewBuilder
+    private func signedInAs(_ installation: InstallationConnection) -> some View {
+        let identity = model.identity(for: installation)
+        if let me = identity.me {
+            Text(L10n.format("Signed in as %@", me.name))
+                .font(.caption)
+                .foregroundStyle(.secondary)
+                .accessibilityIdentifier("me.signed-in-as")
+        } else if case .failed = identity.phase {
+            Text("Who is signed in is not confirmed yet.")
+                .font(.caption)
+                .foregroundStyle(.secondary)
         }
     }
 

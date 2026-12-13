@@ -22,6 +22,14 @@ public final class RosterFlow {
     public private(set) var agents: [Agent] = []
     /// How much work each agent has in `doing` (`GET /work?state=doing`), by agent id.
     public private(set) var doing: [String: Int] = [:]
+    /// The boxes the person holds (`GET /api/v1/boxes`, `INV-2995`), read with the agents and
+    /// kept like them: on an organisation, the personal box they are the one member of. `nil`
+    /// until read — and for a server from before the path, or one out of reach before anything
+    /// was read.
+    public private(set) var heldBoxes: [Box]?
+    /// Their ids; `nil` as `heldBoxes` is. Whether a conversation is with an agent in the
+    /// person's own sandbox is said by these (`ConversationAudience`).
+    public var heldBoxIds: Set<String>? { heldBoxes.map { Set($0.map(\.id)) } }
     /// Why the work in `doing` was not read, when the agents were and it was not.
     public private(set) var lastProblem: InstallationProblem?
     /// One agent's work (`GET /work?agentId=`), every state, by agent id: what a conversation stands
@@ -74,6 +82,12 @@ public final class RosterFlow {
         return (try? offline.value([String: Int].self, table: "roster", key: "doing")) ?? [:]
     }
 
+    /// What boxes were last read, from the encrypted cache.
+    public func cachedBoxes() -> [Box]? {
+        guard let offline = try? sessionStore.offline() else { return nil }
+        return try? offline.value([Box].self, table: "roster", key: "boxes")
+    }
+
     /// What was last read of one agent's work, from the encrypted cache.
     public func cachedWork(agentId: String) -> [Work] {
         guard let offline = try? sessionStore.offline() else { return [] }
@@ -89,6 +103,7 @@ public final class RosterFlow {
         if agents.isEmpty {
             agents = cachedAgents()
             doing = cachedDoing()
+            if heldBoxes == nil { heldBoxes = cachedBoxes() }
             phase = agents.isEmpty ? .loading : .ready
         }
         guard let transport = try? await transportProvider() else {
@@ -111,6 +126,7 @@ public final class RosterFlow {
             failed(InstallationProblem.of(error))
             return
         }
+        if await readBoxes(over: transport, asked: asked) { return }
         do {
             let read = try await everyPage(of: transport, list: "/api/v1/work", filter: "state=doing") { page in
                 let work = try JSONDecoder().decode(WorkPage.self, from: page)
@@ -133,6 +149,33 @@ public final class RosterFlow {
             lastProblem = InstallationProblem.of(error)
         }
         if let followed { await loadWork(agentId: followed) }
+    }
+
+    /// The boxes the person holds, read after the agents and kept like them (`INV-2995`). A
+    /// server from before `GET /boxes`, or one that refuses it, leaves what is known standing: with
+    /// nothing known, nothing is said of a sandbox (`ConversationAudience`). Returns whether the
+    /// device's access was removed, as the agents' own reading ends the whole of this one.
+    private func readBoxes(over transport: any APITransport, asked: Int) async -> Bool {
+        do {
+            let response = try await transport.send(TransportRequest(
+                method: "GET", path: "/api/v1/boxes", headers: ["accept": "application/json"]
+            ))
+            if let problem = InstallationProblem.check(response) { throw problem }
+            let read = try JSONDecoder().decode(BoxList.self, from: response.body)
+            guard asked == generation, !sessionStore.isReplaced else { return false }
+            heldBoxes = read.items
+            if let offline = try? sessionStore.offline() {
+                try? offline.put(read.items, table: "roster", key: "boxes")
+            }
+        } catch {
+            // The device's access removed comes as the session throws it (`DeviceSessionError`), or as
+            // the server's refusal: taken as `InstallationProblem` either way.
+            let problem = InstallationProblem.of(error)
+            guard asked == generation, case .accessRemoved = problem else { return false }
+            failed(problem)
+            return true
+        }
+        return false
     }
 
     // MARK: - One agent's work
@@ -214,7 +257,15 @@ public final class RosterFlow {
     }
 
     private func failed(_ problem: InstallationProblem) {
-        if case .accessRemoved = problem { agents = []; doing = [:]; agentWork = [:] }
+        if case .accessRemoved = problem {
+            agents = []
+            doing = [:]
+            agentWork = [:]
+            heldBoxes = nil
+            if let offline = try? sessionStore.offline() {
+                try? offline.deleteRow(table: "roster", key: "boxes")
+            }
+        }
         if agents.isEmpty { phase = .failed(problem) }
         lastProblem = problem
     }

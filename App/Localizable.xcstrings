@@ -5464,6 +5464,61 @@
           }
         }
       }
+    },
+    "To %@ in your sandbox": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "发给你沙盒中的 %@"
+          }
+        }
+      }
+    },
+    "Sending as %@. Other members with access to this agent may see your messages.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "以 %@ 的身份发送。组织内其他有权访问此智能体的人可能看到你的消息。"
+          }
+        }
+      }
+    },
+    "Other members with access to this agent may see your messages.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "组织内其他有权访问此智能体的人可能看到你的消息。"
+          }
+        }
+      }
+    },
+    "Signed in as %@": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "以 %@ 的身份登录"
+          }
+        }
+      }
+    },
+    "Who is signed in is not confirmed yet.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "尚未确认登录身份。"
+          }
+        }
+      }
     }
   },
   "version": "1.0"

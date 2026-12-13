@@ -35,6 +35,8 @@ final class AppModel {
     @ObservationIgnored private var boards: [String: BoardFlow] = [:]
     /// Each installation's agents and what each is doing, kept the same way (`INV-2697`).
     @ObservationIgnored private var rosters: [String: RosterFlow] = [:]
+    /// Who is signed in to each installation, kept the same way (`INV-2995`).
+    @ObservationIgnored private var identities: [String: IdentityFlow] = [:]
     /// The two digits asked for on a phone with no screen lock, on the way to a proof for a personal
     /// Mac (`StepUpChallengePrompt`).
     private let stepUpChallenge = StepUpChallengePrompt()
@@ -367,7 +369,9 @@ final class AppModel {
         guard let current = currentInstallation else { return }
         async let agents: Void = roster(for: current).load()
         async let conversations: Void = conversations(for: current).load()
-        _ = await (agents, conversations)
+        // And who is signed in there (`INV-2995`).
+        async let who: Void = identity(for: current).load()
+        _ = await (agents, conversations, who)
     }
 
     /// The badge on the app's icon is what waits across every installation, set anew whenever that
@@ -386,6 +390,20 @@ final class AppModel {
         let flow = RosterFlow(connectionId: connection.id, store: store, transportProvider: streamingTransport(for: connection))
         conversations(for: connection).keepRosterCurrent(flow)
         rosters[key] = flow
+        return flow
+    }
+
+    /// Who is signed in to an installation (`IdentityFlow`, `INV-2995`), kept the way its other
+    /// flows are. One to an installation: what 我 and a conversation's composer say of the person
+    /// is the installation's own, never another's.
+    func identity(for connection: InstallationConnection) -> IdentityFlow {
+        let key = Self.inboxKey(connection)
+        if let flow = identities[key] { return flow }
+        forgetStaleFlows(for: connection, keeping: key)
+        let flow = IdentityFlow(
+            connectionId: connection.id, store: store, transportProvider: streamingTransport(for: connection)
+        )
+        identities[key] = flow
         return flow
     }
 
@@ -409,6 +427,7 @@ final class AppModel {
         conversationLists = conversationLists.filter { !$0.key.hasPrefix(prefix) || $0.key == activeKey }
         boards = boards.filter { !$0.key.hasPrefix(prefix) || $0.key == activeKey }
         rosters = rosters.filter { !$0.key.hasPrefix(prefix) || $0.key == activeKey }
+        identities = identities.filter { !$0.key.hasPrefix(prefix) || $0.key == activeKey }
     }
 
     /// Forgets all of the installation's flows, whichever pairing they were made for — so nothing
@@ -423,6 +442,7 @@ final class AppModel {
         conversationLists = conversationLists.filter { !$0.key.hasPrefix(prefix) }
         boards = boards.filter { !$0.key.hasPrefix(prefix) }
         rosters = rosters.filter { !$0.key.hasPrefix(prefix) }
+        identities = identities.filter { !$0.key.hasPrefix(prefix) }
     }
 
     /// The personal Mac's, whether or not the list of installations has been read since pairing.
