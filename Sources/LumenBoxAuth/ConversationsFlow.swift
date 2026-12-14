@@ -676,16 +676,21 @@ public final class ConversationsFlow {
         return updatedAt != kept
     }
 
-    /// The conversation's own flow: its messages and the person's words in it.
-    public func conversation(_ id: String) -> ConversationFlow {
-        if let flow = children[id] { return flow }
-        let canWrite = conversations.first { $0.id == id }?.canWrite ?? true
+    /// The conversation's own flow: its messages and the person's words in it. Opened `readOnly`
+    /// where nothing may be written in whatever its record says — a background run's own
+    /// conversation (`INV-2996`) — now and for as long as the flow lives.
+    public func conversation(_ id: String, readOnly: Bool = false) -> ConversationFlow {
+        if let flow = children[id] {
+            if readOnly { flow.makeReadOnly() }
+            return flow
+        }
         // Under the list's own session: replaced with the list, never standing under another.
         let flow = ConversationFlow(
-            connectionId: connectionId, conversationId: id, canWrite: canWrite,
+            connectionId: connectionId, conversationId: id, canWrite: conversations.first { $0.id == id }?.canWrite ?? true,
             sessionStore: sessionStore, transportProvider: transportProvider
         )
         children[id] = flow
+        if readOnly { flow.makeReadOnly() }
         return flow
     }
 

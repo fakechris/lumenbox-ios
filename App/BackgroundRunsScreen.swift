@@ -37,6 +37,17 @@ enum BackgroundRunWords {
     }
 }
 
+/// Why something on these pages could not be read, said for a read: nothing is kept here to be
+/// sent later, so the sentence an answer gets does not fit.
+func readProblem(_ problem: InstallationProblem) -> Text {
+    problem == .offline ? Text("Could not reach the server. Try again.") : problem.message
+}
+
+/// Why a stop did not go through, said for a stop: it is not kept to be sent later.
+private func stopProblem(_ problem: InstallationProblem) -> Text {
+    problem == .offline ? Text("Could not reach the server, so it was not stopped. Try again.") : problem.message
+}
+
 /// One background run as a row: what it is, how it stands, and what it is doing or waits on.
 struct BackgroundRunRow: View {
     let run: Fork
@@ -76,7 +87,7 @@ struct BackgroundRunsContent: View {
         switch runs.phase {
         case .failed(let problem):
             Section {
-                problem.message
+                readProblem(problem)
                 Button("Try again") { Task { await runs.reload() } }
             }
         case .ready where runs.runs.isEmpty:
@@ -158,71 +169,114 @@ struct BackgroundRunScreen: View {
     @State private var detail: ForksFlow?
     @State private var confirmingStop = false
 
-    /// What was read on its own where it could be, else the run as the list held it.
-    private var shown: Fork { detail?.runs.first { $0.id == run.id } ?? run }
+    /// Why nothing of the run is shown, when nothing is.
+    private enum Gone: Equatable {
+        /// The device's access is gone: what was read is not the person's to see.
+        case accessRemoved
+        /// The server's 404: the run is gone, or was never this sign-in's to read.
+        case notThereToRead
+    }
+
+    private var gone: Gone? {
+        guard let detail else { return nil }
+        switch detail.phase {
+        case .none: return .notThereToRead
+        case .failed(.accessRemoved): return .accessRemoved
+        case .idle, .loading, .ready, .failed: return nil
+        }
+    }
+
+    /// As read on its own, with its steps. Until that is in hand — and, with what went wrong said
+    /// below, where it could not be — the run as the list held it; after a reading that leaves
+    /// nothing to show, nothing.
+    private var shown: Fork? {
+        guard gone == nil else { return nil }
+        return detail?.runs.first { $0.id == run.id } ?? run
+    }
 
     var body: some View {
         List {
-            Section {
-                LabeledContent("State") { Text(BackgroundRunWords.status(shown.status)) }
-                if let doing = shown.activity, !doing.isEmpty {
-                    LabeledContent("Doing") { Text(doing) }
+            if let gone {
+                switch gone {
+                case .accessRemoved:
+                    Text("This device no longer has access to the organisation.")
+                case .notThereToRead:
+                    Text("This background run is no longer there to read.")
                 }
-                if let waits = shown.waitingFor, !waits.isEmpty {
-                    LabeledContent("Waits on") { Text(waits) }
+            } else if let shown {
+                Section {
+                    // Why it was sent: said of every run, whatever it was handed.
+                    Text(shown.brief)
+                        .font(.subheadline)
+                        .foregroundStyle(.secondary)
+                    LabeledContent("State") { Text(BackgroundRunWords.status(shown.status)) }
+                    if let doing = shown.activity, !doing.isEmpty {
+                        LabeledContent("Doing") { Text(doing) }
+                    }
+                    if let waits = shown.waitingFor, !waits.isEmpty {
+                        LabeledContent("Waits on") { Text(waits) }
+                    }
+                    if let reason = shown.reason, !reason.isEmpty {
+                        LabeledContent("Why") { Text(reason) }
+                    }
+                    LabeledContent("Started") { Text(shown.startedAt) }
                 }
-                if let reason = shown.reason, !reason.isEmpty {
-                    LabeledContent("Why") { Text(reason) }
-                }
-                LabeledContent("Started") { Text(shown.startedAt) }
-            }
-            if let handover = shown.handover {
-                Section("What it was handed") {
-                    if let words = handover.forwardedRequest, !words.isEmpty {
-                        Text(words)
-                            .textSelection(.enabled)
-                    }
-                    if let scope = handover.scope, !scope.isEmpty {
-                        LabeledContent("Scope") { Text(scope) }
-                    }
-                    if let limits = handover.doNotTouch, !limits.isEmpty {
-                        LabeledContent("Do not touch") { Text(limits.joined(separator: ", ")) }
-                    }
-                    if let doneWhen = handover.doneWhen, !doneWhen.isEmpty {
-                        LabeledContent("Done when") { Text(doneWhen) }
-                    }
-                }
-            }
-            if let steps = shown.steps, !steps.isEmpty {
-                Section("Steps") {
-                    ForEach(Array(steps.enumerated()), id: \.offset) { _, step in
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text(BackgroundRunWords.step(step.event))
-                                .font(.subheadline.weight(.medium))
-                            if let said = step.detail, !said.isEmpty {
-                                Text(said)
-                                    .font(.caption)
-                            }
-                            Text(step.at)
-                                .font(.caption2)
-                                .foregroundStyle(.secondary)
+                if let handover = shown.handover {
+                    Section("What it was handed") {
+                        if let words = handover.forwardedRequest, !words.isEmpty {
+                            Text(words)
+                                .textSelection(.enabled)
+                        }
+                        if let scope = handover.scope, !scope.isEmpty {
+                            LabeledContent("Scope") { Text(scope) }
+                        }
+                        if let limits = handover.doNotTouch, !limits.isEmpty {
+                            LabeledContent("Do not touch") { Text(limits.joined(separator: ", ")) }
+                        }
+                        if let doneWhen = handover.doneWhen, !doneWhen.isEmpty {
+                            LabeledContent("Done when") { Text(doneWhen) }
                         }
                     }
                 }
-            }
-            Section("Conversations") {
-                NavigationLink {
-                    ConversationScreen(flow: conversations.conversation(shown.conversationId), list: conversations)
-                } label: {
-                    Label("Its conversation", systemImage: "bubble.left")
+                if let steps = shown.steps, !steps.isEmpty {
+                    Section("Steps") {
+                        ForEach(Array(steps.enumerated()), id: \.offset) { _, step in
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(BackgroundRunWords.step(step.event))
+                                    .font(.subheadline.weight(.medium))
+                                if let said = step.detail, !said.isEmpty {
+                                    Text(said)
+                                        .font(.caption)
+                                }
+                                Text(step.at)
+                                    .font(.caption2)
+                                    .foregroundStyle(.secondary)
+                            }
+                        }
+                    }
                 }
-                NavigationLink {
-                    ConversationScreen(flow: conversations.conversation(shown.parentConversationId), list: conversations)
-                } label: {
-                    Label("The conversation that sent it", systemImage: "arrow.turn.up.left")
+                Section("Conversations") {
+                    // Its own conversation is read-only (`fork-read-only`), and its record does not say so.
+                    NavigationLink {
+                        ConversationScreen(flow: conversations.conversation(shown.conversationId, readOnly: true), list: conversations)
+                    } label: {
+                        Label("Its conversation", systemImage: "bubble.left")
+                    }
+                    NavigationLink {
+                        ConversationScreen(flow: conversations.conversation(shown.parentConversationId), list: conversations)
+                    } label: {
+                        Label("The conversation that sent it", systemImage: "arrow.turn.up.left")
+                    }
+                }
+                stopSection(shown)
+            }
+            // The run could not be read on its own: said, with the way to read it again.
+            if let detail, let problem = detail.lastProblem {
+                Section {
+                    readProblem(problem)
+                    Button("Try again") { Task { await detail.reload() } }
                 }
             }
-            stopSection
         }
         .navigationTitle(run.title)
         .navigationBarTitleDisplayMode(.inline)
@@ -239,9 +293,10 @@ struct BackgroundRunScreen: View {
 
     /// The stop, where the run can still be stopped; then what the server said of it.
     @ViewBuilder
-    private var stopSection: some View {
+    private func stopSection(_ shown: Fork) -> some View {
         Section {
-            if detail != nil, ForksFlow.canStop(shown) {
+            // Only of the run as read on its own: what the list held may say it still goes when it does not.
+            if detail?.phase == .ready, ForksFlow.canStop(shown) {
                 Button("Stop", role: .destructive) { confirmingStop = true }
                     .disabled(detail?.cancelling != nil)
             }
@@ -251,7 +306,7 @@ struct BackgroundRunScreen: View {
             case nil: EmptyView()
             }
             if let problem = detail?.lastStopProblem {
-                problem.message
+                stopProblem(problem)
             }
         } footer: {
             Text("It does its work in its own conversation, and only the turn that started it steers it. Here it can be stopped.")
@@ -266,7 +321,7 @@ struct BackgroundRunScreen: View {
     }
 
     private func stop() async {
-        guard let detail else { return }
+        guard let detail, let shown else { return }
         _ = await detail.stop(shown)
         stopped()
     }

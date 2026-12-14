@@ -239,12 +239,32 @@ struct ConversationScreen: View {
         connection.map { model.board(for: $0) }
     }
 
+    /// What a reading of the background runs is keyed on (`INV-2996`): when any of it moves, they
+    /// are read again.
+    private struct RunsReading: Equatable {
+        let conversation: String
+        let changes: Int64
+        let turn: String?
+        let running: Bool
+        let connected: Bool
+    }
+
     /// The background runs this conversation sent out (`GET /conversations/{id}/forks`), for the
-    /// bar at the top. A server without them shows no bar.
+    /// bar at the top. A server without them shows no bar. After the first reading, once for a run
+    /// of changes rather than one each: the reading is begun again as the key moves, and the one
+    /// on its way, still waiting, is dropped.
     private func readRuns() async {
         guard let connection else { return }
         let runs = self.runs ?? model.backgroundRuns(for: connection)
+        let first = self.runs == nil
         self.runs = runs
+        if !first {
+            do {
+                try await Task.sleep(for: .milliseconds(300))
+            } catch {
+                return
+            }
+        }
         await runs.load(.conversation(flow.conversationId))
     }
 
@@ -272,7 +292,18 @@ struct ConversationScreen: View {
                 preview: $preview,
                 previewProblem: $previewProblem
             )
-            .task(id: flow.conversationId) { await readRuns() }
+            // Read as the conversation appears, and again as something happens that may have sent
+            // a run out or ended one: a change on the installation (`fork` changes come there
+            // too), the agent's turn starting or ending, the line coming back.
+            .task(id: RunsReading(
+                conversation: flow.conversationId,
+                changes: list.durableSeq,
+                turn: flow.live.turnId,
+                running: flow.live.running,
+                connected: flow.streamConnected
+            )) {
+                await readRuns()
+            }
             .sheet(isPresented: $runsShown) {
                 if let runs {
                     BackgroundRunsSheet(runs: runs, conversations: list)

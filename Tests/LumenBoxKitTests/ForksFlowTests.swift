@@ -203,6 +203,36 @@ struct ForksFlowTests {
         #expect(world.server.requests.filter { $0.method == "POST" }.isEmpty)
     }
 
+    @Test("A run's own conversation is read-only from its page, whatever its record says of the credential; the one that sent it out is as ever")
+    func aRunsOwnConversationIsReadOnly() throws {
+        let world = try makeWorld()
+        defer { try? FileManager.default.removeItem(at: world.root) }
+        let server = ChatServer()
+        let list = ConversationsFlow(
+            connectionId: "org-acme", store: world.store, transportProvider: { server as any StreamingTransport }
+        )
+
+        // Not in the list yet: writable by default, unless opened as a run's own.
+        let own = list.conversation("c-child", readOnly: true)
+        #expect(!own.canWrite)
+        // The list's word of it — a driver's credential, which the record says may write — does not open it.
+        own.follow(conversation(id: "c-child", canWrite: true))
+        #expect(!own.canWrite)
+        #expect(list.conversation("c-child") === own, "the same flow, and still read-only")
+        #expect(!own.canWrite)
+
+        // Opened first without that word, then from the run's page: read-only from then on.
+        let late = list.conversation("c-late")
+        #expect(late.canWrite)
+        #expect(list.conversation("c-late", readOnly: true) === late)
+        #expect(!late.canWrite)
+        late.follow(conversation(id: "c-late", canWrite: true))
+        #expect(!late.canWrite)
+
+        // The conversation that sent the run out is as ever.
+        #expect(list.conversation("c-1").canWrite)
+    }
+
     // MARK: - What cannot be read
 
     @Test("A server without background runs has none to show, and nothing the matter; so has one this sign-in may not read them of")

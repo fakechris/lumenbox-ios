@@ -657,7 +657,7 @@ struct WorkScreen: View {
         if let runs {
             if case .failed(let problem) = runs.phase {
                 Section("Background runs") {
-                    problem.message
+                    readProblem(problem)
                     Button("Try again") { Task { await runs.reload() } }
                 }
             } else if !runs.runs.isEmpty {
