@@ -25,7 +25,8 @@ struct XcodeGenProjectTests {
         #expect(extensionTarget.contains("keychain-access-groups:"))
         #expect(extensionTarget.contains(sharedAccessGroup))
         #expect(extensionTarget.contains("LumenBoxSharedKeychainAccessGroup: \"\(sharedAccessGroup)\""))
-        #expect(project.components(separatedBy: "App/PrivacyInfo.xcprivacy").count == 3)
+        // Once by each target: the app, the notification extension and the share extension.
+        #expect(project.components(separatedBy: "App/PrivacyInfo.xcprivacy").count == 4)
         #expect(project.contains("App/PushPreferences.xcstrings"))
 
         let manifestURL = root.appendingPathComponent("App/PrivacyInfo.xcprivacy")
@@ -40,6 +41,38 @@ struct XcodeGenProjectTests {
         })
         #expect(FileManager.default.fileExists(atPath: root.appendingPathComponent("Scripts/validate-ios-push-build.sh").path))
         #expect(FileManager.default.fileExists(atPath: root.appendingPathComponent("App/PushPreferences.xcstrings").path))
+    }
+
+    @Test func shareExtensionIsNestedUnderTheAppAndSharesItsKeychainAndGroup() throws {
+        let root = URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+        let project = try String(contentsOf: root.appendingPathComponent("project.yml"), encoding: .utf8)
+        // The share extension's own lines of the spec: up to the target written after it.
+        let afterShare = try #require(project.components(separatedBy: "  LumenBoxShareExtension:").last)
+        let shareTarget = try #require(afterShare.components(separatedBy: "  LumenBoxNotificationService:").first)
+        let app = try #require(project.components(separatedBy: "  LumenBoxShareExtension:").first)
+        let sharedAccessGroup = "$(AppIdentifierPrefix)com.lumenopen.LumenBox"
+
+        // Embedded in the app, so the app's build builds it (`ci.yml` builds the app's scheme).
+        #expect(app.contains("- target: LumenBoxShareExtension\n        embed: true"))
+        #expect(shareTarget.contains("PRODUCT_BUNDLE_IDENTIFIER: com.lumenopen.LumenBox.LumenBoxShareExtension"))
+        #expect(shareTarget.contains("keychain-access-groups:"))
+        #expect(shareTarget.contains(sharedAccessGroup))
+        #expect(shareTarget.contains("LumenBoxSharedKeychainAccessGroup: \"\(sharedAccessGroup)\""))
+        #expect(shareTarget.contains("- group.com.lumenopen.lumenbox"))
+        #expect(shareTarget.contains("com.apple.share-services"))
+        #expect(shareTarget.contains("NSExtensionPrincipalClass: $(PRODUCT_MODULE_NAME).ShareViewController"))
+        // Offered for text, one address, images and files; the counts together may not pass sixteen.
+        #expect(shareTarget.contains("NSExtensionActivationSupportsText: true"))
+        let counted = try NSRegularExpression(pattern: "WithMaxCount: (\\d+)").matches(
+            in: shareTarget, range: NSRange(shareTarget.startIndex..., in: shareTarget)
+        ).compactMap { match -> Int? in
+            Range(match.range(at: 1), in: shareTarget).flatMap { Int(shareTarget[$0]) }
+        }
+        // An address, images and files.
+        #expect(counted.count == 3)
+        #expect(counted.reduce(0, +) <= 16)
+        #expect(shareTarget.contains("path: App/Localizable.xcstrings"))
     }
 
     @Test func installationListKeepsExplicitTrailingRemovalAfterAddingLeadingAction() throws {

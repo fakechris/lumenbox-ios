@@ -108,6 +108,9 @@ struct MainTabsView: View {
     /// The last banner tapped. A tap whose item takes a reading is still under way when a later
     /// one lands; where the app ends up is the latest tap's to say.
     @State private var latestTap = 0
+    /// What became of the shares the sheet put in, the last time the app came to the front
+    /// (`INV-3048`): said once.
+    @State private var sharesSent: ShareOutboxReport?
     @State private var signInSheet: SignInSheet?
     @State private var pairingMac = false
     /// A sign-in's callback arrived with no sign-in under way (`INV-2666`).
@@ -280,6 +283,9 @@ struct MainTabsView: View {
             if phase == .active {
                 Task { await appLock.cameToFront(reason: AppLock.reason) }
                 Task { await model.syncBadge() }
+                // What the share sheet put in while the app was not in front goes now, each
+                // installation in its own queue's order.
+                Task { sharesSent = await model.sendShares() ?? sharesSent }
             } else if phase == .background {
                 appLock.wentToBack()
             }
@@ -294,6 +300,19 @@ struct MainTabsView: View {
             Button("OK", role: .cancel) { pushDelegate.cleanupWarningConnection = nil }
         } message: {
             Text(String(localized: "push_cleanup_message", table: "PushPreferences"))
+        }
+        // The shares the sheet put in were sent as the app came to the front (`INV-3048`): what
+        // became of them is said here, once.
+        .alert(
+            sharesSent.map(ShareReportCopy.title) ?? "",
+            isPresented: Binding(
+                get: { sharesSent != nil },
+                set: { if !$0 { sharesSent = nil } }
+            )
+        ) {
+            Button("OK", role: .cancel) {}
+        } message: {
+            Text(sharesSent.map(ShareReportCopy.message) ?? "")
         }
     }
 

@@ -227,7 +227,7 @@ private final class ShareServer: APITransport, @unchecked Sendable {
         defer { try? FileManager.default.removeItem(at: world.root) }
         let queue = try put(world, share(world))
         let came = await flow(world).send()
-        #expect(came == ShareOutboxReport(sent: 1))
+        #expect(came == ShareOutboxReport(sent: 1, sentTo: [researcher]))
         #expect(asked(world) == ["POST /api/v1/conversations"])
         let request = try #require(world.server.requests.first)
         #expect(request.idempotencyKey == "client-s-1")
@@ -247,7 +247,7 @@ private final class ShareServer: APITransport, @unchecked Sendable {
             conversation("c-other", agent: "agent-2"),
         ]
         let queue = try put(world, share(world, files: [("photo.png", "image/png", "png-bytes"), ("Holiday.pdf", "application/pdf", "pdf-bytes")]))
-        #expect(await flow(world).send() == ShareOutboxReport(sent: 1))
+        #expect(await flow(world).send() == ShareOutboxReport(sent: 1, sentTo: [researcher]))
 
         #expect(asked(world) == [
             "GET /api/v1/conversations", "POST /api/v1/uploads", "POST /api/v1/uploads", "POST /api/v1/conversations",
@@ -274,7 +274,7 @@ private final class ShareServer: APITransport, @unchecked Sendable {
         defer { try? FileManager.default.removeItem(at: world.root) }
         world.server.conversations = [conversation("c-chat", agent: "agent-1", kind: .chat)]
         try put(world, share(world, files: [("photo.png", "image/png", "png-bytes")]))
-        #expect(await flow(world).send() == ShareOutboxReport(sent: 1))
+        #expect(await flow(world).send() == ShareOutboxReport(sent: 1, sentTo: [researcher]))
 
         #expect(asked(world) == [
             "GET /api/v1/conversations", "POST /api/v1/conversations", "POST /api/v1/uploads",
@@ -319,7 +319,7 @@ private final class ShareServer: APITransport, @unchecked Sendable {
         let world = try makeWorld()
         defer { try? FileManager.default.removeItem(at: world.root) }
         let queue = try put(world, share(world, to: .conversation(id: "c-7", title: "Tuesday's launch"), files: [("photo.png", "image/png", "png-bytes")]))
-        #expect(await flow(world).send() == ShareOutboxReport(sent: 1))
+        #expect(await flow(world).send() == ShareOutboxReport(sent: 1, sentTo: [.conversation(id: "c-7", title: "Tuesday's launch")]))
 
         #expect(asked(world) == ["POST /api/v1/uploads", "POST /api/v1/conversations/c-7/messages"])
         #expect(world.server.requests[0].path == "/api/v1/uploads?conversationId=c-7&name=photo.png")
@@ -348,7 +348,7 @@ private final class ShareServer: APITransport, @unchecked Sendable {
         #expect(world.server.requests[2].idempotencyKey == "up_s-1_0")
 
         world.server.refusals = [:]
-        #expect(await flow(world).send() == ShareOutboxReport(sent: 1))
+        #expect(await flow(world).send() == ShareOutboxReport(sent: 1, sentTo: [researcher]))
         #expect(asked(world) == [
             "GET /api/v1/conversations", "POST /api/v1/conversations", "POST /api/v1/uploads",
             "POST /api/v1/uploads", "POST /api/v1/uploads", "POST /api/v1/conversations/c-opened/messages",
@@ -356,6 +356,22 @@ private final class ShareServer: APITransport, @unchecked Sendable {
         #expect(world.server.requests[3].idempotencyKey == "up_s-1_0")
         #expect(world.server.requests[4].idempotencyKey == "up_s-1_1")
         #expect(try queue.pending().isEmpty)
+    }
+
+    @Test("A share whose id is very short still uploads under keys the contract takes: eight characters at least, and the same ones again")
+    func shortShareId() async throws {
+        let world = try makeWorld()
+        defer { try? FileManager.default.removeItem(at: world.root) }
+        try put(world, share(world, "a", files: [("photo.png", "image/png", "png-bytes"), ("Holiday.pdf", "application/pdf", "pdf-bytes")]))
+
+        #expect(await flow(world).send() == ShareOutboxReport(sent: 1, sentTo: [researcher]))
+        // `up_a_0` is six: made eight.
+        #expect(world.server.requests.filter { $0.path.hasPrefix("/api/v1/uploads") }.map(\.idempotencyKey) == ["up_a_0..", "up_a_1.."])
+        #expect(ShareOutboxFlow.uploadKey(shareId: "ab", slot: 1) == "up_ab_1.")
+
+        // A key that is eight already is left as it was.
+        #expect(ShareOutboxFlow.uploadKey(shareId: "s-1", slot: 0) == "up_s-1_0")
+        #expect(ShareOutboxFlow.uploadKey(shareId: "ab", slot: 12) == "up_ab_12")
     }
 
     @Test("The opening is written down before it is asked for")
@@ -378,7 +394,7 @@ private final class ShareServer: APITransport, @unchecked Sendable {
         var share = share(world, files: [("photo.png", "image/png", "png-bytes")])
         share.record.opening = ShareOpening(text: "Earlier words")
         try put(world, share)
-        #expect(await flow(world).send() == ShareOutboxReport(sent: 1))
+        #expect(await flow(world).send() == ShareOutboxReport(sent: 1, sentTo: [researcher]))
 
         // The words-only opening again under the same key — the list is not even read — not a
         // message with the files in it.
@@ -404,7 +420,7 @@ private final class ShareServer: APITransport, @unchecked Sendable {
             nextCursor: "page-3"
         )
         try put(world, share(world, files: [("photo.png", "image/png", "png-bytes")]))
-        #expect(await flow(world).send() == ShareOutboxReport(sent: 1))
+        #expect(await flow(world).send() == ShareOutboxReport(sent: 1, sentTo: [researcher]))
 
         #expect(asked(world) == [
             "GET /api/v1/conversations", "GET /api/v1/conversations", "POST /api/v1/uploads", "POST /api/v1/conversations",
@@ -456,7 +472,10 @@ private final class ShareServer: APITransport, @unchecked Sendable {
         #expect(world.server.requests.isEmpty)
 
         world.server.down = false
-        #expect(await flow(world).send() == ShareOutboxReport(sent: 2))
+        let came = try #require(await flow(world).send())
+        #expect(came.sent == 2)
+        // What each was sent to, oldest first: the agents among them are what the system is told of.
+        #expect(came.sentTo == [researcher, researcher])
         #expect(try queue.pending().isEmpty)
     }
 
@@ -483,7 +502,7 @@ private final class ShareServer: APITransport, @unchecked Sendable {
         try put(world, share(world, "s-2"))
         world.server.missing = ["agent-9"]
         #expect(await flow(world).send() == ShareOutboxReport(
-            sent: 1, undelivered: [ShareOutboxReport.Undelivered(target: "Ghost", reason: .gone)]
+            sent: 1, sentTo: [researcher], undelivered: [ShareOutboxReport.Undelivered(target: "Ghost", reason: .gone)]
         ))
         #expect(try queue.pending().isEmpty)
     }

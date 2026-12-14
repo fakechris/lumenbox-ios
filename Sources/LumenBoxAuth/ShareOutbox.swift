@@ -31,10 +31,14 @@ public struct ShareOutboxReport: Equatable, Sendable {
     }
 
     public var sent = 0
+    /// What each one sent was sent to, oldest first — for the app to tell the system of the agents
+    /// among them (`ShareSuggestions`).
+    public var sentTo: [ShareTarget] = []
     public var undelivered: [Undelivered] = []
 
-    public init(sent: Int = 0, undelivered: [Undelivered] = []) {
+    public init(sent: Int = 0, sentTo: [ShareTarget] = [], undelivered: [Undelivered] = []) {
         self.sent = sent
+        self.sentTo = sentTo
         self.undelivered = undelivered
     }
 
@@ -128,6 +132,7 @@ public final class ShareOutboxFlow: @unchecked Sendable {
             switch await carry(record, queue: queue) {
             case .sent:
                 came.sent += 1
+                came.sentTo.append(record.target)
             case .dropped(let reason):
                 came.undelivered.append(ShareOutboxReport.Undelivered(target: record.target.name, reason: reason))
                 try? queue.remove(record.id)
@@ -267,6 +272,15 @@ public final class ShareOutboxFlow: @unchecked Sendable {
         return nil
     }
 
+    /// The key of one file's upload: from the share's id and the file's slot, so that asked for
+    /// again it is the same upload. The contract takes eight to 128 characters; a key that falls
+    /// short — a share's id of one or two letters — is made long enough with full stops, which no
+    /// share's id holds, so no two files come by one key.
+    static func uploadKey(shareId: String, slot: Int) -> String {
+        let key = "up_\(shareId)_\(slot)"
+        return key.count < 8 ? key + String(repeating: ".", count: 8 - key.count) : key
+    }
+
     /// Each file where a file sent in the conversation goes (`POST /uploads`); the ids to send with.
     private func upload(_ record: ShareRecord, to conversationId: String, queue: ShareQueue) async throws -> [String] {
         var ids: [String] = []
@@ -285,7 +299,7 @@ public final class ShareOutboxFlow: @unchecked Sendable {
                 body: bytes,
                 // Kept from try to try: asked for again, the server answers with the same upload, and
                 // the message that names it is the same one.
-                idempotencyKey: "up_\(record.id)_\(file.slot)"
+                idempotencyKey: Self.uploadKey(shareId: record.id, slot: file.slot)
             ))
             if let problem = InstallationProblem.check(response) {
                 throw UploadRefused.of(problem, mimeType: file.mimeType) ?? problem

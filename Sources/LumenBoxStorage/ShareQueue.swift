@@ -32,7 +32,7 @@ public struct ShareFile: Codable, Sendable, Equatable, Hashable {
 }
 
 /// What was left out of a share, or cut off it, said one item at a time so the rest still goes.
-public enum ShareNotice: Codable, Sendable, Equatable {
+public enum ShareNotice: Codable, Sendable, Hashable {
     /// Over what one file may hold.
     case tooLarge(item: String)
     /// Over what one image may hold.

@@ -32,12 +32,12 @@ public struct ShareReader: Sendable {
     }
 
     public let queue: ShareQueue
-    private let installation: (store: InstallationStore, connection: InstallationConnection)?
+    private let installation: (store: InstallationStore, connection: InstallationConnection)
     private let available: @Sendable () -> Int
     private let reserve: Int
 
     /// - Parameters:
-    ///   - installation: the share's installation, where it is known. Its files and its record are
+    ///   - installation: the share's installation. Its files and its record are
     ///     put in under the installation's lock, so that wiping the installation — from this
     ///     process or the app's — cannot fall in the middle of it (`wipeConnection`): what was
     ///     staged goes with the installation, or is not staged at all.
@@ -45,7 +45,7 @@ public struct ShareReader: Sendable {
     ///   - reserve: what is left to the sheet itself: no file is read below it.
     public init(
         queue: ShareQueue,
-        installation: (store: InstallationStore, connection: InstallationConnection)? = nil,
+        installation: (store: InstallationStore, connection: InstallationConnection),
         available: @escaping @Sendable () -> Int = ShareReader.availableMemory,
         reserve: Int = 32 * 1024 * 1024
     ) {
@@ -136,10 +136,9 @@ public struct ShareReader: Sendable {
 
     // MARK: - Inside
 
-    /// Under the installation's lock, where one is given; the installation gone — wiped, or under
-    /// another session — nothing is put in for it.
+    /// Under the installation's lock; the installation gone — wiped, from this process or the
+    /// app's, or under another session — nothing is put in for it.
     private func locked<T>(_ body: () throws -> T) throws -> T {
-        guard let installation else { return try body() }
         guard let value = try installation.store.withCurrentInstallation(installation.connection, perform: body) else {
             throw ShareQueueError.installationGone
         }
