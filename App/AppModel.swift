@@ -298,6 +298,12 @@ final class AppModel {
         return flow
     }
 
+    /// The background runs one page shows (`ForksFlow`, `INV-2996`): of a conversation, of a piece
+    /// of work, or one on its own. A flow of its own each time — each page keeps its own.
+    func backgroundRuns(for connection: InstallationConnection) -> ForksFlow {
+        ForksFlow(connectionId: connection.id, store: store, transportProvider: streamingTransport(for: connection))
+    }
+
     /// How an organisation's server answers this phone now (`INV-2701`): its device list asked for,
     /// and what that ended in — nothing thrown is reached, nothing that reached anything is the
     /// network's, a credential no longer taken is the sign-in's (`InstallationStanding.of`).

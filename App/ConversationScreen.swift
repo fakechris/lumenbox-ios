@@ -143,6 +143,10 @@ struct ConversationScreen: View {
     @State private var openedWork: WorkRoute?
     /// The agent's unfinished work, opened from the bar at the top.
     @State private var workShown = false
+    /// The background runs this conversation sent out (`ForksFlow`, `INV-2996`): counted in the bar
+    /// at the top, and opened from it.
+    @State private var runs: ForksFlow?
+    @State private var runsShown = false
     @State private var opening: String?
     @State private var preview: PreparedPreviewFile?
     @State private var previewProblem: InstallationProblem?
@@ -235,6 +239,15 @@ struct ConversationScreen: View {
         connection.map { model.board(for: $0) }
     }
 
+    /// The background runs this conversation sent out (`GET /conversations/{id}/forks`), for the
+    /// bar at the top. A server without them shows no bar.
+    private func readRuns() async {
+        guard let connection else { return }
+        let runs = self.runs ?? model.backgroundRuns(for: connection)
+        self.runs = runs
+        await runs.load(.conversation(flow.conversationId))
+    }
+
     /// What the rows of the stream are handed: where a task named in the words goes, and what a
     /// file the agent sent opens as (`ConversationSurroundings`).
     private var surroundings: ConversationSurroundings {
@@ -259,6 +272,12 @@ struct ConversationScreen: View {
                 preview: $preview,
                 previewProblem: $previewProblem
             )
+            .task(id: flow.conversationId) { await readRuns() }
+            .sheet(isPresented: $runsShown) {
+                if let runs {
+                    BackgroundRunsSheet(runs: runs, conversations: list)
+                }
+            }
             .navigationTitle(title)
         .navigationBarTitleDisplayMode(.inline)
         // Entering a conversation, the tab bar goes: the room is the conversation's (`INV-2698`) —
@@ -412,6 +431,10 @@ struct ConversationScreen: View {
                 statusBanner
                 // What the agent has not finished (`INV-2698`); put away while the keyboard is up.
                 AgentWorkBar(work: agentWork, hidden: !dockLayout.topBarShown) { workShown = true }
+                // The background runs it sent out that still go (`INV-2996`), under the same rule.
+                if let runs {
+                    BackgroundRunsBar(active: Int(runs.active), hidden: !dockLayout.topBarShown) { runsShown = true }
+                }
             }
         }
         .safeAreaInset(edge: .bottom, spacing: 0) {
