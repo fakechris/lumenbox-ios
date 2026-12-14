@@ -27,10 +27,20 @@ private final class MembersServer: @unchecked Sendable {
     /// The page behind the first, when the first ends with `conversationCursor`.
     var conversationCursor: String?
     var conversationsBehind: [Conversation] = []
-    /// What each member has not looked at yet, by conversation id.
-    var unread: [String: [String: Int64]] = [:]
-    /// When each member last looked, by conversation id; the server's own record.
-    var viewed: [String: [String: String]] = [:]
+    /// What each member has not looked at yet, by conversation id, and when each last looked: the
+    /// server's own record. Kept under the lock, and read through it too: a test waits on it from
+    /// the main actor while the server writes it on the line of its own (`answer`), and a
+    /// dictionary read while it is being written is torn.
+    private var keptUnread: [String: [String: Int64]] = [:]
+    private var keptViewed: [String: [String: String]] = [:]
+    var unread: [String: [String: Int64]] {
+        get { lock.withLock { keptUnread } }
+        set { lock.withLock { keptUnread = newValue } }
+    }
+    var viewed: [String: [String: String]] {
+        get { lock.withLock { keptViewed } }
+        set { lock.withLock { keptViewed = newValue } }
+    }
     /// false: a server from before unread was the server's to keep — its list says nothing of it.
     var keepsUnread = true
     /// What `POST …/read` is refused with; nil: it is answered.
@@ -105,8 +115,8 @@ private final class MembersServer: @unchecked Sendable {
             if let refusal = readRefusal { return refused(refusal.status, refusal.code) }
             // The member looked: their own unread is gone, and nobody else's.
             lock.withLock {
-                unread[member, default: [:]][id] = 0
-                viewed[member, default: [:]][id] = "2026-12-05T10:00:00Z"
+                keptUnread[member, default: [:]][id] = 0
+                keptViewed[member, default: [:]][id] = "2026-12-05T10:00:00Z"
             }
             let answer = try listing(for: member, only: id)
             if let gate = lock.withLock({ let held = holdNextRead; holdNextRead = nil; return held }) {
@@ -130,7 +140,9 @@ private final class MembersServer: @unchecked Sendable {
         for conversation in listed where id == nil || conversation.id == id {
             var object = try #require(JSONSerialization.jsonObject(with: encoder.encode(conversation)) as? [String: Any])
             if keepsUnread {
-                let (count, viewed) = lock.withLock { (self.unread[member]?[conversation.id] ?? 0, self.viewed[member]?[conversation.id]) }
+                let (count, viewed) = lock.withLock {
+                    (self.keptUnread[member]?[conversation.id] ?? 0, self.keptViewed[member]?[conversation.id])
+                }
                 object["hasUnread"] = count > 0
                 object["unreadCount"] = count
                 if let viewed { object["lastViewedAt"] = viewed }
