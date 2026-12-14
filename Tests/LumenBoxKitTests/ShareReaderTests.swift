@@ -24,6 +24,21 @@ private final class Within: @unchecked Sendable {
     var peak: Int { lock.withLock { most } }
 }
 
+/// A file on its way from the other app: it arrives once the test lets it.
+private final class Held: @unchecked Sendable {
+    private let lock = NSLock()
+    private var arrivedYet = false
+    private let go = DispatchSemaphore(value: 0)
+
+    var arrived: Bool { lock.withLock { arrivedYet } }
+
+    func arrive() { lock.withLock { arrivedYet = true } }
+
+    func waitToBeLetGo() { go.wait() }
+
+    func letGo() { go.signal() }
+}
+
 /// What the share sheet reads of what the other app handed over, in its own process (`INV-3048`):
 /// an address, words and files told apart; a file read into the share's directory as it is read,
 /// one at a time; what is over the limit or cannot be read left out by itself; none read when the
@@ -32,6 +47,8 @@ private final class Within: @unchecked Sendable {
     private struct World {
         let root: URL
         let queue: ShareQueue
+        /// The sheet's store, over the installation's directory and keychain.
+        let stores: [InstallationStore]
     }
 
     private func makeWorld() throws -> World {
@@ -41,7 +58,26 @@ private final class Within: @unchecked Sendable {
             id: "org-acme", connId: "conn-acme", kind: .organisation,
             displayName: "Acme", serverOriginOrRelayURL: "https://acme.example.net"
         ))
-        return World(root: root, queue: ShareQueue(store: try store.offlineStore(forConnectionId: "org-acme")))
+        return World(
+            root: root, queue: ShareQueue(store: try store.offlineStore(forConnectionId: "org-acme")), stores: [store]
+        )
+    }
+
+    /// A file the other app gives only once told to.
+    private func heldFile(_ world: World, within held: Held) throws -> NSItemProvider {
+        let url = world.root.appendingPathComponent("held-" + UUID().uuidString + ".pdf")
+        try Data(repeating: 7, count: 3).write(to: url)
+        let provider = NSItemProvider()
+        provider.suggestedName = "held.pdf"
+        provider.registerFileRepresentation(forTypeIdentifier: UTType.pdf.identifier, fileOptions: [], visibility: .all) { completion in
+            held.arrive()
+            DispatchQueue.global().async {
+                held.waitToBeLetGo()
+                completion(url, true, nil)
+            }
+            return nil
+        }
+        return provider
     }
 
     private func text(_ words: String) -> NSItemProvider {
@@ -183,10 +219,12 @@ private final class Within: @unchecked Sendable {
         let providers = try (0..<9).map { try handed(world, "file\($0).pdf", bytes: 10) }
             + [try handed(world, "big.png", bytes: 10 * 1024 * 1024 + 1)]
             + (10..<12).map { try handed(world, "file\($0).pdf", bytes: 10) }
-        let record = try #require(try await ShareReader(queue: world.queue).take(
+        let taken = try await ShareReader(queue: world.queue).take(
             providers, shareId: "s-1", sourceApp: "Files", note: "帮我总结", target: researcher,
             clientMessageId: "c-1", fileMessageId: "c-2", sessionID: nil, at: Date(timeIntervalSince1970: 0)
-        ))
+        )
+        let record = try #require(taken.record)
+        #expect(taken.notices == record.notices)
 
         #expect(record.files.count == 10)
         // The ninth slot was the image; the tenth file is kept, the eleventh is past ten.
@@ -204,15 +242,74 @@ private final class Within: @unchecked Sendable {
     func refusalsTakenDown() async throws {
         let world = try makeWorld()
         defer { try? FileManager.default.removeItem(at: world.root) }
-        let record = try #require(try await ShareReader(queue: world.queue, available: { 0 }).take(
+        let taken = try await ShareReader(queue: world.queue, available: { 0 }).take(
             [NSItemProvider(), page("https://example.net/a", title: "A page"), try handed(world, "photo.png", bytes: 9)],
             shareId: "s-1", sourceApp: "Safari", note: "", target: researcher,
             clientMessageId: "c-1", fileMessageId: "c-2", sessionID: nil
-        ))
+        )
+        let record = try #require(taken.record)
         #expect(record.material == ShareMaterial(sourceApp: "Safari", title: "A page", url: "https://example.net/a", text: nil))
         #expect(record.files.isEmpty)
-        #expect(record.notices == [.unreadable(item: "attachment"), .lowMemory(item: "image.png")])
+        #expect(taken.notices == [.unreadable(item: "attachment"), .lowMemory(item: "image.png")])
         #expect(!staged(world, "s-1", 2))
+    }
+
+    @Test("Read in under the installation's lock: a share being read when the installation is wiped stages nothing afterwards")
+    func wipedWhileReading() async throws {
+        let world = try makeWorld()
+        defer { try? FileManager.default.removeItem(at: world.root) }
+        let store = try #require(world.stores.first)
+        let connection = try #require(store.connection(byId: "org-acme"))
+        let held = Held()
+        let reader = ShareReader(queue: world.queue, installation: (store: store, connection: connection))
+        let taking = Task {
+            try await reader.take([try heldFile(world, within: held)], shareId: "s-1", sourceApp: "Files", note: "", target: researcher,
+                                  clientMessageId: "c-1", fileMessageId: "c-2", sessionID: nil)
+        }
+        // The other app's file is on its way; the installation goes before it arrives.
+        while !held.arrived { await Task.yield() }
+        try store.wipeConnection(id: "org-acme")
+        held.letGo()
+
+        // Nothing was staged for it, so the directory the wipe took is not there again.
+        await #expect(throws: ShareQueueError.installationGone) { try await taking.value }
+        #expect(!FileManager.default.fileExists(atPath: world.root.appendingPathComponent("org-acme").path))
+    }
+
+    @Test("With the installation already gone nothing is read into it: said so, and nothing staged")
+    func installationGoneFirst() async throws {
+        let world = try makeWorld()
+        defer { try? FileManager.default.removeItem(at: world.root) }
+        let store = try #require(world.stores.first)
+        let connection = try #require(store.connection(byId: "org-acme"))
+        try store.wipeConnection(id: "org-acme")
+        let reader = ShareReader(queue: world.queue, installation: (store: store, connection: connection))
+        await #expect(throws: ShareQueueError.installationGone) {
+            try await reader.take(
+                [try handed(world, "photo.png", bytes: 9), text("words")], shareId: "s-1", sourceApp: "Files", note: "", target: researcher,
+                clientMessageId: "c-1", fileMessageId: "c-2", sessionID: nil
+            )
+        }
+        #expect(!FileManager.default.fileExists(atPath: world.root.appendingPathComponent("org-acme").path))
+    }
+
+    @Test("A share not put in leaves nothing staged behind it")
+    func failedPutLeavesNothing() async throws {
+        let world = try makeWorld()
+        defer { try? FileManager.default.removeItem(at: world.root) }
+        // Its file staged, then the store closed under it: the record cannot be written, and the file does not stay.
+        let store = try #require(world.stores.first)
+        let url = world.root.appendingPathComponent("handed-" + UUID().uuidString)
+        try Data(repeating: 7, count: 9).write(to: url)
+        _ = try world.queue.stage("s-1", slot: 0, from: url)
+        _ = try store.offlineStore(forConnectionId: "org-acme").close()
+        #expect(throws: OfflineCacheError.closed) {
+            try ShareReader(queue: world.queue).put(
+                [.read(.file(ShareFile(name: "image.png", mimeType: "image/png", byteCount: 9, slot: 0)))],
+                shareId: "s-1", sourceApp: "Files", note: "", target: researcher, clientMessageId: "c-1", fileMessageId: "c-2", sessionID: nil
+            )
+        }
+        #expect(!FileManager.default.fileExists(atPath: world.root.appendingPathComponent("org-acme/shared/s-1").path))
     }
 
     @Test("Nothing that would go leaves nothing staged and nothing waiting")
@@ -220,11 +317,13 @@ private final class Within: @unchecked Sendable {
         let world = try makeWorld()
         defer { try? FileManager.default.removeItem(at: world.root) }
         let provider = try handed(world, "empty.png", bytes: 0)
-        let record = try await ShareReader(queue: world.queue).take(
+        let taken = try await ShareReader(queue: world.queue).take(
             [provider, text(" \n")], shareId: "s-1", sourceApp: "Files", note: "", target: researcher,
             clientMessageId: "c-1", fileMessageId: "c-2", sessionID: nil
         )
-        #expect(record == nil)
+        #expect(taken.record == nil)
+        // Why nothing would go is still said.
+        #expect(taken.notices == [.empty(item: "image.png")])
         #expect(try world.queue.pending().isEmpty)
         #expect(!FileManager.default.fileExists(atPath: world.root.appendingPathComponent("org-acme/shared/s-1").path))
     }

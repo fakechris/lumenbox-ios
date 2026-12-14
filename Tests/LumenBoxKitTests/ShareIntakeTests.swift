@@ -139,6 +139,60 @@ import Testing
         #expect(ShareComposition.message(record(plan, thread)).count <= 20_000)
     }
 
+    @Test("A note that would fill a message leaves room for the page it shares: the words give way, and it is said")
+    func noteGivesWayToThePage() {
+        let plan = ShareIntake.plan([.link(url: address, title: "A page")], sourceApp: "Safari", note: String(repeating: "a", count: 20_000), for: thread)
+        #expect(plan.words.count == 19_970)
+        #expect(plan.notices == [.cutWords])
+        #expect(plan.material.url == address)
+        #expect(ShareComposition.message(record(plan, thread)).count == 20_000)
+    }
+
+    @Test("A note of 19,970 characters goes whole with its page: exactly one message, nothing cut")
+    func noteExactlyFitting() {
+        let plan = ShareIntake.plan([.link(url: address, title: "A page")], sourceApp: "Safari", note: String(repeating: "a", count: 19_970), for: thread)
+        #expect(plan.words.count == 19_970)
+        #expect(plan.notices.isEmpty)
+        #expect(ShareComposition.message(record(plan, thread)).count == 20_000)
+    }
+
+    @Test("With no page and no text, the words may have the whole message")
+    func wordsAloneMayFillIt() {
+        let plan = ShareIntake.plan([], sourceApp: nil, note: String(repeating: "a", count: 20_000), for: thread)
+        #expect(plan.words.count == 20_000)
+        #expect(plan.notices.isEmpty)
+    }
+
+    @Test("An address the text has only the start of is still written")
+    func addressOnlyBegunInTheText() {
+        let material = ShareMaterial(sourceApp: nil, title: nil, url: address, text: "Related: https://example.net/another")
+        #expect(ShareComposition.message(record(SharePlan(words: "", material: material, files: [], notices: []), thread))
+            == "Related: https://example.net/another\n\(address)")
+    }
+
+    @Test("Whether text says an address whole, and not only the start of a longer one")
+    func saysAnAddress() {
+        for text in ["See \(address).", "(\(address))", "看\(address)这个", address, "\(address)\nnext"] {
+            #expect(ShareComposition.says(address, in: text), "\(text)")
+        }
+        for text in ["https://example.net/a.html", "https://example.net/a2", "x\(address)", "Related: https://example.net/another"] {
+            #expect(!ShareComposition.says(address, in: text), "\(text)")
+        }
+        // A closing bracket is the address's own where the address opened one: the address goes on to it.
+        let opened = "https://en.wikipedia.org/wiki/Foo_(bar"
+        #expect(!ShareComposition.says(opened, in: "(\(opened))"))
+        #expect(ShareComposition.says(opened, in: "\(opened)"))
+    }
+
+    @Test("Many short lines: the line breaks count, and no record holds past what one may")
+    func manyShortLines() {
+        let text = Array(repeating: "a", count: 3_000).joined(separator: "\n")
+        let records = ShareComposition.records(text, limits: ShareLimits())
+        #expect(records.count == 2)
+        #expect(records.allSatisfy { $0.text.count <= 4_000 })
+        #expect(records.map(\.text).joined(separator: "\n") == text)
+    }
+
     @Test("The title, the address and the app are each cut to what the contract takes")
     func fieldsCut() {
         let plan = ShareIntake.plan(
@@ -161,6 +215,14 @@ import Testing
         #expect(records.count == 3)
         #expect(records.allSatisfy { $0.text.count <= 4_000 })
         #expect(records.flatMap { $0.text.components(separatedBy: "\n") } == text.components(separatedBy: "\n"))
+    }
+
+    @Test("An empty line at the edge of a record is kept, with the line after it")
+    func emptyLineAtTheEdge() {
+        let full = String(repeating: "a", count: 4_000)
+        #expect(ShareComposition.records(full + "\n\nb", limits: ShareLimits()) == [ForwardedRecord(text: full), ForwardedRecord(text: "\nb")])
+        let nearly = String(repeating: "a", count: 3_999)
+        #expect(ShareComposition.records(nearly + "\n\nb", limits: ShareLimits()) == [ForwardedRecord(text: nearly + "\n"), ForwardedRecord(text: "b")])
     }
 
     @Test("A line longer than one record is cut at the limit and goes on in the next")

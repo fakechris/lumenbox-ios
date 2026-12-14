@@ -190,6 +190,18 @@ import Testing
         #expect(!FileManager.default.fileExists(atPath: world.root.appendingPathComponent("org-acme").path))
     }
 
+    @Test("Nothing is staged for a store closed with its installation: its directory is not made again")
+    func stageRefusesAClosedStore() throws {
+        let world = try makeWorld()
+        defer { try? FileManager.default.removeItem(at: world.root) }
+        let app = ShareQueue(store: try world.app.offlineStore(forConnectionId: "org-acme"))
+        try world.app.wipeConnection(id: "org-acme")
+        #expect(throws: OfflineCacheError.closed) {
+            try app.stage("s-1", slot: 0, from: put("photo.png", "png-bytes", in: world))
+        }
+        #expect(!exists(world.root.appendingPathComponent("org-acme")))
+    }
+
     @Test("A share put by and then cancelled is taken back before there is any record of it")
     func discarded() throws {
         let world = try makeWorld()

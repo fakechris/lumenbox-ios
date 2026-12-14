@@ -8,7 +8,7 @@ import os
 /// Reads what the other app handed over, one item at a time, each file straight from the system's
 /// copy into the share's directory: nothing is decoded whole, and no file is read once the sheet
 /// is short of memory (`INV-3048`). The share sheet calls this in its own process; nothing here
-/// reaches a server.
+/// reaches a server. A share is read (`read`) and then put in (`put`), or both at once (`take`).
 public struct ShareReader: Sendable {
     public enum Outcome: Sendable, Equatable {
         case read(SharedItem)
@@ -24,19 +24,33 @@ public struct ShareReader: Sendable {
         #endif
     }
 
+    /// What came of putting a share in: its record, when anything would go, and what was left
+    /// out — said even when nothing would.
+    public struct Intaken: Sendable, Equatable {
+        public let record: ShareRecord?
+        public let notices: [ShareNotice]
+    }
+
     public let queue: ShareQueue
+    private let installation: (store: InstallationStore, connection: InstallationConnection)?
     private let available: @Sendable () -> Int
     private let reserve: Int
 
     /// - Parameters:
+    ///   - installation: the share's installation, where it is known. Its files and its record are
+    ///     put in under the installation's lock, so that wiping the installation — from this
+    ///     process or the app's — cannot fall in the middle of it (`wipeConnection`): what was
+    ///     staged goes with the installation, or is not staged at all.
     ///   - available: how much memory the process may still take, in bytes.
     ///   - reserve: what is left to the sheet itself: no file is read below it.
     public init(
         queue: ShareQueue,
+        installation: (store: InstallationStore, connection: InstallationConnection)? = nil,
         available: @escaping @Sendable () -> Int = ShareReader.availableMemory,
         reserve: Int = 32 * 1024 * 1024
     ) {
         self.queue = queue
+        self.installation = installation
         self.available = available
         self.reserve = reserve
     }
@@ -53,10 +67,7 @@ public struct ShareReader: Sendable {
         return outcomes
     }
 
-    /// Reads everything handed over and puts the share in the queue: what was kept by the plan
-    /// (`ShareIntake`), what was left out said one item at a time. Nothing is staged but what goes.
-    ///
-    /// Nil, and nothing left staged, when nothing would go.
+    /// Reads everything handed over and puts the share in the queue.
     public func take(
         _ providers: [NSItemProvider],
         shareId: String,
@@ -68,10 +79,31 @@ public struct ShareReader: Sendable {
         sessionID: UUID?,
         at: Date = Date(),
         limits: ShareLimits = ShareLimits()
-    ) async throws -> ShareRecord? {
+    ) async throws -> Intaken {
+        try put(
+            await read(providers, shareId: shareId), shareId: shareId, sourceApp: sourceApp, note: note, target: target,
+            clientMessageId: clientMessageId, fileMessageId: fileMessageId, sessionID: sessionID, at: at, limits: limits
+        )
+    }
+
+    /// Puts in what was read: what the plan keeps (`ShareIntake`) is staged and written down, and
+    /// what it leaves out is said one item at a time — also when nothing at all would go, in which
+    /// case nothing is left staged and there is no record.
+    public func put(
+        _ outcomes: [Outcome],
+        shareId: String,
+        sourceApp: String?,
+        note: String,
+        target: ShareTarget,
+        clientMessageId: String,
+        fileMessageId: String,
+        sessionID: UUID?,
+        at: Date = Date(),
+        limits: ShareLimits = ShareLimits()
+    ) throws -> Intaken {
         var items: [SharedItem] = []
         var notices: [ShareNotice] = []
-        for outcome in await read(providers, shareId: shareId) {
+        for outcome in outcomes {
             switch outcome {
             case .read(let item): items.append(item)
             case .refused(let notice): notices.append(notice)
@@ -79,24 +111,40 @@ public struct ShareReader: Sendable {
         }
         let plan = ShareIntake.plan(items, sourceApp: sourceApp, note: note, for: target, limits: limits)
         let kept = Set(plan.files.map(\.slot))
-        for item in items {
-            guard case .file(let file) = item, !kept.contains(file.slot) else { continue }
-            try queue.unstage(shareId, slot: file.slot)
+        do {
+            for item in items {
+                guard case .file(let file) = item, !kept.contains(file.slot) else { continue }
+                try locked { try self.queue.unstage(shareId, slot: file.slot) }
+            }
+            guard !plan.isEmpty else {
+                try locked { try self.queue.discard(shareId) }
+                return Intaken(record: nil, notices: notices + plan.notices)
+            }
+            let record = ShareRecord(
+                id: shareId, target: target, words: plan.words, material: plan.material, files: plan.files,
+                notices: notices + plan.notices, clientMessageId: clientMessageId, fileMessageId: fileMessageId,
+                sessionID: sessionID, at: at
+            )
+            try locked { try self.queue.commit(record) }
+            return Intaken(record: record, notices: notices + plan.notices)
+        } catch {
+            // A share not put in leaves nothing staged behind it.
+            try? queue.discard(shareId)
+            throw error
         }
-        guard !plan.isEmpty else {
-            try queue.discard(shareId)
-            return nil
-        }
-        let record = ShareRecord(
-            id: shareId, target: target, words: plan.words, material: plan.material, files: plan.files,
-            notices: notices + plan.notices, clientMessageId: clientMessageId, fileMessageId: fileMessageId,
-            sessionID: sessionID, at: at
-        )
-        try queue.commit(record)
-        return record
     }
 
     // MARK: - Inside
+
+    /// Under the installation's lock, where one is given; the installation gone — wiped, or under
+    /// another session — nothing is put in for it.
+    private func locked<T>(_ body: () throws -> T) throws -> T {
+        guard let installation else { return try body() }
+        guard let value = try installation.store.withCurrentInstallation(installation.connection, perform: body) else {
+            throw ShareQueueError.installationGone
+        }
+        return value
+    }
 
     private func read(_ provider: NSItemProvider, shareId: String, slot: Int) async -> Outcome {
         // A file the system holds is a file, whatever else it may be read as: a text file goes
@@ -134,7 +182,9 @@ public struct ShareReader: Sendable {
         }
         guard available() > reserve else { return .refused(.lowMemory(item: name)) }
         do {
-            let count = try await withFile(provider, type) { url in try queue.stage(shareId, slot: slot, from: url) }
+            let count = try await withFile(provider, type) { url in
+                try self.locked { try self.queue.stage(shareId, slot: slot, from: url) }
+            }
             return .read(.file(ShareFile(
                 name: name, mimeType: type.preferredMIMEType ?? "application/octet-stream", byteCount: count, slot: slot
             )))

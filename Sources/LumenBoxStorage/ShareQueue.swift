@@ -73,6 +73,17 @@ public struct ShareMaterial: Codable, Sendable, Equatable {
     public var isEmpty: Bool { title == nil && url == nil && text == nil }
 }
 
+/// The opening an agent's conversation was asked for by, word for word. Written down before it is
+/// asked for, so that a later try asks for it again as it was — and the server answers with the
+/// conversation it made — rather than choosing again what to ask (`ShareOutboxFlow`).
+public struct ShareOpening: Codable, Sendable, Equatable {
+    public let text: String
+
+    public init(text: String) {
+        self.text = text
+    }
+}
+
 /// A share as it waits: put in by the share sheet, sent by the app (`INV-3048`).
 public struct ShareRecord: Codable, Sendable, Equatable {
     public let id: String
@@ -91,6 +102,9 @@ public struct ShareRecord: Codable, Sendable, Equatable {
     /// the person signed in again, or someone else did on this phone (`INV-2994`) — is not sent.
     public let sessionID: UUID?
     public let at: Date
+    /// Set once it was settled that the words open the agent's conversation and the files follow,
+    /// before that opening is asked for.
+    public var opening: ShareOpening?
     /// Set once an opening made the conversation the files go to, so a later try does not open
     /// another.
     public var openedConversationId: String?
@@ -127,6 +141,9 @@ public enum ShareQueueError: Error, Equatable, Sendable {
     case badShareId(String)
     /// A committed share names a file that is not where it waits.
     case fileMissing(String, slot: Int)
+    /// The installation is no longer on this phone, or another session of it stands: nothing more
+    /// is staged for it.
+    case installationGone
 }
 
 /// The shares put in for one installation and not sent yet (`INV-3048`): each a sealed row in the
@@ -159,6 +176,8 @@ public final class ShareQueue: @unchecked Sendable {
     /// How many bytes it is.
     @discardableResult
     public func stage(_ shareId: String, slot: Int, from url: URL) throws -> Int {
+        // A closed store is an installation gone: its directory is not made again for what would be staged.
+        guard !store.isClosed else { throw OfflineCacheError.closed }
         let to = try fileURL(shareId, slot: slot)
         try FileManager.default.createDirectory(at: to.deletingLastPathComponent(), withIntermediateDirectories: true)
         if FileManager.default.fileExists(atPath: to.path) {

@@ -49,8 +49,10 @@ public struct ShareOutboxReport: Equatable, Sendable {
 /// To an agent, a share is one message in its own conversation — the contract's opening, with the
 /// files uploaded to that conversation first and what was shared as `forwardedContext` before the
 /// person's words. An agent with no conversation of its own yet has it opened by the words, and the
-/// files follow as the next message; the conversation an opening made is written down at once, so a
-/// later try does not open another. To a conversation the person picked, it is one message there.
+/// files follow as the next message; the opening is written down before it is asked for, and the
+/// conversation it made once it is answered, so a later try asks for the same opening again and
+/// never another. To a conversation the person picked, it is one message there. A file is uploaded
+/// under a key kept from try to try, so that a message asked for again is the same one.
 ///
 /// What cannot go now — nothing to reach, the server failing or asking to wait — waits for the next
 /// sending, with everything behind it. What the server refuses for good is taken away, and said.
@@ -199,6 +201,12 @@ public final class ShareOutboxFlow: @unchecked Sendable {
             try await follow(record, to: opened, queue: queue)
             return
         }
+        if let opening = record.opening {
+            // Asked for before, and the conversation it made not written down: asked for again word
+            // for word under the same key, which the server answers with that conversation.
+            try await openThenFollow(record, by: opening, queue: queue)
+            return
+        }
         if let own = try await ownConversation(of: agentId) {
             let attachments = try await upload(record, to: own, queue: queue)
             let _: ConversationStarted = try await send(
@@ -207,10 +215,21 @@ public final class ShareOutboxFlow: @unchecked Sendable {
             return
         }
         // No conversation of the agent's own yet: the words open it, and the files follow. Which
-        // conversation the opening made is written down before they are asked for.
-        let words = record.words.isEmpty ? openingWords : record.words
+        // opening that is — word for word — is written down before it is asked for, so that a try
+        // again asks for the same one, and never — with the conversation since come into the list —
+        // a different request under the same key. The conversation it makes is written down before
+        // the files are asked for.
+        let opening = ShareOpening(text: record.words.isEmpty ? openingWords : record.words)
+        var begun = record
+        begun.opening = opening
+        try queue.save(begun)
+        try await openThenFollow(begun, by: opening, queue: queue)
+    }
+
+    /// Asks for the opening, writes down the conversation it made, and sends the files after it there.
+    private func openThenFollow(_ record: ShareRecord, by opening: ShareOpening, queue: ShareQueue) async throws {
         let started: ConversationStarted = try await send(
-            "/api/v1/conversations", ShareComposition.opening(record, words: words), key: record.clientMessageId
+            "/api/v1/conversations", ShareComposition.opening(record, words: opening.text), key: record.clientMessageId
         )
         var opened = record
         opened.openedConversationId = started.conversation.id
@@ -228,10 +247,24 @@ public final class ShareOutboxFlow: @unchecked Sendable {
         )
     }
 
+    /// How many pages of the list are read for the agent's own conversation.
+    private static let listPages = 5
+
     /// The agent's own conversation, as the list knows it: the `main` one this phone may write in.
+    /// The list is by what was written last, so the one may be past the first page: read on, a few
+    /// pages, until it is found or no page is left.
     private func ownConversation(of agentId: String) async throws -> String? {
-        let page: ConversationPage = try await get("/api/v1/conversations?agentId=\(ConversationFlow.query(agentId))&limit=100")
-        return page.items.first { $0.kind == .known(.main) && $0.canWrite }?.id
+        let agent = await ConversationFlow.query(agentId)
+        var cursor: String?
+        for _ in 0..<Self.listPages {
+            var path = "/api/v1/conversations?agentId=\(agent)&limit=100"
+            if let cursor { path += "&cursor=\(await ConversationFlow.query(cursor))" }
+            let page: ConversationPage = try await get(path)
+            if let own = page.items.first(where: { $0.kind == .known(.main) && $0.canWrite })?.id { return own }
+            guard let next = page.nextCursor else { return nil }
+            cursor = next
+        }
+        return nil
     }
 
     /// Each file where a file sent in the conversation goes (`POST /uploads`); the ids to send with.
@@ -250,7 +283,9 @@ public final class ShareOutboxFlow: @unchecked Sendable {
                 path: "/api/v1/uploads?conversationId=\(ConversationFlow.query(conversationId))&name=\(ConversationFlow.query(file.name))",
                 headers: ["content-type": file.mimeType],
                 body: bytes,
-                idempotencyKey: "up_\(UUID().uuidString.lowercased())"
+                // Kept from try to try: asked for again, the server answers with the same upload, and
+                // the message that names it is the same one.
+                idempotencyKey: "up_\(record.id)_\(file.slot)"
             ))
             if let problem = InstallationProblem.check(response) {
                 throw UploadRefused.of(problem, mimeType: file.mimeType) ?? problem

@@ -18,6 +18,9 @@ private final class ShareServer: APITransport, @unchecked Sendable {
 
     /// What `GET /conversations` answers.
     var conversations: [Conversation] = []
+    /// The cursor the first page ends with, and the pages behind cursors.
+    var conversationCursor: String?
+    var conversationsByCursor: [String: ConversationPage] = [:]
     /// Agents the server knows nothing of.
     var missing: Set<String> = []
     var down = false
@@ -29,12 +32,19 @@ private final class ShareServer: APITransport, @unchecked Sendable {
         get { lock.withLock { keptRefusals } }
         set { lock.withLock { keptRefusals = newValue } }
     }
+    /// Of an answer asked for with a method, by its path without the query.
+    var answersRefused: [(method: String, path: String, refusal: Refusal)] = []
 
     func send(_ request: TransportRequest) async throws -> TransportResponse {
         if down { throw URLError(.notConnectedToInternet) }
         lock.withLock { keptRequests.append(request) }
         if let start = refusals.keys.filter({ request.path.hasPrefix($0) }).max(by: { $0.count < $1.count }),
            let refusal = refusals[start] {
+            return Self.refused(refusal)
+        }
+        if let refusal = answersRefused.first(where: {
+            $0.method == request.method && $0.path == request.path.split(separator: "?").first.map(String.init)
+        })?.refusal {
             return Self.refused(refusal)
         }
         do {
@@ -59,7 +69,11 @@ private final class ShareServer: APITransport, @unchecked Sendable {
         case ("GET", "/api/v1/conversations"):
             let agentId = query["agentId"] ?? ""
             if missing.contains(agentId) { return Self.refused((404, "api-not-found", "No such resource")) }
-            return json(ConversationPage(items: conversations.filter { $0.agentId == agentId }))
+            if let cursor = query["cursor"] {
+                guard let page = conversationsByCursor[cursor] else { return Self.refused((400, "api-cursor-invalid", "The cursor is not one this list gave")) }
+                return json(page)
+            }
+            return json(ConversationPage(items: conversations.filter { $0.agentId == agentId }, nextCursor: conversationCursor))
         case ("POST", "/api/v1/uploads"):
             let id = lock.withLock { uploaded += 1; return uploaded }
             return json(Upload(
@@ -163,6 +177,7 @@ private final class ShareServer: APITransport, @unchecked Sendable {
         return (record, files.enumerated().map { (slot: $0, bytes: $1.2) })
     }
 
+    @discardableResult
     private func put(_ world: World, _ share: Share) throws -> ShareQueue {
         let queue = try queue(world)
         for file in share.staged {
@@ -241,7 +256,9 @@ private final class ShareServer: APITransport, @unchecked Sendable {
         #expect(world.server.requests[1].path == "/api/v1/uploads?conversationId=c-main&name=photo.png")
         #expect(world.server.requests[1].headers["content-type"] == "image/png")
         #expect(world.server.requests[1].body == Data("png-bytes".utf8))
-        #expect(world.server.requests[1].idempotencyKey?.hasPrefix("up_") == true)
+        // Kept across tries, so that a try again is answered with the same uploads and the message is the same one.
+        #expect(world.server.requests[1].idempotencyKey == "up_s-1_0")
+        #expect(world.server.requests[2].idempotencyKey == "up_s-1_1")
         #expect(world.server.requests[2].path == "/api/v1/uploads?conversationId=c-main&name=Holiday.pdf")
         #expect(try opening(world.server.requests[3]) == StartConversation(
             clientMessageId: "client-s-1", agentId: "agent-1", text: "帮我总结", attachmentIds: ["u-1", "u-2"],
@@ -327,13 +344,85 @@ private final class ShareServer: APITransport, @unchecked Sendable {
         #expect(try queue.pending().first?.openedConversationId == "c-opened")
         #expect(asked(world) == ["GET /api/v1/conversations", "POST /api/v1/conversations", "POST /api/v1/uploads"])
 
+        // The files again under the keys they were asked by, so that the message is the same one.
+        #expect(world.server.requests[2].idempotencyKey == "up_s-1_0")
+
         world.server.refusals = [:]
         #expect(await flow(world).send() == ShareOutboxReport(sent: 1))
         #expect(asked(world) == [
             "GET /api/v1/conversations", "POST /api/v1/conversations", "POST /api/v1/uploads",
             "POST /api/v1/uploads", "POST /api/v1/uploads", "POST /api/v1/conversations/c-opened/messages",
         ])
+        #expect(world.server.requests[3].idempotencyKey == "up_s-1_0")
+        #expect(world.server.requests[4].idempotencyKey == "up_s-1_1")
         #expect(try queue.pending().isEmpty)
+    }
+
+    @Test("The opening is written down before it is asked for")
+    func openingWrittenDownFirst() async throws {
+        let world = try makeWorld()
+        defer { try? FileManager.default.removeItem(at: world.root) }
+        let queue = try put(world, share(world, files: [("photo.png", "image/png", "png-bytes")]))
+        // The opening itself is refused for now; the list before it answers.
+        world.server.answersRefused = [(method: "POST", path: "/api/v1/conversations", refusal: (503, "box-not-running", ""))]
+        #expect(await flow(world).send() == nil)
+        #expect(try queue.pending().first?.opening == ShareOpening(text: "帮我总结"))
+    }
+
+    @Test("An opening asked for before, whose conversation was not written down, is asked for again word for word — not chosen again from the list")
+    func openingAskedForAgain() async throws {
+        let world = try makeWorld()
+        defer { try? FileManager.default.removeItem(at: world.root) }
+        // The list has known the agent's own conversation since the opening was asked for.
+        world.server.conversations = [conversation("c-opened", agent: "agent-1")]
+        var share = share(world, files: [("photo.png", "image/png", "png-bytes")])
+        share.record.opening = ShareOpening(text: "Earlier words")
+        try put(world, share)
+        #expect(await flow(world).send() == ShareOutboxReport(sent: 1))
+
+        // The words-only opening again under the same key — the list is not even read — not a
+        // message with the files in it.
+        #expect(asked(world) == [
+            "POST /api/v1/conversations", "POST /api/v1/uploads", "POST /api/v1/conversations/c-opened/messages",
+        ])
+        let again = try opening(world.server.requests[0])
+        #expect(again.text == "Earlier words")
+        #expect(again.attachmentIds == nil)
+        #expect(world.server.requests[0].idempotencyKey == "client-s-1")
+        #expect(try message(world.server.requests[2]) == SendMessage(clientMessageId: "files-s-1", text: "", attachmentIds: ["u-1"]))
+        #expect(try queue(world).pending().isEmpty)
+    }
+
+    @Test("An agent's own conversation may be past the first page of its list: read on until it is found")
+    func ownPastTheFirstPage() async throws {
+        let world = try makeWorld()
+        defer { try? FileManager.default.removeItem(at: world.root) }
+        world.server.conversations = (0..<100).map { conversation("c-chat-\($0)", agent: "agent-1", kind: .chat) }
+        world.server.conversationCursor = "page-2"
+        world.server.conversationsByCursor["page-2"] = ConversationPage(
+            items: [conversation("c-main", agent: "agent-1"), conversation("c-chat-100", agent: "agent-1", kind: .chat)],
+            nextCursor: "page-3"
+        )
+        try put(world, share(world, files: [("photo.png", "image/png", "png-bytes")]))
+        #expect(await flow(world).send() == ShareOutboxReport(sent: 1))
+
+        #expect(asked(world) == [
+            "GET /api/v1/conversations", "GET /api/v1/conversations", "POST /api/v1/uploads", "POST /api/v1/conversations",
+        ])
+        #expect(world.server.requests[1].path == "/api/v1/conversations?agentId=agent-1&limit=100&cursor=page-2")
+        #expect(world.server.requests[2].path == "/api/v1/uploads?conversationId=c-main&name=photo.png")
+    }
+
+    @Test("No conversation of its own in five pages: opened by the words, as one with none")
+    func noOwnInFivePages() async throws {
+        let world = try makeWorld()
+        defer { try? FileManager.default.removeItem(at: world.root) }
+        world.server.conversationCursor = "p1"
+        for n in 1...8 { world.server.conversationsByCursor["p\(n)"] = ConversationPage(items: [], nextCursor: "p\(n + 1)") }
+        try put(world, share(world, files: [("photo.png", "image/png", "png-bytes")]))
+        #expect(await flow(world).send()?.sent == 1)
+        #expect(world.server.requests.filter { $0.method == "GET" }.count == 5)
+        #expect(asked(world).dropFirst(5).first == "POST /api/v1/conversations")
     }
 
     @Test("What cannot go now waits for the next sending, and nothing is said of it")

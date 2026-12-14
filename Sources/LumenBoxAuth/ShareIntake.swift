@@ -88,7 +88,6 @@ public enum ShareIntake {
 
         var cuts: [ShareNotice] = []
         var words = trimmed(note) ?? ""
-        words = limited(words, limits.messageCharacters, .cutWords, noted: &cuts)
         var source = trimmed(sourceApp ?? "") ?? ""
         source = limited(source, limits.sourceAppCharacters, .cutApp, noted: &cuts)
         title = limited(title, limits.titleCharacters, .cutTitle, noted: &cuts)
@@ -97,12 +96,18 @@ public enum ShareIntake {
         let room: Int
         switch target {
         case .agent:
+            words = limited(words, limits.messageCharacters, .cutWords, noted: &cuts)
             room = limits.contextCharacters
         case .conversation:
-            // One text for the words and the material together, the words first: the text gets what
-            // they, the title and the address leave — a blank line between the words and the rest,
-            // and a line each.
-            room = max(0, limits.messageCharacters - words.count - 2 - title.count - 1 - url.count - 1)
+            // One text for the words and the material together, and no more than one message: the
+            // page — the title and the address — is written whole, the text gets what it leaves,
+            // and the words give way only where they and the page would not fit. A blank line
+            // between the words and the rest, and a line each.
+            let hasTitle = !title.isEmpty, hasText = !text.isEmpty, hasAddress = !url.isEmpty
+            let lines = (hasTitle ? 1 : 0) + (hasText ? 1 : 0) + (hasAddress ? 1 : 0)
+            let besides = lines == 0 ? 0 : 2 + lines - 1 + (hasTitle ? title.count : 0) + (hasAddress ? url.count : 0)
+            words = limited(words, max(0, limits.messageCharacters - besides), .cutWords, noted: &cuts)
+            room = hasText ? max(0, limits.messageCharacters - words.count - besides) : 0
         }
         text = limited(text, room, .cutText, noted: &cuts)
 
