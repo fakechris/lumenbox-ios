@@ -7,8 +7,9 @@ import Testing
 @testable import LumenBoxContract
 @testable import LumenBoxStorage
 
-/// Raw second connection to the database file, used only to tamper with stored ciphertext.
-private final class RawDatabase {
+/// Raw second connection to the database file, used only to tamper with stored ciphertext, or —
+/// as another process's — to hold a write open.
+private final class RawDatabase: @unchecked Sendable {
     private var handle: OpaquePointer?
 
     init(url: URL) throws {
@@ -334,5 +335,27 @@ struct ConnectionOfflineStoreTests {
         #expect(try storeA.text(table: "workspace", key: "k") == "a")
         #expect(try storeB.text(table: "workspace", key: "k") == "b")
         #expect(try storeA.rowKeys(table: "workspace") == ["k"])
+    }
+
+    @Test("A write waits for another writer's to end — the share sheet's, from another process (`INV-3048`) — instead of failing at once")
+    func waitsForAnotherWriter() throws {
+        let keychain = InMemoryKeychainStore()
+        let root = try makeRoot()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let installations = try addOrganisation(try InstallationStore(keychain: keychain, rootDirectory: root), id: "org-a")
+        let store = try installations.offlineStore(forConnectionId: "org-a")
+        // Another process's connection, with a write begun and not yet ended; it ends 300 ms later.
+        let other = try RawDatabase(url: store.databaseURL)
+        try other.execute("BEGIN IMMEDIATE")
+        let ended = DispatchGroup()
+        ended.enter()
+        DispatchQueue.global().asyncAfter(deadline: .now() + 0.3) {
+            try? other.execute("COMMIT")
+            ended.leave()
+        }
+        defer { ended.wait() }
+
+        try store.put(Data("put while another wrote".utf8), table: "board", key: "k")
+        #expect(try store.data(table: "board", key: "k") == Data("put while another wrote".utf8))
     }
 }

@@ -469,6 +469,9 @@ private final class SQLiteDatabase {
             throw OfflineCacheError.sqlite(code: rc, message: message)
         }
         handle = db
+        // Another process may be writing this file — the share sheet while the app is open
+        // (`INV-3048`): a write waits for its turn instead of failing at once.
+        sqlite3_busy_timeout(db, 3_000)
     }
 
     var lastInsertRowID: Int64 {
