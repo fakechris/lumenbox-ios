@@ -299,6 +299,71 @@ enum TaskWords {
     static func owed(_ piece: Work) -> String? {
         piece.waitsOnMe ? owed(piece.waitKind) : nil
     }
+
+    /// Where it stands (`Work.stage`, the page's own rule, read anew every time): whom it waits
+    /// for and what it needs. The words are this app's; a stage it was not built with comes as it
+    /// came.
+    static func stage(_ stage: String) -> String {
+        switch stage {
+        case "person/delivery": String(localized: "A message for it was not delivered")
+        case "person/answer": String(localized: "Waiting for your answer")
+        case "person/review": String(localized: "Ready for your review")
+        case "review": String(localized: "Being reviewed")
+        case "person/blocked": String(localized: "Blocked, with nothing to choose from")
+        case "working/queued": String(localized: "Queued, not started")
+        case "working": String(localized: "In progress")
+        case "idle": String(localized: "Waiting for a message, a job or a wake")
+        case "ended": String(localized: "Ended")
+        default: stage
+        }
+    }
+
+    /// Why it waits (`Work.waitReason`); what ends that (`Work.waitEndsWhen`); and how the newest
+    /// wait on a person ended (`Work.settled`) — only `accepted` is an acceptance.
+    static func waiting(on reason: String) -> String {
+        switch reason {
+        case "queue": String(localized: "its turn")
+        case "interrupted": String(localized: "to be taken up again after an interruption")
+        case "focus": String(localized: "to be taken up again, set aside for a newer request")
+        case "capability": String(localized: "a tool to be available")
+        case "confirmation": String(localized: "a confirmation")
+        case "dependency": String(localized: "related work")
+        case "plan": String(localized: "the steps left")
+        case "execution": String(localized: "this round to be finished")
+        case "empty_output": String(localized: "to be asked again, its last turn saying nothing")
+        case "failed": String(localized: "a decision, its last turn having failed")
+        case "model_auth_rejected": String(localized: "new credentials")
+        default: reason
+        }
+    }
+
+    static func until(_ endsWhen: String) -> String {
+        switch endsWhen {
+        case "turn-comes": String(localized: "its turn comes")
+        case "resumed": String(localized: "it is resumed")
+        case "focus-returns": String(localized: "it is taken up again")
+        case "tool-available": String(localized: "the tool is available")
+        case "person-answers": String(localized: "you answer")
+        case "result-arrives": String(localized: "the result arrives")
+        case "next-slice": String(localized: "the next step")
+        case "person-asks-again": String(localized: "you ask again")
+        case "person-decides": String(localized: "you decide")
+        case "credentials-replaced": String(localized: "the credentials are replaced")
+        default: endsWhen
+        }
+    }
+
+    static func settled(_ settled: String) -> String {
+        switch settled {
+        case "accepted": String(localized: "Accepted")
+        case "returned": String(localized: "Sent back")
+        case "answered": String(localized: "Answered")
+        case "dropped": String(localized: "Dropped")
+        case "closed": String(localized: "Closed on delivery, with nobody's word")
+        case "lapsed": String(localized: "Lapsed, nobody answering in time")
+        default: settled
+        }
+    }
 }
 
 /// One task as a row: what it is, how it stands, whose it is, when it is due, and what the person
@@ -409,6 +474,10 @@ struct WorkScreen: View {
     /// The device's access was removed: nothing of the task is the person's to see while the page
     /// goes (`BoardFlow.emptied`).
     @State private var emptied = false
+    @Environment(AppModel.self) private var model
+    /// The background runs sent out for this task (`ForksFlow`, `INV-2996`); nil until the page
+    /// finds the installation.
+    @State private var runs: ForksFlow?
 
     private var shown: Work { current ?? work }
     private var deciding: Bool { board.deciding == work.id }
@@ -491,6 +560,7 @@ struct WorkScreen: View {
                         .foregroundStyle(.secondary)
                 }
             }
+            backgroundRuns
             breakdown
             history
         }
@@ -502,6 +572,7 @@ struct WorkScreen: View {
             current = AgentWork.reconciled(work, with: read)
         }
         .task(id: shown.id) { await board.loadHistory(of: work.id) }
+        .task(id: shown.id) { await readRuns() }
         .task(id: shown.topLevelId) { await readFamily() }
         .sheet(item: $preview) { file in
             QuickLookPreview(file: file)
@@ -563,7 +634,49 @@ struct WorkScreen: View {
             if let due = shown.due {
                 LabeledContent("Due") { Text(due) }
             }
+            if let stage = shown.stage {
+                LabeledContent("Stage") { Text(TaskWords.stage(stage)) }
+            }
+            if let reason = shown.waitReason {
+                LabeledContent("Waiting on") { Text(TaskWords.waiting(on: reason)) }
+            }
+            if let endsWhen = shown.waitEndsWhen {
+                LabeledContent("Until") { Text(TaskWords.until(endsWhen)) }
+            }
+            if let settled = shown.settled {
+                LabeledContent("The last wait on you") { Text(TaskWords.settled(settled)) }
+            }
         }
+    }
+
+    /// The background runs sent out for this task (`GET /work/{id}/forks`, `INV-2996`), each to its
+    /// own page. A server without them — or one this sign-in may not read them of — shows none of
+    /// this; what could not be read is said, with the way to read it again.
+    @ViewBuilder
+    private var backgroundRuns: some View {
+        if let runs {
+            if case .failed(let problem) = runs.phase {
+                Section("Background runs") {
+                    readProblem(problem)
+                    Button("Try again") { Task { await runs.reload() } }
+                }
+            } else if !runs.runs.isEmpty {
+                Section {
+                    BackgroundRunsContent(runs: runs, conversations: conversations)
+                } header: {
+                    Text("Background runs")
+                } footer: {
+                    Text(L10n.format("%lld done · %lld still going", runs.done, runs.active))
+                }
+            }
+        }
+    }
+
+    private func readRuns() async {
+        guard let connection = model.installations.first(where: { $0.id == board.connectionId }) else { return }
+        let flow = runs ?? model.backgroundRuns(for: connection)
+        runs = flow
+        await flow.load(.work(work.id))
     }
 
     /// What to do about it, decided here (`POST /work/{id}/decisions`): counted as done, kept

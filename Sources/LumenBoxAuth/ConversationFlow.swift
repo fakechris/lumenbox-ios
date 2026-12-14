@@ -309,9 +309,21 @@ public final class ConversationFlow {
         KeptMessages.kept(clientMessageId: clientMessageId, in: offline).flatMap { $0.conversationId == conversationId ? $0 : nil }
     }
 
-    /// Whether the credential may write here, as the list of conversations says of it.
+    /// Whether the credential may write here, as the list of conversations says of it — unless
+    /// nothing may be written in from here whatever the record says (`makeReadOnly()`).
     public func update(canWrite: Bool) {
-        self.canWrite = canWrite
+        self.canWrite = canWrite && !readOnlyByKind
+    }
+
+    /// Whether nothing may be written in from this phone, whatever the record says of the
+    /// credential: a background run's own conversation is read-only (`fork-read-only`), and its
+    /// record does not say so (`INV-2996`).
+    private var readOnlyByKind = false
+
+    /// Nothing may be written in from here, whatever the record says of the credential.
+    public func makeReadOnly() {
+        readOnlyByKind = true
+        canWrite = false
     }
 
     /// Takes what the list of conversations says of this one now (`ConversationsFlow`): whether
