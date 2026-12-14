@@ -50,18 +50,24 @@ public final class AutomationsFlow {
     public private(set) var histories: [String: History] = [:]
     public private(set) var readings: [String: Reading] = [:]
 
-    private static let list = "list"
+    /// What a reading is of: the list itself, or one automation's history. Kept apart from routine
+    /// ids, so an automation whose own slug is `"list"` never collides with the list.
+    private enum Target: Hashable {
+        case list
+        case history(String)
+    }
+
     /// One reading asked for: of what, and when.
     private struct Asking {
-        let of: String
+        let of: Target
         /// The number of the reading among all of them, whichever each is of.
         let number: Int
         /// How many times the device's access had been removed when it was asked for.
         let revoked: Int
     }
     private var clock = 0
-    /// Of each thing, the number of the reading asked for last.
-    private var latest: [String: Int] = [:]
+    /// Of each target, the number of the reading asked for last.
+    private var latest: [Target: Int] = [:]
     /// Counts the times the device's access was removed, and nothing else: a reading asked for
     /// before one is not the person's to see, whatever it brings back.
     private var revoked = 0
@@ -75,7 +81,7 @@ public final class AutomationsFlow {
 
     /// The automations (`GET /routines`). A 404 leaves nothing to show, and nothing the matter.
     public func load() async {
-        let asked = begin(Self.list)
+        let asked = begin(.list)
         phase = .loading
         do {
             let page = try JSONDecoder().decode(RoutinePage.self, from: try await get("/api/v1/routines"))
@@ -85,8 +91,14 @@ public final class AutomationsFlow {
             phase = .ready
         } catch {
             guard stands(asked) else { return }
-            failed(InstallationProblem.of(error), of: Self.list)
+            failed(InstallationProblem.of(error), of: .list)
         }
+    }
+
+    /// Clears everything read and drops every reading still on its way, as when the installation's
+    /// session ends or a pairing is replaced.
+    public func invalidate() {
+        failed(.accessRemoved, of: .list)
     }
 
     /// Reads the list again.
@@ -100,7 +112,8 @@ public final class AutomationsFlow {
     /// (`GET /routines/{id}/runs`): its stall — the windows it has not run, and what stands in the
     /// way — and the host's pause on it. A 404 leaves nothing to show, and nothing the matter.
     public func loadHistory(of routineId: String) async {
-        let asked = begin(routineId)
+        let target = Target.history(routineId)
+        let asked = begin(target)
         readings[routineId] = .loading
         let path = "/api/v1/routines/\(ConversationFlow.component(routineId))/runs?limit=\(Self.historyLimit)"
         do {
@@ -112,13 +125,13 @@ public final class AutomationsFlow {
             readings[routineId] = .ready
         } catch {
             guard stands(asked) else { return }
-            failed(InstallationProblem.of(error), of: routineId)
+            failed(InstallationProblem.of(error), of: target)
         }
     }
 
     // MARK: - Inside
 
-    private func begin(_ of: String) -> Asking {
+    private func begin(_ of: Target) -> Asking {
         clock += 1
         latest[of] = clock
         return Asking(of: of, number: clock, revoked: revoked)
@@ -130,7 +143,7 @@ public final class AutomationsFlow {
         asking.revoked == revoked && latest[asking.of] == asking.number
     }
 
-    private func failed(_ problem: InstallationProblem, of thing: String) {
+    private func failed(_ problem: InstallationProblem, of target: Target) {
         // The device's access is gone: what was read — the automations, every history — is not the
         // person's to see any more, and whatever was asked for before is dropped on its way back.
         // By the status alone, a 404 — the server's own or, from a server from before the envelope,
@@ -151,21 +164,23 @@ public final class AutomationsFlow {
             return
         }
         guard gone else {
-            if thing == Self.list {
+            switch target {
+            case .list:
                 lastProblem = problem
                 phase = .failed(problem)
-            } else {
-                readings[thing] = .failed(problem)
+            case .history(let id):
+                readings[id] = .failed(problem)
             }
             return
         }
-        if thing == Self.list {
+        switch target {
+        case .list:
             routines = []
             lastProblem = nil
             phase = .none
-        } else {
-            histories[thing] = nil
-            readings[thing] = AutomationsFlow.Reading.none
+        case .history(let id):
+            histories[id] = nil
+            readings[id] = AutomationsFlow.Reading.none
         }
     }
 

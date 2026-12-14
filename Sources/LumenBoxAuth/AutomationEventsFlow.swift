@@ -75,6 +75,13 @@ public final class AutomationEventsFlow {
         await load()
     }
 
+    /// Clears everything read and drops every reading still on its way, as when the installation's
+    /// session ends or a pairing is replaced.
+    public func invalidate() {
+        readings += 1
+        failed(.accessRemoved)
+    }
+
     /// The automation's events behind the last one, appended; it asks for nothing when the ledger
     /// does not go on. What was read stays as it is when a page does not come.
     public func loadMore() async {
@@ -94,14 +101,15 @@ public final class AutomationEventsFlow {
         } catch {
             guard asked == readings else { return }
             let problem = InstallationProblem.of(error)
-            if case .accessRemoved = problem {
+            switch problem {
+            case .accessRemoved, .refused(_, _, 404):
                 failed(problem)
-                return
+            default:
+                lastProblem = problem
+                // The ledger moved on past where the cursor stopped: asking behind it again is asked
+                // nothing. What was read stands, and reading from the start is the way on.
+                if case .refused("api-cursor-invalid", _, _) = problem { nextCursor = nil }
             }
-            lastProblem = problem
-            // The ledger moved on past where the cursor stopped: asking behind it again is asked
-            // nothing. What was read stands, and reading from the start is the way on.
-            if case .refused("api-cursor-invalid", _, _) = problem { nextCursor = nil }
         }
     }
 

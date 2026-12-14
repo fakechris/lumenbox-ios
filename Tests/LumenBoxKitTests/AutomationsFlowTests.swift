@@ -324,6 +324,67 @@ struct AutomationsFlowTests {
         #expect(flow.readings.isEmpty)
     }
 
+    @Test("An automation named 'list' has its own history and failures apart from the list")
+    func anAutomationNamedListIsKeptApartFromTheList() async throws {
+        let world = makeWorld()
+        let held = ChatGate()
+        world.server.answers["/api/v1/routines"] = try ContractPackageFiles.data("examples/responses/listRoutines.json")
+        world.server.answers["/api/v1/routines/list/runs?limit=50"] = try history(outcomes: ["done"])
+        let flow = makeFlow(world)
+        await flow.load()
+
+        // Reloading the list while "list"'s history is on its way does not supersede it.
+        world.server.holds = ["/api/v1/routines/list/": held]
+        let reading = Task { await flow.loadHistory(of: "list") }
+        try await held.waitUntilArrived(within: .seconds(5))
+        await flow.load()
+        await held.release()
+        await reading.value
+        #expect(flow.histories["list"]?.runs.map(\.outcome) == ["done"])
+        #expect(flow.readings["list"] == .ready)
+
+        // A 404 or 500 on "list"'s history does not touch the list itself.
+        world.server.answers["/api/v1/routines/list/runs?limit=50"] = nil
+        await flow.loadHistory(of: "list")
+        #expect(flow.readings["list"] == AutomationsFlow.Reading.none)
+        #expect(flow.histories["list"] == nil)
+        #expect(flow.phase == .ready)
+        #expect(flow.routines.map(\.id) == ["digest", "unfilled"])
+
+        world.server.refusals["/api/v1/routines/list/runs?limit=50"] = (500, "api-internal", "not just now")
+        await flow.loadHistory(of: "list")
+        #expect(flow.readings["list"] == .failed(.refused(code: "api-internal", message: "not just now", status: 500)))
+        #expect(flow.phase == .ready)
+        #expect(flow.lastProblem == nil)
+    }
+
+    @Test("Ending the session clears everything read and drops readings still on their way")
+    func endingTheSessionClearsEverythingRead() async throws {
+        let world = makeWorld()
+        let held = ChatGate()
+        world.server.answers["/api/v1/routines"] = try ContractPackageFiles.data("examples/responses/listRoutines.json")
+        world.server.answers["/api/v1/routines/digest/runs?limit=50"] = try history(outcomes: ["done"])
+        let flow = makeFlow(world)
+        await flow.load()
+        await flow.loadHistory(of: "digest")
+
+        world.server.holds = ["/api/v1/routines/": held]
+        let pending = Task { await flow.loadHistory(of: "digest") }
+        try await held.waitUntilArrived(within: .seconds(5))
+        flow.invalidate()
+
+        #expect(flow.phase == .failed(.accessRemoved))
+        #expect(flow.routines.isEmpty)
+        #expect(flow.histories.isEmpty)
+        #expect(flow.readings.isEmpty)
+
+        await held.release()
+        await pending.value
+        #expect(flow.phase == .failed(.accessRemoved))
+        #expect(flow.histories.isEmpty)
+        #expect(flow.readings.isEmpty)
+    }
+
     // MARK: - The world
 
     private func makeWorld() -> World {
@@ -589,6 +650,32 @@ struct AutomationEventsFlowTests {
         #expect(flow.lastProblem == nil)
     }
 
+    @Test("A 404 behind a cursor leaves nothing to show, and nothing the matter")
+    func aNotFoundBehindACursorLeavesNothingToShow() async throws {
+        let world = makeWorld()
+        world.server.answers[Self.first] = try page(["ev-1"], next: "c-2")
+        let flow = makeFlow(world)
+        await flow.load()
+
+        // The server's own 404 on the next page.
+        await flow.loadMore()
+        #expect(flow.phase == .none)
+        #expect(flow.events.isEmpty)
+        #expect(flow.nextCursor == nil)
+        #expect(flow.lastProblem == nil)
+        #expect(flow.loadingMore == false)
+
+        // And a bare 404 from a server from before the envelope.
+        await flow.load()
+        #expect(flow.phase == .ready)
+        world.server.bareStatus = 404
+        await flow.loadMore()
+        #expect(flow.phase == .none)
+        #expect(flow.events.isEmpty)
+        #expect(flow.nextCursor == nil)
+        #expect(flow.lastProblem == nil)
+    }
+
     @Test("A page that could not be read is said, what was read stays, and it can be asked for again")
     func aPageThatCouldNotBeReadIsSaid() async throws {
         let world = makeWorld()
@@ -799,6 +886,32 @@ struct AutomationEventsFlowTests {
         await held.release()
         await older.value
         #expect(flow.events.map(\.id) == ["ev-9"])
+        #expect(flow.loadingMore == false)
+    }
+
+    @Test("Ending the session clears the events and drops readings still on their way")
+    func endingTheSessionClearsTheEvents() async throws {
+        let world = makeWorld()
+        let held = ChatGate()
+        world.server.answers[Self.first] = try page(["ev-1"], next: "c-2")
+        world.server.answers[Self.second] = try page(["ev-2"])
+        let flow = makeFlow(world)
+        await flow.load()
+        world.server.holds = [Self.second: held]
+
+        let pending = Task { await flow.loadMore() }
+        try await held.waitUntilArrived(within: .seconds(5))
+        flow.invalidate()
+
+        #expect(flow.phase == .failed(.accessRemoved))
+        #expect(flow.events.isEmpty)
+        #expect(flow.nextCursor == nil)
+
+        await held.release()
+        await pending.value
+        #expect(flow.phase == .failed(.accessRemoved))
+        #expect(flow.events.isEmpty)
+        #expect(flow.nextCursor == nil)
         #expect(flow.loadingMore == false)
     }
 

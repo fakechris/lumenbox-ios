@@ -464,9 +464,16 @@ final class AppModel {
         boards = boards.filter { !$0.key.hasPrefix(prefix) || $0.key == activeKey }
         rosters = rosters.filter { !$0.key.hasPrefix(prefix) || $0.key == activeKey }
         identities = identities.filter { !$0.key.hasPrefix(prefix) || $0.key == activeKey }
+        for (key, flow) in automationLists where key.hasPrefix(prefix) && key != activeKey {
+            flow.invalidate()
+        }
         automationLists = automationLists.filter { !$0.key.hasPrefix(prefix) || $0.key == activeKey }
         // An automation's events are named by the pairing's key too, and more after it.
-        automationLedgers = automationLedgers.filter { !$0.key.hasPrefix(prefix) || $0.key.hasPrefix(activeKey + "|") }
+        let activeLedgerPrefix = activeKey + "|"
+        for (key, flow) in automationLedgers where key.hasPrefix(prefix) && !key.hasPrefix(activeLedgerPrefix) {
+            flow.invalidate()
+        }
+        automationLedgers = automationLedgers.filter { !$0.key.hasPrefix(prefix) || $0.key.hasPrefix(activeLedgerPrefix) }
     }
 
     /// Forgets all of the installation's flows, whichever pairing they were made for — so nothing
@@ -482,7 +489,13 @@ final class AppModel {
         boards = boards.filter { !$0.key.hasPrefix(prefix) }
         rosters = rosters.filter { !$0.key.hasPrefix(prefix) }
         identities = identities.filter { !$0.key.hasPrefix(prefix) }
+        for (key, flow) in automationLists where key.hasPrefix(prefix) {
+            flow.invalidate()
+        }
         automationLists = automationLists.filter { !$0.key.hasPrefix(prefix) }
+        for (key, flow) in automationLedgers where key.hasPrefix(prefix) {
+            flow.invalidate()
+        }
         automationLedgers = automationLedgers.filter { !$0.key.hasPrefix(prefix) }
     }
 
