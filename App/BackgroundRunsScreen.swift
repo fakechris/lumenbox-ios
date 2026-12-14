@@ -100,7 +100,7 @@ struct BackgroundRunsContent: View {
         case .ready, .loading:
             ForEach(runs.runs, id: \.id) { run in
                 NavigationLink {
-                    BackgroundRunScreen(run: run, conversations: conversations) {
+                    BackgroundRunScreen(id: run.id, listed: run, conversations: conversations) {
                         Task { await runs.reload() }
                     }
                 } label: {
@@ -162,9 +162,14 @@ struct BackgroundRunsBar: View {
 
 /// One background run (`INV-2996`): how it stands, what it was handed, its steps, and the two
 /// conversations it joins — its own, and the one that sent it out. Where it is stopped too: its
-/// turn and its jobs end, so that is confirmed first.
+/// turn and its jobs end, so that is confirmed first. Opened from a list, which holds the run, or
+/// by its id alone, as an event that waits on one opens it.
 struct BackgroundRunScreen: View {
-    let run: Fork
+    /// The run's id, as `GET /forks/{id}` names it.
+    let id: String
+    /// The run as the list held it, where a list opened this page: shown until it is read on its
+    /// own — and, with what went wrong said below, where it could not be.
+    var listed: Fork?
     let conversations: ConversationsFlow
     /// Told once a stop was asked of the server: the list this page was opened from reads again.
     let stopped: () -> Void
@@ -195,7 +200,12 @@ struct BackgroundRunScreen: View {
     /// nothing to show, nothing.
     private var shown: Fork? {
         guard gone == nil else { return nil }
-        return detail?.runs.first { $0.id == run.id } ?? run
+        return detail?.runs.first { $0.id == id } ?? listed
+    }
+
+    /// The run's name; a run gone, or not this sign-in's to see, or one not read yet, is not named.
+    private var title: String {
+        shown?.title ?? String(localized: "Background run")
     }
 
     var body: some View {
@@ -273,6 +283,9 @@ struct BackgroundRunScreen: View {
                     }
                 }
                 stopSection(shown)
+            } else if detail?.lastProblem == nil {
+                // Opened by its id alone, and not read yet.
+                ProgressView()
             }
             // The run could not be read on its own: said, with the way to read it again.
             if let detail, let problem = detail.lastProblem {
@@ -283,7 +296,7 @@ struct BackgroundRunScreen: View {
             }
         }
         // A run gone, or not this sign-in's to see any more, is not named either.
-        .navigationTitle(gone == nil ? run.title : String(localized: "Background run"))
+        .navigationTitle(title)
         .navigationBarTitleDisplayMode(.inline)
         .task { await read() }
         // A stop ends what the run is doing, and there is no taking it back: confirmed first.
@@ -322,7 +335,7 @@ struct BackgroundRunScreen: View {
         guard detail == nil, let connection = model.installations.first(where: { $0.id == conversations.connectionId }) else { return }
         let flow = model.backgroundRuns(for: connection)
         detail = flow
-        await flow.load(.run(run.id))
+        await flow.load(.run(id))
     }
 
     private func stop() async {
