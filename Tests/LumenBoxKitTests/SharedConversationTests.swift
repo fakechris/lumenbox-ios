@@ -1253,9 +1253,8 @@ struct SharedConversationTests {
 
         #expect(await flow.send("Ship it?") == nil)
         let record = Message(id: "m-1", conversationId: "c-1", kind: .known(.person), text: "Ship it?", sentIds: ["m-1"])
-        #expect(flow.wasSentFromHere(record))
-        #expect(writeAttempts == 1)
-
+        // That a read before the interval leaves the write alone is said where the interval cannot
+        // pass meanwhile (`sentIdsReadsDoNotHammerAFailedWrite`); here it has, by the time of the read.
         try await Task.sleep(for: .milliseconds(120))
         #expect(flow.wasSentFromHere(record))
         #expect(writeAttempts == 2)
