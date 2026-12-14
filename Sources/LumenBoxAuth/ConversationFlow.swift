@@ -156,7 +156,27 @@ public final class ConversationFlow {
     private var sentFromHere: Set<String>?
     /// The same ids in the order they were sent, oldest first.
     private var sentInOrder: [String] = []
+    /// Whether this conversation's persisted sent-id record has been read in this run, so that a
+    /// rewrite adds what it keeps to what an earlier run kept, and does not take its place
+    /// (`INV-3025`).
+    private var sentIdsLoadedFromDisk = false
+    /// Whether `sentInOrder` holds ids not yet written, because a write failed (`INV-3025`). The
+    /// whole record is written again by the next send — and by a read, once `sentIdsRetryInterval`
+    /// has passed since the last try — and this is cleared only by a write that succeeds.
+    private var sentIdsNeedRewrite = false
+    private var lastSentIdsTry: ContinuousClock.Instant?
     private static let keptSentIds = 1000
+    /// How long a read leaves it before asking again for a write that failed: the record is asked
+    /// of every message drawn, and a disk that stays full is not written at for each of them.
+    var sentIdsRetryInterval: Duration = .seconds(2)
+    /// Reads the raw persisted sent-id bytes; overridable in tests to simulate a transient read failure (`INV-3025`).
+    var readSentIds: (ConnectionOfflineStore, String) throws -> Data? = { offline, key in
+        try offline.data(table: "messages", key: key)
+    }
+    /// Persists the conversation's sent-id list; overridable in tests to simulate a transient write failure (`INV-3025`).
+    var writeSentIds: (ConnectionOfflineStore, [String], String) throws -> Void = { offline, ids, key in
+        try offline.put(ids, table: "messages", key: key)
+    }
     private let transportProvider: @Sendable () async throws -> any StreamingTransport
     private let reconnectDelay: @Sendable (Int) -> TimeInterval
     private let now: @Sendable () -> Date
@@ -331,25 +351,67 @@ public final class ConversationFlow {
         return (message.sentIds ?? [message.id]).contains { known.contains($0) }
     }
 
-    /// The ids read out of the store, once it can be; none while it cannot.
+    /// The ids read out of the store, once it can be; none while it cannot. Where a write failed
+    /// (`sentIdsNeedRewrite`, `INV-3025`), a read writes the whole record again — no sooner than
+    /// `sentIdsRetryInterval` after the last try.
     private func sentFromHereIds() -> Set<String> {
-        if let sentFromHere { return sentFromHere }
-        guard let offline = try? sessionStore.offline(),
-              let kept = try? offline.value([String].self, table: "messages", key: Self.sentKey(conversationId)) else { return [] }
-        sentInOrder = kept
-        let known = Set(kept)
-        sentFromHere = known
-        return known
+        if !sentIdsLoadedFromDisk, let offline = try? sessionStore.offline() {
+            _ = loadSentIdsFromDiskIfNeeded(using: offline)
+        }
+        if sentIdsNeedRewrite, sentIdsTryIsDue { rewriteSentIds() }
+        return sentFromHere ?? Set(sentInOrder)
+    }
+
+    private var sentIdsTryIsDue: Bool {
+        guard let lastSentIdsTry else { return true }
+        return lastSentIdsTry.duration(to: ContinuousClock.Instant.now) >= sentIdsRetryInterval
     }
 
     private func rememberSent(_ ids: [String]) {
-        _ = sentFromHereIds()
         for id in ids where !sentInOrder.contains(id) { sentInOrder.append(id) }
-        if sentInOrder.count > Self.keptSentIds { sentInOrder.removeFirst(sentInOrder.count - Self.keptSentIds) }
-        let known = Set(sentInOrder)
-        sentFromHere = known
-        guard let offline = try? sessionStore.offline() else { return }
-        try? offline.put(sentInOrder, table: "messages", key: Self.sentKey(conversationId))
+        Self.trim(&sentInOrder)
+        sentFromHere = Set(sentInOrder)
+        sentIdsNeedRewrite = true
+        rewriteSentIds()
+    }
+
+    /// Reads the persisted sent-id list once, when the store can be read: what an earlier run kept
+    /// comes first, then what was sent in this run before it could be read. False while it cannot
+    /// be read, so that nothing is written over a record that was not read.
+    private func loadSentIdsFromDiskIfNeeded(using offline: ConnectionOfflineStore) -> Bool {
+        if sentIdsLoadedFromDisk { return true }
+        do {
+            let raw = try readSentIds(offline, Self.sentKey(conversationId))
+            var merged = raw.flatMap { try? JSONDecoder().decode([String].self, from: $0) } ?? []
+            for id in sentInOrder where !merged.contains(id) { merged.append(id) }
+            Self.trim(&merged)
+            sentInOrder = merged
+            sentFromHere = Set(sentInOrder)
+            sentIdsLoadedFromDisk = true
+            return true
+        } catch {
+            return false
+        }
+    }
+
+    /// Writes the whole sent-id record — what an earlier run kept with what was sent since — and
+    /// marks it written (`sentIdsNeedRewrite`) only once that is done. Nothing is written before
+    /// what an earlier run kept could be read; under a sign-in that replaced this one there is no
+    /// store to write to (`INV-2994`).
+    private func rewriteSentIds() {
+        lastSentIdsTry = .now
+        guard let offline = try? sessionStore.offline(),
+              loadSentIdsFromDiskIfNeeded(using: offline) else { return }
+        do {
+            try writeSentIds(offline, sentInOrder, Self.sentKey(conversationId))
+            sentIdsNeedRewrite = false
+        } catch {
+            // Still unwritten: the next send writes it, and a read does once the interval is past.
+        }
+    }
+
+    private static func trim(_ ids: inout [String]) {
+        if ids.count > keptSentIds { ids.removeFirst(ids.count - keptSentIds) }
     }
 
     private static func sentKey(_ conversationId: String) -> String { "sent:" + conversationId }

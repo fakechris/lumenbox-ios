@@ -27,10 +27,20 @@ private final class MembersServer: @unchecked Sendable {
     /// The page behind the first, when the first ends with `conversationCursor`.
     var conversationCursor: String?
     var conversationsBehind: [Conversation] = []
-    /// What each member has not looked at yet, by conversation id.
-    var unread: [String: [String: Int64]] = [:]
-    /// When each member last looked, by conversation id; the server's own record.
-    var viewed: [String: [String: String]] = [:]
+    /// What each member has not looked at yet, by conversation id, and when each last looked: the
+    /// server's own record. Kept under the lock, and read through it too: a test waits on it from
+    /// the main actor while the server writes it on the line of its own (`answer`), and a
+    /// dictionary read while it is being written is torn.
+    private var keptUnread: [String: [String: Int64]] = [:]
+    private var keptViewed: [String: [String: String]] = [:]
+    var unread: [String: [String: Int64]] {
+        get { lock.withLock { keptUnread } }
+        set { lock.withLock { keptUnread = newValue } }
+    }
+    var viewed: [String: [String: String]] {
+        get { lock.withLock { keptViewed } }
+        set { lock.withLock { keptViewed = newValue } }
+    }
     /// false: a server from before unread was the server's to keep — its list says nothing of it.
     var keepsUnread = true
     /// What `POST …/read` is refused with; nil: it is answered.
@@ -105,8 +115,8 @@ private final class MembersServer: @unchecked Sendable {
             if let refusal = readRefusal { return refused(refusal.status, refusal.code) }
             // The member looked: their own unread is gone, and nobody else's.
             lock.withLock {
-                unread[member, default: [:]][id] = 0
-                viewed[member, default: [:]][id] = "2026-12-05T10:00:00Z"
+                keptUnread[member, default: [:]][id] = 0
+                keptViewed[member, default: [:]][id] = "2026-12-05T10:00:00Z"
             }
             let answer = try listing(for: member, only: id)
             if let gate = lock.withLock({ let held = holdNextRead; holdNextRead = nil; return held }) {
@@ -130,7 +140,9 @@ private final class MembersServer: @unchecked Sendable {
         for conversation in listed where id == nil || conversation.id == id {
             var object = try #require(JSONSerialization.jsonObject(with: encoder.encode(conversation)) as? [String: Any])
             if keepsUnread {
-                let (count, viewed) = lock.withLock { (self.unread[member]?[conversation.id] ?? 0, self.viewed[member]?[conversation.id]) }
+                let (count, viewed) = lock.withLock {
+                    (self.keptUnread[member]?[conversation.id] ?? 0, self.keptViewed[member]?[conversation.id])
+                }
                 object["hasUnread"] = count > 0
                 object["unreadCount"] = count
                 if let viewed { object["lastViewedAt"] = viewed }
@@ -992,6 +1004,291 @@ struct SharedConversationTests {
         )
         await other.load()
         #expect(!other.wasSentFromHere(try #require(other.messages.first)))
+    }
+
+    @Test("Sent-id write failure rewrites on the next read once writable, without resending, and survives relaunch (INV-3025)")
+    func sentIdsRewriteOnNextReadAfterWriteFailure() async throws {
+        let world = try makeChatWorld()
+        defer { try? FileManager.default.removeItem(at: world.root) }
+        let flow = makeConversation(world)
+        await flow.load()
+        // A read asks again for a failed write right away here; how long a read leaves it is its own test.
+        flow.sentIdsRetryInterval = .zero
+
+        var failRemaining = 1
+        var writeAttempts = 0
+        flow.writeSentIds = { offline, ids, key in
+            writeAttempts += 1
+            if failRemaining > 0 {
+                failRemaining -= 1
+                throw CocoaError(.fileWriteOutOfSpace)
+            }
+            try offline.put(ids, table: "messages", key: key)
+        }
+
+        let sent = await flow.send("Ship it?")
+        #expect(sent == nil)
+        #expect(flow.queued == 0, "the delivered message is already dequeued and is not retried")
+        #expect(writeAttempts == 1)
+
+        let post = try #require(world.server.answers("POST", "/api/v1/conversations/c-1/messages").first)
+        let body = try JSONDecoder().decode(SendMessage.self, from: try #require(post.body))
+        let record = Message(id: "m-1", conversationId: "c-1", kind: .known(.person), text: "Ship it?", sentIds: ["m-1"])
+        let byClientID = Message(id: "m-2", conversationId: "c-1", kind: .known(.person), text: "Ship it?", sentIds: [body.clientMessageId])
+
+        // Nothing reached disk yet: a relaunch before recovery does not know it.
+        #expect(!makeConversation(world).wasSentFromHere(record))
+
+        // Next read in the same run rewrites the whole record and clears the dirty flag.
+        #expect(flow.wasSentFromHere(record))
+        #expect(writeAttempts == 2)
+        #expect(flow.wasSentFromHere(byClientID))
+        #expect(writeAttempts == 2, "once rewritten cleanly, further reads do not write again")
+        #expect(world.server.answers("POST", "/api/v1/conversations/c-1/messages").count == 1, "no resend")
+
+        // Relaunch now recognizes both the server id and clientMessageId as sent from this phone.
+        let relaunched = makeConversation(world)
+        await relaunched.load()
+        #expect(relaunched.wasSentFromHere(record))
+        #expect(relaunched.wasSentFromHere(byClientID))
+    }
+
+    @Test("Sent-id write failure rewrites on the next send with both the missed and new ids (INV-3025)")
+    func sentIdsRewriteOnNextSendAfterWriteFailure() async throws {
+        let world = try makeChatWorld()
+        defer { try? FileManager.default.removeItem(at: world.root) }
+        let flow = makeConversation(world)
+        await flow.load()
+
+        var failNext = true
+        flow.writeSentIds = { offline, ids, key in
+            if failNext {
+                failNext = false
+                throw CocoaError(.fileWriteOutOfSpace)
+            }
+            try offline.put(ids, table: "messages", key: key)
+        }
+
+        #expect(await flow.send("First") == nil)
+        #expect(await flow.send("Second") == nil)
+
+        let first = Message(id: "m-1", conversationId: "c-1", kind: .known(.person), text: "First", sentIds: ["m-1"])
+        let second = Message(id: "m-2", conversationId: "c-1", kind: .known(.person), text: "Second", sentIds: ["m-2"])
+        let relaunched = makeConversation(world)
+        await relaunched.load()
+        #expect(relaunched.wasSentFromHere(first), "missed first message id is written alongside the second")
+        #expect(relaunched.wasSentFromHere(second))
+    }
+
+    @Test("Repeated sent-id write failures keep the rewrite pending until a write succeeds (INV-3025)")
+    func sentIdsStayPendingAcrossRepeatedWriteFailures() async throws {
+        let world = try makeChatWorld()
+        defer { try? FileManager.default.removeItem(at: world.root) }
+        let flow = makeConversation(world)
+        await flow.load()
+        flow.sentIdsRetryInterval = .zero
+
+        var failRemaining = 2
+        var writeAttempts = 0
+        flow.writeSentIds = { offline, ids, key in
+            writeAttempts += 1
+            if failRemaining > 0 {
+                failRemaining -= 1
+                throw CocoaError(.fileWriteOutOfSpace)
+            }
+            try offline.put(ids, table: "messages", key: key)
+        }
+
+        let record = Message(id: "m-1", conversationId: "c-1", kind: .known(.person), text: "Ship it?", sentIds: ["m-1"])
+        #expect(await flow.send("Ship it?") == nil)
+        #expect(writeAttempts == 1)
+
+        // First read tries to rewrite and fails again: stays dirty.
+        #expect(flow.wasSentFromHere(record))
+        #expect(writeAttempts == 2)
+        #expect(!makeConversation(world).wasSentFromHere(record))
+
+        // Second read succeeds and clears the dirty flag.
+        #expect(flow.wasSentFromHere(record))
+        #expect(writeAttempts == 3)
+        #expect(flow.wasSentFromHere(record))
+        #expect(writeAttempts == 3)
+        #expect(makeConversation(world).wasSentFromHere(record))
+    }
+
+    @Test("A store temporarily unreadable when a send lands merges earlier-run sent ids before rewriting (INV-3025)")
+    func sentIdsMergeEarlierRunIdsWhenStoreRecovers() async throws {
+        let world = try makeChatWorld()
+        defer { try? FileManager.default.removeItem(at: world.root) }
+
+        // Earlier launch sent m-1 and saved it on disk.
+        let earlier = makeConversation(world)
+        await earlier.load()
+        #expect(await earlier.send("Earlier") == nil)
+        let earlierRecord = Message(id: "m-1", conversationId: "c-1", kind: .known(.person), text: "Earlier", sentIds: ["m-1"])
+        #expect(makeConversation(world).wasSentFromHere(earlierRecord))
+
+        // New run: reading sent:c-1 fails while m-2 lands, so the flow must not clobber m-1 on disk.
+        let flow = makeConversation(world)
+        flow.sentIdsRetryInterval = .zero
+        var readFails = true
+        var writeAttempts = 0
+        flow.readSentIds = { offline, key in
+            if readFails { throw CocoaError(.fileReadUnknown) }
+            return try offline.data(table: "messages", key: key)
+        }
+        flow.writeSentIds = { offline, ids, key in
+            writeAttempts += 1
+            try offline.put(ids, table: "messages", key: key)
+        }
+        #expect(await flow.send("Later") == nil)
+        #expect(writeAttempts == 0, "never overwrites disk before earlier-run ids could be read")
+        #expect(makeConversation(world).wasSentFromHere(earlierRecord), "earlier-run id still on disk untouched")
+
+        // Store becomes readable again: next read merges m-1 with m-2 and writes both once.
+        readFails = false
+        let laterRecord = Message(id: "m-2", conversationId: "c-1", kind: .known(.person), text: "Later", sentIds: ["m-2"])
+        #expect(flow.wasSentFromHere(laterRecord))
+        #expect(flow.wasSentFromHere(earlierRecord))
+        #expect(writeAttempts == 1)
+
+        let relaunched = makeConversation(world)
+        #expect(relaunched.wasSentFromHere(earlierRecord), "earlier-run id was preserved, not clobbered")
+        #expect(relaunched.wasSentFromHere(laterRecord), "new id was rewritten once writable")
+    }
+
+    @Test("A replaced sign-in never rewrites stale sent ids into the replacement session's store (INV-3025)")
+    func replacedSignInDoesNotRewriteSentIds() async throws {
+        let world = try makeChatWorld()
+        defer { try? FileManager.default.removeItem(at: world.root) }
+        let flow = makeConversation(world)
+        await flow.load()
+        // A read asks again for the failed write right away: only the replaced sign-in holds it back.
+        flow.sentIdsRetryInterval = .zero
+
+        var failNext = true
+        var writeAttempts = 0
+        flow.writeSentIds = { offline, ids, key in
+            writeAttempts += 1
+            if failNext {
+                failNext = false
+                throw CocoaError(.fileWriteOutOfSpace)
+            }
+            try offline.put(ids, table: "messages", key: key)
+        }
+
+        let record = Message(id: "m-1", conversationId: "c-1", kind: .known(.person), text: "Ship it?", sentIds: ["m-1"])
+        #expect(await flow.send("Ship it?") == nil)
+        #expect(writeAttempts == 1)
+
+        let replacement = InstallationConnection(
+            id: Self.acme.id, connId: Self.acme.connId, kind: Self.acme.kind,
+            displayName: Self.acme.displayName, serverOriginOrRelayURL: Self.acme.serverOriginOrRelayURL
+        )
+        #expect(try world.store.replaceConnectionSession(replacement, matchingSessionID: Self.acme.installationSessionID))
+
+        _ = flow.wasSentFromHere(record)
+        #expect(writeAttempts == 1, "old session does not write after replacement")
+        #expect(!makeConversation(world).wasSentFromHere(record))
+    }
+
+    @Test("A read does not ask again for a failed write so soon: every message drawn asks, and a full disk is not written at for each. A send does not wait")
+    func sentIdsReadsDoNotHammerAFailedWrite() async throws {
+        let world = try makeChatWorld()
+        defer { try? FileManager.default.removeItem(at: world.root) }
+        let flow = makeConversation(world)
+        await flow.load()
+        flow.sentIdsRetryInterval = .seconds(60)
+
+        var failRemaining = 2
+        var writeAttempts = 0
+        flow.writeSentIds = { offline, ids, key in
+            writeAttempts += 1
+            if failRemaining > 0 {
+                failRemaining -= 1
+                throw CocoaError(.fileWriteOutOfSpace)
+            }
+            try offline.put(ids, table: "messages", key: key)
+        }
+
+        #expect(await flow.send("First") == nil)
+        #expect(writeAttempts == 1)
+        // Asked of every message drawn, read after read.
+        for _ in 0..<50 { #expect(flow.wasSentFromHere(Message(id: "m-1", conversationId: "c-1", kind: .known(.person), text: "First", sentIds: ["m-1"]))) }
+        #expect(writeAttempts == 1, "a read leaves a failed write alone until the interval is past")
+
+        // A send writes at once, failed again: still one try per send.
+        #expect(await flow.send("Second") == nil)
+        #expect(writeAttempts == 2)
+        #expect(flow.wasSentFromHere(Message(id: "m-2", conversationId: "c-1", kind: .known(.person), text: "Second", sentIds: ["m-2"])))
+        #expect(writeAttempts == 2)
+
+        // Taken at the third: everything not yet written goes down together.
+        #expect(await flow.send("Third") == nil)
+        #expect(writeAttempts == 3)
+        let relaunched = makeConversation(world)
+        for id in ["m-1", "m-2", "m-3"] {
+            #expect(relaunched.wasSentFromHere(Message(id: id, conversationId: "c-1", kind: .known(.person), text: id, sentIds: [id])), "\(id)")
+        }
+    }
+
+    @Test("Once the interval is past, a read alone writes what a failed write left unwritten")
+    func sentIdsReadWritesAgainAfterTheInterval() async throws {
+        let world = try makeChatWorld()
+        defer { try? FileManager.default.removeItem(at: world.root) }
+        let flow = makeConversation(world)
+        await flow.load()
+        flow.sentIdsRetryInterval = .milliseconds(60)
+
+        var failRemaining = 1
+        var writeAttempts = 0
+        flow.writeSentIds = { offline, ids, key in
+            writeAttempts += 1
+            if failRemaining > 0 {
+                failRemaining -= 1
+                throw CocoaError(.fileWriteOutOfSpace)
+            }
+            try offline.put(ids, table: "messages", key: key)
+        }
+
+        #expect(await flow.send("Ship it?") == nil)
+        let record = Message(id: "m-1", conversationId: "c-1", kind: .known(.person), text: "Ship it?", sentIds: ["m-1"])
+        // That a read before the interval leaves the write alone is said where the interval cannot
+        // pass meanwhile (`sentIdsReadsDoNotHammerAFailedWrite`); here it has, by the time of the read.
+        try await Task.sleep(for: .milliseconds(120))
+        #expect(flow.wasSentFromHere(record))
+        #expect(writeAttempts == 2)
+        #expect(flow.wasSentFromHere(record))
+        #expect(writeAttempts == 2, "written: nothing is left to write again")
+        #expect(makeConversation(world).wasSentFromHere(record))
+    }
+
+    @Test("An earlier run's record already full, and what was sent before it could be read: the newest thousand are kept, and what was sent since is not what gives way (INV-3025)")
+    func sentIdsKeepTheNewestThousandAcrossRuns() async throws {
+        let world = try makeChatWorld()
+        defer { try? FileManager.default.removeItem(at: world.root) }
+        let offline = try #require(try world.store.offlineStore(forConnectionId: "org-acme"))
+        try offline.put((0..<1000).map { "s-\($0)" }, table: "messages", key: "sent:c-1")
+
+        // What was sent in this run lands while the full record cannot be read.
+        let flow = makeConversation(world)
+        await flow.load()
+        flow.sentIdsRetryInterval = .zero
+        var readFails = true
+        flow.readSentIds = { offline, key in
+            if readFails { throw CocoaError(.fileReadUnknown) }
+            return try offline.data(table: "messages", key: key)
+        }
+        #expect(await flow.send("Later") == nil)
+        readFails = false
+        #expect(flow.wasSentFromHere(Message(id: "m-1", conversationId: "c-1", kind: .known(.person), text: "Later", sentIds: ["m-1"])))
+
+        func keptAfterRelaunch(_ id: String) -> Bool {
+            makeConversation(world).wasSentFromHere(Message(id: id, conversationId: "c-1", kind: .known(.person), text: id, sentIds: [id]))
+        }
+        #expect(!keptAfterRelaunch("s-0"), "the record stays at a thousand: the oldest give way")
+        #expect(keptAfterRelaunch("s-999"))
+        #expect(keptAfterRelaunch("m-1"), "what was sent since the record was last read is kept")
     }
 
     // MARK: - The conversation's own flow
