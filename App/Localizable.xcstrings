@@ -6378,13 +6378,24 @@
         }
       }
     },
-    "Could not reach the server, so it was not stopped. Try again.": {
+    "Background run": {
       "extractionState": "manual",
       "localizations": {
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "无法连接服务器，还没有停掉它。请重试。"
+            "value": "后台执行"
+          }
+        }
+      }
+    },
+    "Could not reach the server. Whether it was stopped is not confirmed: look at how it stands now, and stop it again if it still goes.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "无法连接服务器，无法确认它是否已停掉。请看它现在的状态，还在进行就再停一次。"
           }
         }
       }

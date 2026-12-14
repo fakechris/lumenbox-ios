@@ -43,9 +43,13 @@ func readProblem(_ problem: InstallationProblem) -> Text {
     problem == .offline ? Text("Could not reach the server. Try again.") : problem.message
 }
 
-/// Why a stop did not go through, said for a stop: it is not kept to be sent later.
+/// Why a stop did not go through, said for a stop. Nothing is kept to be sent later — and what
+/// could not be reached may have reached the server all the same, so whether it was stopped is
+/// not this phone's to say.
 private func stopProblem(_ problem: InstallationProblem) -> Text {
-    problem == .offline ? Text("Could not reach the server, so it was not stopped. Try again.") : problem.message
+    problem == .offline
+        ? Text("Could not reach the server. Whether it was stopped is not confirmed: look at how it stands now, and stop it again if it still goes.")
+        : problem.message
 }
 
 /// One background run as a row: what it is, how it stands, and what it is doing or waits on.
@@ -278,7 +282,8 @@ struct BackgroundRunScreen: View {
                 }
             }
         }
-        .navigationTitle(run.title)
+        // A run gone, or not this sign-in's to see any more, is not named either.
+        .navigationTitle(gone == nil ? run.title : String(localized: "Background run"))
         .navigationBarTitleDisplayMode(.inline)
         .task { await read() }
         // A stop ends what the run is doing, and there is no taking it back: confirmed first.
