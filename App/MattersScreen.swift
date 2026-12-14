@@ -4,8 +4,8 @@ import LumenBoxStorage
 import SwiftUI
 
 /// The 事 tab (`INV-2697`): what waits on the person — every installation's, counted together —
-/// and the installation shown's tasks. Its segments are the Mac sidebar's own words; the third,
-/// automations, waits for the contract to have routines to read and is not offered until then.
+/// the installation shown's tasks, and its automations (`INV-2996`), read-only here. Its segments
+/// are the Mac sidebar's own words.
 /// Something waits: the tab opens on it. An item named from elsewhere — one the box on the first
 /// screen could not open in a conversation (`INV-2698`), or a notification's (`INV-2687`) — is
 /// found and marked here.
@@ -26,6 +26,7 @@ struct MattersScreen: View {
     enum Segment: Hashable {
         case needsYou
         case tasks
+        case automations
     }
 
     var body: some View {
@@ -56,6 +57,13 @@ struct MattersScreen: View {
                         shown: $tasksShown
                     )
                 }
+            case .automations:
+                if let installation = model.currentInstallation {
+                    AutomationsScreen(
+                        flow: model.automations(for: installation),
+                        conversations: model.conversations(for: installation)
+                    )
+                }
             }
         }
         .safeAreaInset(edge: .top, spacing: 0) { segments }
@@ -74,6 +82,7 @@ struct MattersScreen: View {
         Picker("Matters", selection: $segment) {
             Text("Needs you").tag(Segment.needsYou)
             Text("Tasks").tag(Segment.tasks)
+            Text("Automations").tag(Segment.automations)
         }
         .pickerStyle(.segmented)
         .padding(.horizontal)

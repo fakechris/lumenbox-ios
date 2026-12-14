@@ -37,6 +37,10 @@ final class AppModel {
     @ObservationIgnored private var rosters: [String: RosterFlow] = [:]
     /// Who is signed in to each installation, kept the same way (`INV-2995`).
     @ObservationIgnored private var identities: [String: IdentityFlow] = [:]
+    /// Each installation's automations and their windows, kept the same way (`INV-2996`).
+    @ObservationIgnored private var automationLists: [String: AutomationsFlow] = [:]
+    /// What came for one automation, by installation, agent and routine, kept the same way.
+    @ObservationIgnored private var automationLedgers: [String: AutomationEventsFlow] = [:]
     /// The two digits asked for on a phone with no screen lock, on the way to a proof for a personal
     /// Mac (`StepUpChallengePrompt`).
     private let stepUpChallenge = StepUpChallengePrompt()
@@ -304,6 +308,32 @@ final class AppModel {
         ForksFlow(connectionId: connection.id, store: store, transportProvider: streamingTransport(for: connection))
     }
 
+    /// The automations of one installation (`AutomationsFlow`, `INV-2996`): listed, and each one's
+    /// windows with what stops it. Read-only: turning one on or off is not done from the phone.
+    func automations(for connection: InstallationConnection) -> AutomationsFlow {
+        let key = Self.inboxKey(connection)
+        if let flow = automationLists[key] { return flow }
+        forgetStaleFlows(for: connection, keeping: key)
+        let flow = AutomationsFlow(transportProvider: streamingTransport(for: connection))
+        automationLists[key] = flow
+        return flow
+    }
+
+    /// What came for one automation (`AutomationEventsFlow`, `INV-2996`). Its page is opened from
+    /// the automations, whose lookup drops what an earlier pairing read — these among them.
+    func automationEvents(
+        for connection: InstallationConnection, agentId: String, routineId: String
+    ) -> AutomationEventsFlow {
+        _ = automations(for: connection)
+        let key = Self.inboxKey(connection) + "|" + agentId + "|" + routineId
+        if let flow = automationLedgers[key] { return flow }
+        let flow = AutomationEventsFlow(
+            agentId: agentId, routineId: routineId, transportProvider: streamingTransport(for: connection)
+        )
+        automationLedgers[key] = flow
+        return flow
+    }
+
     /// How an organisation's server answers this phone now (`INV-2701`): its device list asked for,
     /// and what that ended in — nothing thrown is reached, nothing that reached anything is the
     /// network's, a credential no longer taken is the sign-in's (`InstallationStanding.of`).
@@ -434,6 +464,9 @@ final class AppModel {
         boards = boards.filter { !$0.key.hasPrefix(prefix) || $0.key == activeKey }
         rosters = rosters.filter { !$0.key.hasPrefix(prefix) || $0.key == activeKey }
         identities = identities.filter { !$0.key.hasPrefix(prefix) || $0.key == activeKey }
+        automationLists = automationLists.filter { !$0.key.hasPrefix(prefix) || $0.key == activeKey }
+        // An automation's events are named by the pairing's key too, and more after it.
+        automationLedgers = automationLedgers.filter { !$0.key.hasPrefix(prefix) || $0.key.hasPrefix(activeKey + "|") }
     }
 
     /// Forgets all of the installation's flows, whichever pairing they were made for — so nothing
@@ -449,6 +482,8 @@ final class AppModel {
         boards = boards.filter { !$0.key.hasPrefix(prefix) }
         rosters = rosters.filter { !$0.key.hasPrefix(prefix) }
         identities = identities.filter { !$0.key.hasPrefix(prefix) }
+        automationLists = automationLists.filter { !$0.key.hasPrefix(prefix) }
+        automationLedgers = automationLedgers.filter { !$0.key.hasPrefix(prefix) }
     }
 
     /// The personal Mac's, whether or not the list of installations has been read since pairing.
