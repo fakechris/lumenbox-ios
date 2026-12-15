@@ -68,7 +68,8 @@ final class ShareSheetModel {
     }
 
     var canSend: Bool {
-        phase == .ready && target != nil
+        // The phase was settled when what was handed over was read; the words may have gone since.
+        phase == .ready && target != nil && !plan.isEmpty
     }
 
     /// Finds the installations, and reads what was handed over into the chosen one's queue.
@@ -136,6 +137,12 @@ final class ShareSheetModel {
     /// As Send asks: the share is put in the chosen installation's queue. Where it could not be, the
     /// sheet says so and offers to try again.
     func send() -> Bool {
+        // Nothing that would go — the last of the words taken back — is nothing to put in: said
+        // as that, not as a failure.
+        guard !plan.isEmpty else {
+            phase = .nothing
+            return false
+        }
         if put() { return true }
         phase = .failed
         return false
@@ -152,11 +159,13 @@ final class ShareSheetModel {
     func put() -> Bool {
         guard let reader, let target, let chosen, let connection = store?.connection(byId: chosen) else { return false }
         do {
-            _ = try reader.put(
+            let taken = try reader.put(
                 outcomes, shareId: shareId, sourceApp: nil, note: note, target: target,
                 clientMessageId: UUID().uuidString.lowercased(), fileMessageId: UUID().uuidString.lowercased(),
                 sessionID: connection.installationSessionID
             )
+            // Nothing was put in, though asked: not a sending.
+            guard taken.record != nil else { return false }
             putIn = true
             return true
         } catch {

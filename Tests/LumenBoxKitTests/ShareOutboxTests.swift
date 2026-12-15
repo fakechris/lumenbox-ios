@@ -622,6 +622,36 @@ private final class ShareServer: APITransport, @unchecked Sendable {
         #expect(await flow(world).send()?.sent == 1)
     }
 
+    @Test("Another session of the installation stands while a share is on its way: the rest of it is not sent under the new one")
+    func sessionChangedMidway() async throws {
+        let world = try makeWorld()
+        defer { try? FileManager.default.removeItem(at: world.root) }
+        // The agent's own conversation is found first; the change comes between it and the first upload.
+        world.server.conversations = [conversation("c-own", agent: "agent-1")]
+        let queue = try put(world, share(world, files: [("photo.png", "image/png", "png-bytes"), ("Holiday.pdf", "application/pdf", "pdf-bytes")]))
+        let old = try #require(world.store.connection(byId: "org-acme"))
+        let anew = InstallationConnection(
+            id: old.id, connId: old.connId, kind: old.kind, displayName: old.displayName,
+            serverOriginOrRelayURL: old.serverOriginOrRelayURL, installationSessionID: UUID()
+        )
+        let flow = ShareOutboxFlow(
+            connectionId: "org-acme", store: world.store,
+            transportProvider: {
+                // The person signs in again between the list and the first upload.
+                if world.server.requests.count == 1 {
+                    try world.store.replaceConnectionSession(anew, matchingSessionID: old.installationSessionID)
+                }
+                return world.server as any APITransport
+            },
+            openingWords: "看看这些文件"
+        )
+
+        // Nothing is said of it, and nothing more is asked: it waits, for the next sending to take away.
+        #expect(await flow.send() == nil)
+        #expect(asked(world) == ["GET /api/v1/conversations"])
+        #expect(try queue.pending().count == 1)
+    }
+
     @Test("A sending already on its way is not made again")
     func notTwice() async throws {
         let world = try makeWorld()

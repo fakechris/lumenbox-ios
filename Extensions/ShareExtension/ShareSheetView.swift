@@ -30,6 +30,8 @@ struct ShareSheetView: View {
                         Task { await model.load() }
                     }
                 }
+                // One installation's storage failing holds no other back.
+                anotherInstallation
             case .ready:
                 ready
             }
@@ -57,15 +59,7 @@ struct ShareSheetView: View {
 
     private var ready: some View {
         Group {
-            if model.installations.count > 1 {
-                Section {
-                    Picker("Installation", selection: $model.chosen) {
-                        ForEach(model.installations, id: \.id) { installation in
-                            Text(installation.displayName).tag(Optional(installation.id))
-                        }
-                    }
-                }
-            }
+            anotherInstallation
             Section {
                 Picker("To", selection: $model.target) {
                     ForEach(model.agents, id: \.id) { agent in
@@ -83,6 +77,20 @@ struct ShareSheetView: View {
                 Section("What is shared") {
                     handed
                     said
+                }
+            }
+        }
+    }
+
+    /// Where to share to, where this phone holds more than one installation.
+    @ViewBuilder
+    private var anotherInstallation: some View {
+        if model.installations.count > 1 {
+            Section {
+                Picker("Installation", selection: $model.chosen) {
+                    ForEach(model.installations, id: \.id) { installation in
+                        Text(installation.displayName).tag(Optional(installation.id))
+                    }
                 }
             }
         }

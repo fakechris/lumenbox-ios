@@ -334,29 +334,53 @@ final class AppModel {
         return flow
     }
 
+    /// What became of the shares the sheet put in, not said yet (`INV-3048`): said once, then cleared.
+    var sharesCame: ShareOutboxReport?
+
+    /// One sending at a time — two would take the same waiting shares. One asked for while another
+    /// is on its way is not started beside it: the one on its way makes one more round before it
+    /// ends, so what the sheet put in meanwhile does not wait for the next time the app comes to
+    /// the front.
+    private var sendingShares = false
+    private var sharesAskedAgain = false
+
     /// Sends the shares the sheet put in for each installation on this phone (`INV-3048`), and
     /// tells the system of the agents they went to, for its share sheet to offer them next time.
-    /// What came of it, to be said once; nil where nothing came of it.
-    func sendShares() async -> ShareOutboxReport? {
-        var came = ShareOutboxReport()
-        for connection in installations {
-            let outbox = ShareOutboxFlow(
-                connectionId: connection.id,
-                store: store,
-                transportProvider: streamingTransport(for: connection),
-                openingWords: String(localized: "Take a look at these files")
-            )
-            if let report = await outbox.send() {
-                came.sent += report.sent
-                came.sentTo += report.sentTo
-                came.undelivered += report.undelivered
-            }
+    /// What came of it is kept in `sharesCame`, to be said once.
+    func sendShares() async {
+        if sendingShares {
+            sharesAskedAgain = true
+            return
         }
+        sendingShares = true
+        defer { sendingShares = false }
+        var came = ShareOutboxReport()
+        repeat {
+            sharesAskedAgain = false
+            for connection in installations {
+                let outbox = ShareOutboxFlow(
+                    connectionId: connection.id,
+                    store: store,
+                    transportProvider: streamingTransport(for: connection),
+                    openingWords: String(localized: "Take a look at these files")
+                )
+                if let report = await outbox.send() {
+                    came.sent += report.sent
+                    came.sentTo += report.sentTo
+                    came.undelivered += report.undelivered
+                }
+            }
+        } while sharesAskedAgain
         for target in came.sentTo {
             guard case .agent(let agentId, let name) = target else { continue }
             ShareSuggestions.note(ShareSuggestions.sent(toAgent: agentId, named: name))
         }
-        return came.happened ? came : nil
+        guard came.happened else { return }
+        // What came of the ones before, not said yet, is said with it.
+        var kept = sharesCame ?? ShareOutboxReport()
+        kept.sent += came.sent
+        kept.undelivered += came.undelivered
+        sharesCame = kept
     }
 
     /// How an organisation's server answers this phone now (`INV-2701`): its device list asked for,

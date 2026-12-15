@@ -108,6 +108,8 @@ public final class ShareOutboxFlow: @unchecked Sendable {
 
     private enum Stopped: Error {
         case filesMissing
+        /// Another session of the installation stands now, with a share on its way.
+        case sessionChanged
     }
 
     private enum Verdict {
@@ -177,6 +179,9 @@ public final class ShareOutboxFlow: @unchecked Sendable {
             }
         } catch Stopped.filesMissing {
             return .dropped(.filesMissing)
+        } catch Stopped.sessionChanged {
+            // Left where it is: the next sending takes it away, as one put in under another session.
+            return .waits
         } catch {
             switch InstallationProblem.of(error) {
             case .refused("api-not-found", _, 404):
@@ -292,6 +297,7 @@ public final class ShareOutboxFlow: @unchecked Sendable {
                 throw UploadRefused(reason: reason)
             }
             let transport = try await transportProvider()
+            try stillThisSession()
             let response = try await transport.send(TransportRequest(
                 method: "POST",
                 path: "/api/v1/uploads?conversationId=\(ConversationFlow.query(conversationId))&name=\(ConversationFlow.query(file.name))",
@@ -309,6 +315,14 @@ public final class ShareOutboxFlow: @unchecked Sendable {
         return ids
     }
 
+    /// The installation is still under the session this sending began with. Signed in again, or
+    /// paired with another Mac, while a share was on its way, the rest of it is not sent under the
+    /// new one: what was put in before belongs to the session it was put in under. Asked after the
+    /// transport was made, which is where the app picks the session that stands.
+    private func stillThisSession() throws {
+        guard store.connection(byId: connectionId)?.installationSessionID == sessionID else { throw Stopped.sessionChanged }
+    }
+
     private static func stillThere(_ url: URL?) -> Bool {
         url.map { FileManager.default.fileExists(atPath: $0.path) } ?? false
     }
@@ -317,6 +331,7 @@ public final class ShareOutboxFlow: @unchecked Sendable {
         _ path: String, _ body: Body, key: String?
     ) async throws -> Answer {
         let transport = try await transportProvider()
+        try stillThisSession()
         let response = try await transport.send(TransportRequest(
             method: "POST", path: path, headers: ["content-type": "application/json", "accept": "application/json"],
             body: try JSONEncoder().encode(body), idempotencyKey: key
@@ -327,6 +342,7 @@ public final class ShareOutboxFlow: @unchecked Sendable {
 
     private func get<Answer: Decodable>(_ path: String) async throws -> Answer {
         let transport = try await transportProvider()
+        try stillThisSession()
         let response = try await transport.send(TransportRequest(method: "GET", path: path, headers: ["accept": "application/json"]))
         if let problem = InstallationProblem.check(response) { throw problem }
         return try JSONDecoder().decode(Answer.self, from: response.body)

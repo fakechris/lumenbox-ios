@@ -108,9 +108,6 @@ struct MainTabsView: View {
     /// The last banner tapped. A tap whose item takes a reading is still under way when a later
     /// one lands; where the app ends up is the latest tap's to say.
     @State private var latestTap = 0
-    /// What became of the shares the sheet put in, the last time the app came to the front
-    /// (`INV-3048`): said once.
-    @State private var sharesSent: ShareOutboxReport?
     @State private var signInSheet: SignInSheet?
     @State private var pairingMac = false
     /// A sign-in's callback arrived with no sign-in under way (`INV-2666`).
@@ -213,9 +210,13 @@ struct MainTabsView: View {
                 Task { await pushDelegate.clearNotifications(connectionID: removed.connId) }
             }
         }
-        .onChange(of: model.personal.phase) { _, _ in
+        .onChange(of: model.personal.phase) { _, phase in
             model.reload()
             Task { await updatePushConnections() }
+            // The Mac is there now: what the sheet put in for it, which waited for it, goes.
+            if case .online = phase {
+                Task { await model.sendShares() }
+            }
         }
         .onChange(of: model.personal.needsYouCount) { _, _ in
             model.reload()
@@ -285,7 +286,7 @@ struct MainTabsView: View {
                 Task { await model.syncBadge() }
                 // What the share sheet put in while the app was not in front goes now, each
                 // installation in its own queue's order.
-                Task { sharesSent = await model.sendShares() ?? sharesSent }
+                Task { await model.sendShares() }
             } else if phase == .background {
                 appLock.wentToBack()
             }
@@ -304,15 +305,15 @@ struct MainTabsView: View {
         // The shares the sheet put in were sent as the app came to the front (`INV-3048`): what
         // became of them is said here, once.
         .alert(
-            sharesSent.map(ShareReportCopy.title) ?? "",
+            model.sharesCame.map(ShareReportCopy.title) ?? "",
             isPresented: Binding(
-                get: { sharesSent != nil },
-                set: { if !$0 { sharesSent = nil } }
+                get: { model.sharesCame != nil },
+                set: { if !$0 { model.sharesCame = nil } }
             )
         ) {
             Button("OK", role: .cancel) {}
         } message: {
-            Text(sharesSent.map(ShareReportCopy.message) ?? "")
+            Text(model.sharesCame.map(ShareReportCopy.message) ?? "")
         }
     }
 
