@@ -985,7 +985,7 @@ public struct InboxItem: Codable, Sendable, Equatable, Identifiable {
     public private(set) var forkId: String?
     public private(set) var routineId: String?
 
-    public enum Kind: String, Codable, Sendable, Equatable {
+    public enum Kind: String, Codable, Sendable, Equatable, CaseIterable {
         case approval, outbox, question, secret
         case closeProposal = "close-proposal"
         case review, reauthorize, flagged, nudged, paused

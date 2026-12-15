@@ -47,7 +47,14 @@ struct MattersScreen: View {
                     openConversation: openConversation,
                     openTask: { installationId, workId in
                         openingTask = TaskRoute(installationId: installationId, workId: workId)
-                    }
+                    },
+                    // The installation shown's: its list as read with a filter, its agents to choose
+                    // by, and what became of what waited there (`INV-2997`).
+                    filtered: model.needsYouSources.first { $0.id == model.currentInstallation?.id }.map { source in
+                        NeedsYouFiltered(source: source, flow: model.inboxFilter(for: source.installation))
+                    },
+                    agents: model.currentInstallation.map { model.roster(for: $0).agents } ?? [],
+                    receipts: model.currentInstallation.map { model.receipts(for: $0) }
                 )
             case .tasks:
                 if let installation = model.currentInstallation {
