@@ -39,6 +39,40 @@ enum RemovalCopy {
     }
 }
 
+/// What became of the shares the sheet put in, when the app came to the front (`INV-3048`).
+enum ShareReportCopy {
+    static func title(_ report: ShareOutboxReport) -> String {
+        report.undelivered.isEmpty ? String(localized: "Shares sent") : String(localized: "Some shares were not sent")
+    }
+
+    static func message(_ report: ShareOutboxReport) -> String {
+        var lines: [String] = []
+        if report.sent > 0 {
+            lines.append(L10n.format("Sent from the queue: %lld.", report.sent))
+        }
+        for one in report.undelivered {
+            lines.append(L10n.format("%@: %@", one.target, reason(one.reason)))
+        }
+        return lines.joined(separator: "\n")
+    }
+
+    static func reason(_ reason: ShareOutboxReport.Reason) -> String {
+        switch reason {
+        case .gone:
+            String(localized: "This agent or conversation is no longer there.")
+        case .refused(let code):
+            L10n.format("The server refused it (%@).", code)
+        case .typeRefused:
+            String(localized: "The server takes no file of this kind.")
+        // The kind — a file, or an image — says the same here.
+        case .tooLarge:
+            String(localized: "A file is larger than the server takes.")
+        case .filesMissing:
+            String(localized: "Its files were no longer on this phone.")
+        }
+    }
+}
+
 extension PersonalMacFlow.Problem {
     /// A sentence for the person.
     var message: LocalizedStringKey {

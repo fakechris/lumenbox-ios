@@ -49,17 +49,29 @@ private final class Held: @unchecked Sendable {
         let queue: ShareQueue
         /// The sheet's store, over the installation's directory and keychain.
         let stores: [InstallationStore]
+        /// The installation the share's queue belongs to, as the sheet is given it.
+        let installation: (store: InstallationStore, connection: InstallationConnection)
+        let keychain: InMemoryKeychainStore
+    }
+
+    /// The app's own store of the same installations — another process's, sharing the directory and
+    /// the keychain and nothing in memory.
+    private func theApp(_ world: World) throws -> InstallationStore {
+        try InstallationStore(keychain: world.keychain, rootDirectory: world.root)
     }
 
     private func makeWorld() throws -> World {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
-        let store = try InstallationStore(keychain: InMemoryKeychainStore(), rootDirectory: root)
+        let keychain = InMemoryKeychainStore()
+        let store = try InstallationStore(keychain: keychain, rootDirectory: root)
         try store.addConnection(InstallationConnection(
             id: "org-acme", connId: "conn-acme", kind: .organisation,
             displayName: "Acme", serverOriginOrRelayURL: "https://acme.example.net"
         ))
+        let connection = try #require(store.connection(byId: "org-acme"))
         return World(
-            root: root, queue: ShareQueue(store: try store.offlineStore(forConnectionId: "org-acme")), stores: [store]
+            root: root, queue: ShareQueue(store: try store.offlineStore(forConnectionId: "org-acme")), stores: [store],
+            installation: (store, connection), keychain: keychain
         )
     }
 
@@ -126,7 +138,7 @@ private final class Held: @unchecked Sendable {
     func readInOrder() async throws {
         let world = try makeWorld()
         defer { try? FileManager.default.removeItem(at: world.root) }
-        let reader = ShareReader(queue: world.queue)
+        let reader = ShareReader(queue: world.queue, installation: world.installation)
         let outcomes = await reader.read([
             page("https://example.net/a", title: "A page"),
             text("第一行\n第二行"),
@@ -148,7 +160,7 @@ private final class Held: @unchecked Sendable {
     func namedByTheOtherApp() async throws {
         let world = try makeWorld()
         defer { try? FileManager.default.removeItem(at: world.root) }
-        let outcomes = await ShareReader(queue: world.queue).read([
+        let outcomes = await ShareReader(queue: world.queue, installation: world.installation).read([
             try handed(world, "x.png", bytes: 5, suggested: "Holiday"),
             try handed(world, "x.pdf", bytes: 5, suggested: "Report final.pdf"),
         ], shareId: "s-1")
@@ -162,7 +174,7 @@ private final class Held: @unchecked Sendable {
         defer { try? FileManager.default.removeItem(at: world.root) }
         try Data("saved".utf8).write(to: world.root.appendingPathComponent("saved-note.txt"))
         let provider = try #require(NSItemProvider(contentsOf: world.root.appendingPathComponent("saved-note.txt")))
-        let outcomes = await ShareReader(queue: world.queue).read([provider], shareId: "s-1")
+        let outcomes = await ShareReader(queue: world.queue, installation: world.installation).read([provider], shareId: "s-1")
         #expect(outcomes == [.read(.file(ShareFile(name: "attachment.txt", mimeType: "text/plain", byteCount: 5, slot: 0)))])
     }
 
@@ -170,7 +182,7 @@ private final class Held: @unchecked Sendable {
     func shortOfMemory() async throws {
         let world = try makeWorld()
         defer { try? FileManager.default.removeItem(at: world.root) }
-        let reader = ShareReader(queue: world.queue, available: { 1_024 }, reserve: 2_048)
+        let reader = ShareReader(queue: world.queue, installation: world.installation, available: { 1_024 }, reserve: 2_048)
         let outcomes = await reader.read([
             try handed(world, "photo.png", bytes: 9), text("still read"),
         ], shareId: "s-1")
@@ -182,7 +194,7 @@ private final class Held: @unchecked Sendable {
     func enoughMemory() async throws {
         let world = try makeWorld()
         defer { try? FileManager.default.removeItem(at: world.root) }
-        let reader = ShareReader(queue: world.queue, available: { 2_049 }, reserve: 2_048)
+        let reader = ShareReader(queue: world.queue, installation: world.installation, available: { 2_049 }, reserve: 2_048)
         let outcomes = await reader.read([try handed(world, "photo.png", bytes: 9)], shareId: "s-1")
         #expect(outcomes.count == 1)
         if case .refused = outcomes[0] { Issue.record("refused with memory to spare") }
@@ -192,7 +204,7 @@ private final class Held: @unchecked Sendable {
     func unreadable() async throws {
         let world = try makeWorld()
         defer { try? FileManager.default.removeItem(at: world.root) }
-        let outcomes = await ShareReader(queue: world.queue).read([
+        let outcomes = await ShareReader(queue: world.queue, installation: world.installation).read([
             page("mailto:someone@example.net", title: nil), NSItemProvider(), text("goes"),
         ], shareId: "s-1")
         #expect(outcomes == [
@@ -207,7 +219,7 @@ private final class Held: @unchecked Sendable {
         defer { try? FileManager.default.removeItem(at: world.root) }
         let within = Within()
         let providers = try (0..<4).map { try slow(world, "slow\($0).pdf", within: within) }
-        let outcomes = await ShareReader(queue: world.queue).read(providers, shareId: "s-1")
+        let outcomes = await ShareReader(queue: world.queue, installation: world.installation).read(providers, shareId: "s-1")
         #expect(outcomes.count == 4)
         #expect(within.peak == 1)
     }
@@ -219,7 +231,7 @@ private final class Held: @unchecked Sendable {
         let providers = try (0..<9).map { try handed(world, "file\($0).pdf", bytes: 10) }
             + [try handed(world, "big.png", bytes: 10 * 1024 * 1024 + 1)]
             + (10..<12).map { try handed(world, "file\($0).pdf", bytes: 10) }
-        let taken = try await ShareReader(queue: world.queue).take(
+        let taken = try await ShareReader(queue: world.queue, installation: world.installation).take(
             providers, shareId: "s-1", sourceApp: "Files", note: "帮我总结", target: researcher,
             clientMessageId: "c-1", fileMessageId: "c-2", sessionID: nil, at: Date(timeIntervalSince1970: 0)
         )
@@ -242,7 +254,7 @@ private final class Held: @unchecked Sendable {
     func refusalsTakenDown() async throws {
         let world = try makeWorld()
         defer { try? FileManager.default.removeItem(at: world.root) }
-        let taken = try await ShareReader(queue: world.queue, available: { 0 }).take(
+        let taken = try await ShareReader(queue: world.queue, installation: world.installation, available: { 0 }).take(
             [NSItemProvider(), page("https://example.net/a", title: "A page"), try handed(world, "photo.png", bytes: 9)],
             shareId: "s-1", sourceApp: "Safari", note: "", target: researcher,
             clientMessageId: "c-1", fileMessageId: "c-2", sessionID: nil
@@ -258,17 +270,16 @@ private final class Held: @unchecked Sendable {
     func wipedWhileReading() async throws {
         let world = try makeWorld()
         defer { try? FileManager.default.removeItem(at: world.root) }
-        let store = try #require(world.stores.first)
-        let connection = try #require(store.connection(byId: "org-acme"))
         let held = Held()
-        let reader = ShareReader(queue: world.queue, installation: (store: store, connection: connection))
+        let reader = ShareReader(queue: world.queue, installation: world.installation)
         let taking = Task {
             try await reader.take([try heldFile(world, within: held)], shareId: "s-1", sourceApp: "Files", note: "", target: researcher,
                                   clientMessageId: "c-1", fileMessageId: "c-2", sessionID: nil)
         }
-        // The other app's file is on its way; the installation goes before it arrives.
+        // The other app's file is on its way; the installation goes before it arrives — by the
+        // app's own store of it, as another process has it, not by the sheet's.
         while !held.arrived { await Task.yield() }
-        try store.wipeConnection(id: "org-acme")
+        try theApp(world).wipeConnection(id: "org-acme")
         held.letGo()
 
         // Nothing was staged for it, so the directory the wipe took is not there again.
@@ -280,10 +291,8 @@ private final class Held: @unchecked Sendable {
     func installationGoneFirst() async throws {
         let world = try makeWorld()
         defer { try? FileManager.default.removeItem(at: world.root) }
-        let store = try #require(world.stores.first)
-        let connection = try #require(store.connection(byId: "org-acme"))
-        try store.wipeConnection(id: "org-acme")
-        let reader = ShareReader(queue: world.queue, installation: (store: store, connection: connection))
+        try theApp(world).wipeConnection(id: "org-acme")
+        let reader = ShareReader(queue: world.queue, installation: world.installation)
         await #expect(throws: ShareQueueError.installationGone) {
             try await reader.take(
                 [try handed(world, "photo.png", bytes: 9), text("words")], shareId: "s-1", sourceApp: "Files", note: "", target: researcher,
@@ -304,7 +313,7 @@ private final class Held: @unchecked Sendable {
         _ = try world.queue.stage("s-1", slot: 0, from: url)
         _ = try store.offlineStore(forConnectionId: "org-acme").close()
         #expect(throws: OfflineCacheError.closed) {
-            try ShareReader(queue: world.queue).put(
+            try ShareReader(queue: world.queue, installation: world.installation).put(
                 [.read(.file(ShareFile(name: "image.png", mimeType: "image/png", byteCount: 9, slot: 0)))],
                 shareId: "s-1", sourceApp: "Files", note: "", target: researcher, clientMessageId: "c-1", fileMessageId: "c-2", sessionID: nil
             )
@@ -317,7 +326,7 @@ private final class Held: @unchecked Sendable {
         let world = try makeWorld()
         defer { try? FileManager.default.removeItem(at: world.root) }
         let provider = try handed(world, "empty.png", bytes: 0)
-        let taken = try await ShareReader(queue: world.queue).take(
+        let taken = try await ShareReader(queue: world.queue, installation: world.installation).take(
             [provider, text(" \n")], shareId: "s-1", sourceApp: "Files", note: "", target: researcher,
             clientMessageId: "c-1", fileMessageId: "c-2", sessionID: nil
         )

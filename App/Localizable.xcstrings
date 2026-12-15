@@ -6938,6 +6938,336 @@
           }
         }
       }
+    },
+    "Share to LumenBox": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "分享到 LumenBox"
+          }
+        }
+      }
+    },
+    "Sign in to LumenBox first, then share from here.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "请先登录 LumenBox，再从这里分享。"
+          }
+        }
+      }
+    },
+    "Nothing to share": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "没有可分享的内容"
+          }
+        }
+      }
+    },
+    "The share could not be saved. Try again.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "没能存下这次分享。请重试。"
+          }
+        }
+      }
+    },
+    "Installation": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "安装"
+          }
+        }
+      }
+    },
+    "To": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "发给"
+          }
+        }
+      }
+    },
+    "Add a note": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "加一句备注"
+          }
+        }
+      }
+    },
+    "What is shared": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "分享的内容"
+          }
+        }
+      }
+    },
+    "Summarise this": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "帮我总结"
+          }
+        }
+      }
+    },
+    "Pull out the to-dos": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "提取待办"
+          }
+        }
+      }
+    },
+    "File it away": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "存进资料库"
+          }
+        }
+      }
+    },
+    "%@ is larger than what one file may hold.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@ 超过单个文件的上限。"
+          }
+        }
+      }
+    },
+    "%@ is past the 10 files one share may carry.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@ 超出了一次分享可带的 10 个文件。"
+          }
+        }
+      }
+    },
+    "%@ is empty.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@ 是空文件。"
+          }
+        }
+      }
+    },
+    "%@ could not be read.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@ 读不出来。"
+          }
+        }
+      }
+    },
+    "%@ was not read: this phone is short of memory.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@ 没有读取：这台手机内存不足。"
+          }
+        }
+      }
+    },
+    "Your note was cut to what one message may hold.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "备注被截断到一条消息能装下的长度。"
+          }
+        }
+      }
+    },
+    "The text was cut to what one message may hold.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "文本被截断到一条消息能装下的长度。"
+          }
+        }
+      }
+    },
+    "The title was cut.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "标题被截断了。"
+          }
+        }
+      }
+    },
+    "The address was cut.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "地址被截断了。"
+          }
+        }
+      }
+    },
+    "The name of the app was cut.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "应用名称被截断了。"
+          }
+        }
+      }
+    },
+    "Take a look at these files": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "看看这些文件"
+          }
+        }
+      }
+    },
+    "Shares sent": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "分享已发出"
+          }
+        }
+      }
+    },
+    "Some shares were not sent": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "有分享没能发出"
+          }
+        }
+      }
+    },
+    "Sent from the queue: %lld.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已从待发队列发出：%lld 条。"
+          }
+        }
+      }
+    },
+    "%@: %@": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@：%@"
+          }
+        }
+      }
+    },
+    "This agent or conversation is no longer there.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "这个智能体或对话已经不在了。"
+          }
+        }
+      }
+    },
+    "The server takes no file of this kind.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "服务端不收这种文件。"
+          }
+        }
+      }
+    },
+    "A file is larger than the server takes.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "有文件超过了服务端的上限。"
+          }
+        }
+      }
+    },
+    "Its files were no longer on this phone.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "它的文件已经不在这台手机上了。"
+          }
+        }
+      }
     }
   },
   "version": "1.0"

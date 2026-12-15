@@ -210,9 +210,13 @@ struct MainTabsView: View {
                 Task { await pushDelegate.clearNotifications(connectionID: removed.connId) }
             }
         }
-        .onChange(of: model.personal.phase) { _, _ in
+        .onChange(of: model.personal.phase) { _, phase in
             model.reload()
             Task { await updatePushConnections() }
+            // The Mac is there now: what the sheet put in for it, which waited for it, goes.
+            if case .online = phase {
+                Task { await model.sendShares() }
+            }
         }
         .onChange(of: model.personal.needsYouCount) { _, _ in
             model.reload()
@@ -280,6 +284,9 @@ struct MainTabsView: View {
             if phase == .active {
                 Task { await appLock.cameToFront(reason: AppLock.reason) }
                 Task { await model.syncBadge() }
+                // What the share sheet put in while the app was not in front goes now, each
+                // installation in its own queue's order.
+                Task { await model.sendShares() }
             } else if phase == .background {
                 appLock.wentToBack()
             }
@@ -294,6 +301,19 @@ struct MainTabsView: View {
             Button("OK", role: .cancel) { pushDelegate.cleanupWarningConnection = nil }
         } message: {
             Text(String(localized: "push_cleanup_message", table: "PushPreferences"))
+        }
+        // The shares the sheet put in were sent as the app came to the front (`INV-3048`): what
+        // became of them is said here, once.
+        .alert(
+            model.sharesCame.map(ShareReportCopy.title) ?? "",
+            isPresented: Binding(
+                get: { model.sharesCame != nil },
+                set: { if !$0 { model.sharesCame = nil } }
+            )
+        ) {
+            Button("OK", role: .cancel) {}
+        } message: {
+            Text(model.sharesCame.map(ShareReportCopy.message) ?? "")
         }
     }
 

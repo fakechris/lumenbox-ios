@@ -42,6 +42,45 @@ targets:
         product: LumenBoxKit
       - target: LumenBoxNotificationService
         embed: true
+      - target: LumenBoxShareExtension
+        embed: true
+  LumenBoxShareExtension:
+    type: app-extension
+    platform: iOS
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.lumenopen.LumenBox.LumenBoxShareExtension
+    sources:
+      - Extensions/ShareExtension
+      # The sheet's words are the app's own, in the person's language.
+      - path: App/Localizable.xcstrings
+    entitlements:
+      path: Extensions/ShareExtension/LumenBoxShareExtension.entitlements
+      properties:
+        keychain-access-groups:
+          - "$(AppIdentifierPrefix)com.lumenopen.LumenBox"
+        com.apple.security.application-groups:
+          - group.com.lumenopen.lumenbox
+    info:
+      path: Extensions/ShareExtension/Info.plist
+      properties:
+        LumenBoxSharedKeychainAccessGroup: "$(AppIdentifierPrefix)com.lumenopen.LumenBox"
+        NSExtension:
+          NSExtensionPointIdentifier: com.apple.share-services
+          NSExtensionPrincipalClass: $(PRODUCT_MODULE_NAME).ShareViewController
+          # What the sheet is offered for: text, one address, up to ten images and five files. The
+          # counts together may not pass sixteen.
+          NSExtensionAttributes:
+            NSExtensionActivationRule:
+              NSExtensionActivationSupportsText: true
+              NSExtensionActivationSupportsWebURLWithMaxCount: 1
+              NSExtensionActivationSupportsImageWithMaxCount: 10
+              NSExtensionActivationSupportsFileWithMaxCount: 5
+    resources:
+      - App/PrivacyInfo.xcprivacy
+    dependencies:
+      - package: LumenBoxKit
+        product: LumenBoxKit
   LumenBoxNotificationService:
     type: app-extension
     platform: iOS

@@ -7,7 +7,7 @@ PROJECT_DIR="$BUILD_ROOT/generated"
 PROJECT_PATH="$PROJECT_DIR/LumenBox.xcodeproj"
 PROJECT_SPEC="$BUILD_ROOT/project.yml"
 
-mkdir -p "$PROJECT_DIR" "$BUILD_ROOT/App" "$BUILD_ROOT/Extensions/NotificationService"
+mkdir -p "$PROJECT_DIR" "$BUILD_ROOT/App" "$BUILD_ROOT/Extensions/NotificationService" "$BUILD_ROOT/Extensions/ShareExtension"
 sed \
     -e "s|^    path: \\.$|    path: $ROOT|" \
     -e "s|^      path: App/|      path: $BUILD_ROOT/App/|" \
