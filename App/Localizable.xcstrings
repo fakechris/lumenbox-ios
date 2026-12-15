@@ -1503,17 +1503,6 @@
         }
       }
     },
-    "Focus is not this app's to see: check Control Center. What else is left is the server's own: its last decision, and a test notification. Both wait for the server.": {
-      "extractionState": "manual",
-      "localizations": {
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "专注模式这个 app 看不到，请自己到控制中心确认。剩下的在服务端：它最近一次的决定、发一条测试通知。这两项要等服务端。"
-          }
-        }
-      }
-    },
     "Fold": {
       "extractionState": "manual",
       "localizations": {
@@ -8123,6 +8112,248 @@
           "stringUnit": {
             "state": "translated",
             "value": "最多 %lld 个字符，请写短一些。"
+          }
+        }
+      }
+    },
+    "Focus is not this app's to see: check Control Center. What else is left is the server's own: below.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "专注模式这个 app 看不到，请自己到控制中心确认。剩下的在服务端：见下面。"
+          }
+        }
+      }
+    },
+    "On the server's side": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "服务端那边"
+          }
+        }
+      }
+    },
+    "The server keeps twenty wakes for seven days, since it started. A test wake is never held back, and comes in quiet hours too.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "服务端只留服务器启动以来七天内的二十次唤醒。测试通知不会被拦，安静时段里也会到。"
+          }
+        }
+      }
+    },
+    "Reading the server's log…": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "正在读服务端的记录…"
+          }
+        }
+      }
+    },
+    "No wake since the server started.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "服务器启动以来没有唤醒过这台设备。"
+          }
+        }
+      }
+    },
+    "The server's push": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "服务端的推送"
+          }
+        }
+      }
+    },
+    "It can wake phones.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "它可以唤醒手机。"
+          }
+        }
+      }
+    },
+    "It has no push gateway: nothing can be woken.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "它没有配置推送网关：什么也唤醒不了。"
+          }
+        }
+      }
+    },
+    "This device there": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "这台设备在那边"
+          }
+        }
+      }
+    },
+    "Registered.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已登记。"
+          }
+        }
+      }
+    },
+    "Not registered: nothing can wake it from here.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "没有登记：从这里什么也唤醒不了它。"
+          }
+        }
+      }
+    },
+    "Woken for": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "为哪些事唤醒"
+          }
+        }
+      }
+    },
+    "What needs you": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "需要你的事"
+          }
+        }
+      }
+    },
+    "What needs you and completions": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "需要你的事和工作完成"
+          }
+        }
+      }
+    },
+    "They hold now.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "现在是安静时段。"
+          }
+        }
+      }
+    },
+    "Not sent": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "没有发"
+          }
+        }
+      }
+    },
+    "Test": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "测试"
+          }
+        }
+      }
+    },
+    "Work completed": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "工作完成"
+          }
+        }
+      }
+    },
+    "A wake": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "一次唤醒"
+          }
+        }
+      }
+    },
+    "%@ · Code: %@": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@ · 代码：%@"
+          }
+        }
+      }
+    },
+    "Waking this device as a test…": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "正在发测试通知…"
+          }
+        }
+      }
+    },
+    "Send a test notification": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "发一条测试通知"
           }
         }
       }

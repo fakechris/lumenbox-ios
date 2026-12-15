@@ -45,6 +45,7 @@ final class AppModel {
     /// (`INV-2997`).
     @ObservationIgnored private var boxLists: [String: BoxesFlow] = [:]
     @ObservationIgnored private var agentControls: [String: AgentControlFlow] = [:]
+    @ObservationIgnored private var pushLogs: [String: PushDiagnosticsFlow] = [:]
     /// Each installation's automations and their windows, kept the same way (`INV-2996`).
     @ObservationIgnored private var automationLists: [String: AutomationsFlow] = [:]
     /// What came for one automation, by installation, agent and routine, kept the same way.
@@ -550,6 +551,20 @@ final class AppModel {
         return flow
     }
 
+    /// Why the server did or did not wake this device for an installation (`PushDiagnosticsFlow`,
+    /// `INV-2998`), kept the same way. Asked with the installation's own credential: the log is
+    /// this device's own there, and only a device's.
+    func pushDiagnostics(for connection: InstallationConnection) -> PushDiagnosticsFlow {
+        let key = Self.inboxKey(connection)
+        if let flow = pushLogs[key] { return flow }
+        forgetStaleFlows(for: connection, keeping: key)
+        let flow = PushDiagnosticsFlow(
+            connectionId: connection.id, store: store, transportProvider: streamingTransport(for: connection)
+        )
+        pushLogs[key] = flow
+        return flow
+    }
+
     /// Who is signed in to an installation (`IdentityFlow`, `INV-2995`), kept the way its other
     /// flows are. One to an installation: what 我 and a conversation's composer say of the person
     /// is the installation's own, never another's.
@@ -589,6 +604,7 @@ final class AppModel {
         receipts = receipts.filter { !$0.key.hasPrefix(prefix) || $0.key == activeKey }
         boxLists = boxLists.filter { !$0.key.hasPrefix(prefix) || $0.key == activeKey }
         agentControls = agentControls.filter { !$0.key.hasPrefix(prefix) || $0.key == activeKey }
+        pushLogs = pushLogs.filter { !$0.key.hasPrefix(prefix) || $0.key == activeKey }
         for (key, flow) in automationLists where key.hasPrefix(prefix) && key != activeKey {
             flow.invalidate()
         }
@@ -618,6 +634,7 @@ final class AppModel {
         receipts = receipts.filter { !$0.key.hasPrefix(prefix) }
         boxLists = boxLists.filter { !$0.key.hasPrefix(prefix) }
         agentControls = agentControls.filter { !$0.key.hasPrefix(prefix) }
+        pushLogs = pushLogs.filter { !$0.key.hasPrefix(prefix) }
         for (key, flow) in automationLists where key.hasPrefix(prefix) {
             flow.invalidate()
         }

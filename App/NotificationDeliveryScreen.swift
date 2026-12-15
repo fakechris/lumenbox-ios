@@ -9,8 +9,8 @@ import UserNotifications
 /// the system's leave, this phone's registration, what the installation was told, its level, its
 /// quiet hours, Focus, the last push to reach this phone, and whether the installation can be
 /// asked now — passed, blocked, or one this app cannot see, with what to do where it does not
-/// (`NotificationDeliveryDiagnosis`). The links the server owns are named here and waited for
-/// there.
+/// (`NotificationDeliveryDiagnosis`). The links the server owns — what became of its recent
+/// wakes, and a test wake — are its own reading, below (`PushDiagnosticsFlow`).
 struct NotificationDeliveryScreen: View {
     let pushDelegate: PushNotificationDelegate
 
@@ -61,7 +61,7 @@ struct NotificationDeliveryScreen: View {
                     case nil:
                         // Nothing blocked is not everything in order: Focus is never this app's to see.
                         Label("Nothing on this phone blocks a banner.", systemImage: "checkmark.circle")
-                        Text("Focus is not this app's to see: check Control Center. What else is left is the server's own: its last decision, and a test notification. Both wait for the server.")
+                        Text("Focus is not this app's to see: check Control Center. What else is left is the server's own: below.")
                     }
                 }
                 Section {
@@ -70,9 +70,23 @@ struct NotificationDeliveryScreen: View {
                     }
                 }
             }
+            if let installation {
+                Section {
+                    serverSide(model.pushDiagnostics(for: installation), installation: installation)
+                } header: {
+                    Text("On the server's side")
+                } footer: {
+                    Text("The server keeps twenty wakes for seven days, since it started. A test wake is never held back, and comes in quiet hours too.")
+                }
+            }
             Section {
-                Button("Read again") { Task { await read() } }
-                    .disabled(isReading)
+                Button("Read again") {
+                    Task {
+                        await read()
+                        if let installation { await model.pushDiagnostics(for: installation).load() }
+                    }
+                }
+                .disabled(isReading)
             }
         }
         .navigationTitle("Why didn't I get a notification?")
@@ -83,6 +97,145 @@ struct NotificationDeliveryScreen: View {
             }
         }
         .task(id: installation?.id) { await read() }
+        .task(id: installation?.id) {
+            if let installation { await model.pushDiagnostics(for: installation).load() }
+        }
+    }
+
+    /// The server's own links (`PushDiagnosticsFlow`, `INV-2998`): how it reads what this device
+    /// asked for, what became of its recent wakes — its reason with each — and a test wake, which
+    /// goes the way any wake goes and is the newest entry after.
+    @ViewBuilder
+    private func serverSide(_ log: PushDiagnosticsFlow, installation: InstallationConnection) -> some View {
+        if let read = log.diagnostics {
+            // A reading that did not go through since: said, above what was read before.
+            if let problem = log.lastProblem {
+                problem.message
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+            standing(read, log: log, installation: installation)
+            ForEach(Array(read.items.enumerated()), id: \.offset) { _, wake in
+                wakeRow(wake)
+            }
+            if read.items.isEmpty {
+                Text("No wake since the server started.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+            testWake(log)
+        } else if case .failed(let problem) = log.phase {
+            VStack(alignment: .leading, spacing: 6) {
+                problem.message
+                Button("Try again") { Task { await log.load() } }
+                    .buttonStyle(.borderless)
+            }
+            testWake(log)
+        } else {
+            HStack(spacing: 8) {
+                ProgressView()
+                Text("Reading the server's log…")
+            }
+        }
+    }
+
+    /// How the server reads what this device asked for: whether it wakes phones at all, whether
+    /// this device is registered there, for what, and whether quiet hours hold now.
+    @ViewBuilder
+    private func standing(_ read: PushDiagnostics, log: PushDiagnosticsFlow, installation: InstallationConnection) -> some View {
+        verdict(read.pushOn, name: String(localized: "The server's push"), detail: read.pushOn
+            ? String(localized: "It can wake phones.")
+            : String(localized: "It has no push gateway: nothing can be woken."))
+        verdict(read.registered, name: String(localized: "This device there"), detail: read.registered
+            ? String(localized: "Registered.")
+            : String(localized: "Not registered: nothing can wake it from here."))
+        if !read.registered {
+            Button("Tell it again") {
+                Task {
+                    await pushDelegate.tellAgain(installation)
+                    await log.load()
+                }
+            }
+            .buttonStyle(.borderless)
+            .font(.caption)
+        }
+        if let level = read.level {
+            LabeledContent("Woken for") {
+                Text(PushWords.level(level))
+            }
+        }
+        if let quiet = read.quietNow {
+            verdict(!quiet, name: String(localized: "Quiet hours"), detail: quiet
+                ? String(localized: "They hold now.")
+                : String(localized: "Outside them now."))
+        }
+    }
+
+    /// A link of the server's own, passed or not: its name, and how it stands in a sentence.
+    private func verdict(_ passed: Bool, name: String, detail: String) -> some View {
+        VStack(alignment: .leading, spacing: 2) {
+            Label {
+                Text(name)
+            } icon: {
+                Image(systemName: passed ? "checkmark.circle" : "xmark.circle")
+                    .foregroundStyle(passed ? AnyShapeStyle(.green) : AnyShapeStyle(.orange))
+            }
+            Text(detail)
+                .font(.caption)
+                .foregroundStyle(.secondary)
+        }
+        .padding(.vertical, 2)
+    }
+
+    /// One wake: whether it got through, what it was for and when, and the server's reason.
+    private func wakeRow(_ wake: PushDispatch) -> some View {
+        let fate = PushWords.fate(wake.outcome)
+        let colour: AnyShapeStyle = switch fate {
+        case .sent: AnyShapeStyle(.green)
+        case .held: AnyShapeStyle(.orange)
+        case .unknown: AnyShapeStyle(.secondary)
+        }
+        let symbol = switch fate {
+        case .sent: "checkmark.circle"
+        case .held: "xmark.circle"
+        case .unknown: "questionmark.circle"
+        }
+        let when = APITime.parse(wake.at)?.formatted(.relative(presentation: .named)) ?? wake.at
+        return VStack(alignment: .leading, spacing: 3) {
+            HStack(spacing: 8) {
+                Image(systemName: symbol)
+                    .foregroundStyle(colour)
+                Text(PushWords.outcome(wake.outcome))
+                Spacer()
+                Text(PushWords.kind(wake.kind))
+                    .foregroundStyle(.secondary)
+            }
+            .font(.subheadline)
+            Text(wake.reason)
+                .font(.caption)
+            Text(wake.gatewayError.map { L10n.format("%@ · Code: %@", when, $0) } ?? when)
+                .font(.caption)
+                .foregroundStyle(.secondary)
+        }
+        .padding(.vertical, 2)
+    }
+
+    /// A test wake — the way any wake goes — and what came of the last one when it did not go.
+    @ViewBuilder
+    private func testWake(_ log: PushDiagnosticsFlow) -> some View {
+        if log.testing {
+            HStack(spacing: 8) {
+                ProgressView()
+                Text("Waking this device as a test…")
+            }
+        } else {
+            Button("Send a test notification") { Task { await log.testWake() } }
+        }
+        if let problem = log.testProblem {
+            problem.message
+                .font(.caption)
+                .foregroundStyle(.orange)
+        }
     }
 
     /// What the app can find out now, link by link: the system's leave, this phone's token, what
@@ -185,6 +338,55 @@ struct NotificationDeliveryScreen: View {
                 if installation?.kind == .personalMac { await model.personal.reconnectNow() }
                 await read()
             }
+        }
+    }
+}
+
+/// The words of a wake: whether it got through — in three classes the server's outcomes fall
+/// in — what it was for, and for what this device is woken (`NotificationDeliveryScreen`).
+private enum PushWords {
+    enum Fate: Equatable {
+        case sent, held, unknown
+    }
+
+    /// Whether a wake got through, was held, or is of an outcome this app was not built with.
+    static func fate(_ outcome: String) -> Fate {
+        switch outcome {
+        case "sent": .sent
+        case "level", "quiet-hours", "daily-allowance", "not-registered", "push-off",
+            "device-not-registered", "gateway-refused", "gateway-unreachable": .held
+        default: .unknown
+        }
+    }
+
+    /// How a wake stands: the server's reason under it says why.
+    static func outcome(_ outcome: String) -> String {
+        switch outcome {
+        case "sent": String(localized: "Sent")
+        // Held before the gateway, or on the way to this phone.
+        case "device-not-registered", "gateway-refused", "gateway-unreachable": String(localized: "Not delivered")
+        case "level", "quiet-hours", "daily-allowance", "not-registered", "push-off": String(localized: "Not sent")
+        default: outcome
+        }
+    }
+
+    /// What a wake was for: a notification kind, in this app's words where it has them.
+    static func kind(_ kind: String?) -> String {
+        switch kind {
+        case "test": String(localized: "Test")
+        case "approval": String(localized: "An approval")
+        case "work": String(localized: "Work completed")
+        case let kind?: kind
+        case nil: String(localized: "A wake")
+        }
+    }
+
+    /// For what this device is woken.
+    static func level(_ level: String) -> String {
+        switch level {
+        case "needs-you": String(localized: "What needs you")
+        case "needs-you-and-completions": String(localized: "What needs you and completions")
+        default: level
         }
     }
 }
