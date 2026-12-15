@@ -41,6 +41,10 @@ final class AppModel {
     /// waited there, kept the same way (`INV-2997`).
     @ObservationIgnored private var inboxFilters: [String: InboxFilteredFlow] = [:]
     @ObservationIgnored private var receipts: [String: InboxReceiptsFlow] = [:]
+    /// Each installation's boxes, and the way to pause or resume its agents, kept the same way
+    /// (`INV-2997`).
+    @ObservationIgnored private var boxLists: [String: BoxesFlow] = [:]
+    @ObservationIgnored private var agentControls: [String: AgentControlFlow] = [:]
     /// Each installation's automations and their windows, kept the same way (`INV-2996`).
     @ObservationIgnored private var automationLists: [String: AutomationsFlow] = [:]
     /// What came for one automation, by installation, agent and routine, kept the same way.
@@ -440,6 +444,7 @@ final class AppModel {
             NeedsYouSource(
                 installation: installation,
                 flow: inbox(for: installation),
+                control: agentControl(for: installation),
                 readOnly: installation.kind == .personalMac && personal.isAsleepOrAway
             )
         }
@@ -504,6 +509,47 @@ final class AppModel {
         return flow
     }
 
+    /// The boxes the person holds in an installation (`BoxesFlow`, `INV-2997`), kept the same way.
+    func boxes(for connection: InstallationConnection) -> BoxesFlow {
+        let key = Self.inboxKey(connection)
+        if let flow = boxLists[key] { return flow }
+        forgetStaleFlows(for: connection, keeping: key)
+        let flow = BoxesFlow(connectionId: connection.id, store: store, transportProvider: streamingTransport(for: connection))
+        boxLists[key] = flow
+        return flow
+    }
+
+    /// Pausing and resuming an installation's agents (`AgentControlFlow`, `INV-2997`): signed with
+    /// the step-up key every answer of its inbox is, and with the same device id (`inbox(for:)`).
+    func agentControl(for connection: InstallationConnection) -> AgentControlFlow {
+        let key = Self.inboxKey(connection)
+        if let flow = agentControls[key] { return flow }
+        forgetStaleFlows(for: connection, keeping: key)
+        let signer: any StepUpSigning = connection.kind == .personalMac
+            ? PolicyBoundStepUpSigning(coordinator: stepUpCoordinator, policy: .personalDefault)
+            : stepUpCoordinator
+        let deviceId: @Sendable () async -> String?
+        if connection.kind == .personalMac {
+            deviceId = { @MainActor in await self.personal.session.deviceId }
+        } else {
+            let session = self.session(for: connection)
+            deviceId = {
+                let state = await session.state
+                if case .signedIn(let deviceId, _) = state { return deviceId }
+                return nil
+            }
+        }
+        let flow = AgentControlFlow(
+            connectionId: connection.id,
+            store: store,
+            transportProvider: streamingTransport(for: connection),
+            deviceId: deviceId,
+            signer: signer
+        )
+        agentControls[key] = flow
+        return flow
+    }
+
     /// Who is signed in to an installation (`IdentityFlow`, `INV-2995`), kept the way its other
     /// flows are. One to an installation: what 我 and a conversation's composer say of the person
     /// is the installation's own, never another's.
@@ -541,6 +587,8 @@ final class AppModel {
         identities = identities.filter { !$0.key.hasPrefix(prefix) || $0.key == activeKey }
         inboxFilters = inboxFilters.filter { !$0.key.hasPrefix(prefix) || $0.key == activeKey }
         receipts = receipts.filter { !$0.key.hasPrefix(prefix) || $0.key == activeKey }
+        boxLists = boxLists.filter { !$0.key.hasPrefix(prefix) || $0.key == activeKey }
+        agentControls = agentControls.filter { !$0.key.hasPrefix(prefix) || $0.key == activeKey }
         for (key, flow) in automationLists where key.hasPrefix(prefix) && key != activeKey {
             flow.invalidate()
         }
@@ -568,6 +616,8 @@ final class AppModel {
         identities = identities.filter { !$0.key.hasPrefix(prefix) }
         inboxFilters = inboxFilters.filter { !$0.key.hasPrefix(prefix) }
         receipts = receipts.filter { !$0.key.hasPrefix(prefix) }
+        boxLists = boxLists.filter { !$0.key.hasPrefix(prefix) }
+        agentControls = agentControls.filter { !$0.key.hasPrefix(prefix) }
         for (key, flow) in automationLists where key.hasPrefix(prefix) {
             flow.invalidate()
         }

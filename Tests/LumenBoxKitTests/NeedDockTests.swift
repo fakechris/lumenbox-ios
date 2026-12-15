@@ -128,6 +128,27 @@ struct NeedDockTests {
         return RosterFlow(connectionId: "org-acme", store: world.store, transportProvider: { server })
     }
 
+    @Test("An item that ends an agent's pause offers resume: known as an action, and never answered from its card")
+    func resumeIsNotAnAnswer() throws {
+        // An agent LumenBox paused — its spend line, its probes — is listed as something to look at,
+        // with `resume` (`src/web/client-api/inbox.ts`). It is resumed by `POST /agents/{id}/resume`,
+        // from the Needs you list; the dock and the answers leave it be.
+        let listed = "{\"id\":\"attention:9\",\"kind\":\"spend-limit\",\"title\":\"Daily spend line reached\","
+            + "\"detail\":\"Ada spent what a day allows\",\"decision\":true,\"actions\":[\"resume\"],"
+            + "\"stepUpRequired\":true,\"agentId\":\"ada\"}"
+        let paused = try JSONDecoder().decode(InboxItem.self, from: Data(listed.utf8))
+
+        #expect(paused.allows(.resume))
+        #expect(!paused.allows(.allow))
+        #expect(NeedDock.offers(of: paused).isEmpty)
+
+        // `offers` leaves an unknown kind be before it looks at the actions: a known kind that
+        // offers resume — a stopped chain, say — is not offered from its card either.
+        let chain = item("paused:1", .paused, actions: [.resume], stepUp: true)
+        #expect(chain.allows(.resume))
+        #expect(NeedDock.offers(of: chain).isEmpty)
+    }
+
     // MARK: - Builders
 
     private func item(

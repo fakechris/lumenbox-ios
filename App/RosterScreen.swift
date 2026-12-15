@@ -37,6 +37,10 @@ struct RosterScreen: View {
     @State private var selection = ConversationSelection()
     /// Whether the roster's column stands beside the conversation's; the person may put it away.
     @State private var columnVisibility: NavigationSplitViewVisibility = .all
+    /// An agent whose pause is being asked why for (`AgentControlFlow`, `INV-2997`), and a pause
+    /// or a resume that did not go through.
+    @State private var pausing: Pausing?
+    @State private var changeProblem: InstallationProblem?
 
     private var installation: InstallationConnection? { model.currentInstallation }
     private var manyInstallations: Bool { model.installations.count > 1 }
@@ -90,6 +94,28 @@ struct RosterScreen: View {
         .onChange(of: conversationIds) { _, ids in selection.reconcile(with: ids) }
         // A task's page named a conversation the list has not read: the list is read on for it.
         .task(id: selection.asked) { await readWhatWasAsked() }
+        // Pausing an agent asks why; one that did not go through, or a resume, is said.
+        .sheet(item: $pausing) { ask in
+            ReasonEditor(
+                title: "Pause this agent", prompt: "Why (optional)", confirm: "Pause",
+                limit: AgentControlFlow.reasonAtMost
+            ) { reason in
+                let problem = await ask.control.pause(ask.agent.id, reason: reason)
+                // Read again either way: a pause that went through whose answer was lost is in the
+                // roster, and so is one that did not.
+                if let installation { await model.roster(for: installation).load() }
+                return problem
+            }
+        }
+        .alert(
+            "Not done",
+            isPresented: Binding(get: { changeProblem != nil }, set: { if !$0 { changeProblem = nil } }),
+            presenting: changeProblem
+        ) { _ in
+            Button("OK", role: .cancel) {}
+        } message: { problem in
+            problem.message
+        }
     }
 
     /// The stack of the compact width, where a conversation is pushed (`path`). Pushed onto — a
@@ -544,6 +570,14 @@ struct RosterScreen: View {
                             .foregroundStyle(.secondary)
                             .lineLimit(1)
                     }
+                    if row.agent.pause != nil {
+                        Text("Paused")
+                            .font(.caption2.weight(.semibold))
+                            .padding(.horizontal, 6)
+                            .padding(.vertical, 2)
+                            .background(Color.orange.opacity(0.18), in: Capsule())
+                            .foregroundStyle(.orange)
+                    }
                     Spacer(minLength: 0)
                     if row.agent.hasDesktop == true {
                         Image(systemName: "desktopcomputer")
@@ -561,6 +595,15 @@ struct RosterScreen: View {
                 Text(RosterStatusLine.text(row))
                     .font(.caption)
                     .foregroundStyle(row.presence == .waiting ? Color.primary : Color.secondary)
+                if let pause = row.agent.pause {
+                    // Who paused it, and why when a reason was given.
+                    Text(
+                        pause.reason.map { L10n.format("Paused by %@: %@", pause.by, $0) }
+                            ?? L10n.format("Paused by %@", pause.by)
+                    )
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                }
             }
         }
         .accessibilityElement(children: .combine)
@@ -589,6 +632,33 @@ struct RosterScreen: View {
                 content
             }
         }
+        // Pausing and resuming, as the Mac's Settings → Team → Agents does.
+        .contextMenu { pauseMenu(row) }
+    }
+
+    /// Pausing an agent — why is optional — or resuming a paused one, which the person proves
+    /// (`AgentControlFlow`): the Mac's Pause and Resume. It takes an Admin, as there; what the
+    /// server did is read again in the roster.
+    @ViewBuilder
+    private func pauseMenu(_ row: RosterRow) -> some View {
+        if let installation {
+            let control = model.agentControl(for: installation)
+            if row.agent.pause == nil {
+                Button("Pause…") { pausing = Pausing(agent: row.agent, control: control) }
+            } else {
+                Button("Resume") {
+                    Task {
+                        let problem = await control.resume(row.agent.id, prompt: String(localized: "Resume this agent"))
+                        if let problem {
+                            changeProblem = problem
+                        } else {
+                            ChatHaptics.success()
+                        }
+                        await model.roster(for: installation).load()
+                    }
+                }
+            }
+        }
     }
 
     /// The status dot: what the agent is to the person, the most demanding the warmest.
@@ -611,6 +681,13 @@ struct RosterScreen: View {
     private func relative(_ iso: String) -> String {
         guard let date = APITime.parse(iso) else { return iso }
         return date.formatted(.relative(presentation: .named))
+    }
+
+    /// An agent being paused, and the installation's way to pause and resume (`AgentControlFlow`).
+    private struct Pausing: Identifiable {
+        let agent: Agent
+        let control: AgentControlFlow
+        var id: String { agent.id }
     }
 
     private struct ScreenReading: Equatable {
