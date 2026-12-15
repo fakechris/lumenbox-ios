@@ -91,7 +91,8 @@ enum InboxWords {
     static func door(_ door: String) -> String? {
         switch door {
         case "web": String(localized: "the web")
-        case "phone": String(localized: "this phone")
+        // Any phone signed in, not only this one (`deviceId` says which).
+        case "phone": String(localized: "a phone")
         case "app": String(localized: "the app")
         case "feishu": "Feishu"
         case "dingtalk": "DingTalk"

@@ -7555,17 +7555,6 @@
         }
       }
     },
-    "this phone": {
-      "extractionState": "manual",
-      "localizations": {
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "这台手机"
-          }
-        }
-      }
-    },
     "the app": {
       "extractionState": "manual",
       "localizations": {
@@ -7903,6 +7892,17 @@
           "stringUnit": {
             "state": "translated",
             "value": "沙盒"
+          }
+        }
+      }
+    },
+    "a phone": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "手机"
           }
         }
       }

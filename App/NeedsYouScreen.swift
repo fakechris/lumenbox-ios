@@ -95,7 +95,8 @@ struct NeedsYouScreen: View {
     /// The filter sheet is open; the filter that stands (`INV-2997`) — none is the list as it is.
     @State private var filterAsked = false
     @State private var filter = InboxFilter.none
-    /// Choosing several to allow at once (`INV-2997`): the items chosen, by id, and whether a
+    /// Choosing several to allow at once (`INV-2997`): the items chosen, by where they wait (an
+    /// installation's and its id — two installations may have an item of one id), and whether a
     /// request about them is on its way.
     @State private var choosing = false
     @State private var chosen: Set<String> = []
@@ -106,10 +107,12 @@ struct NeedsYouScreen: View {
     private var flows: [InboxFlow] { sources.map(\.flow) }
     /// A filter stands over the installation shown's list.
     private var sifting: Bool { !filter.isEmpty && filtered != nil }
-    /// What the filtered list is read for: the filter, and the installation shown; no filter is none.
+    /// What the filtered list is read for: the filter, the installation shown and its pairing (a
+    /// Mac paired again is a new list); no filter is none.
     private struct Sifting: Equatable {
         let filter: InboxFilter?
         let installation: String?
+        let pairing: String?
     }
     /// What may be allowed together with others (`InboxBatch.eligible`), where it may be answered.
     private var eligible: [NeedsYouBox.Entry] {
@@ -142,7 +145,7 @@ struct NeedsYouScreen: View {
                 InboxFilterSheet(filter: $filter, agents: agents)
             }
             // A filter standing is read, and read again when it changes or the installation shown does.
-            .task(id: Sifting(filter: sifting ? filter : nil, installation: filtered?.id)) {
+            .task(id: Sifting(filter: sifting ? filter : nil, installation: filtered?.id, pairing: filtered?.source.installation.connId)) {
                 guard let filtered, sifting else { return }
                 await filtered.flow.load(filter)
             }
@@ -172,6 +175,12 @@ struct NeedsYouScreen: View {
                     // Answered where it waits: the filtered list is read again without it.
                     if let filtered, sifting { Task { await filtered.flow.load(filter) } }
                 }
+            }
+            // What waits changed under the filter — something answered on this phone and kept to go,
+            // or read anew: the filtered list follows, so nothing answered is answered twice.
+            .onChange(of: flows.map { $0.items.map(\.id) }) { _, _ in
+                guard let filtered, sifting else { return }
+                Task { await filtered.flow.load(filter) }
             }
             .onChange(of: flows.map(\.lastAnswerProblem)) { before, after in
                 // A flow keeps its last failure until it is answered again, so what is shown and
@@ -222,7 +231,7 @@ struct NeedsYouScreen: View {
             }
             ToolbarItem(placement: .confirmationAction) {
                 Button(chosen.count >= eligible.count ? "Choose none" : "Choose all") {
-                    chosen = chosen.count >= eligible.count ? [] : Set(eligible.map(\.item.id))
+                    chosen = chosen.count >= eligible.count ? [] : Set(eligible.map(\.id))
                 }
                 .disabled(eligible.isEmpty)
             }
@@ -294,18 +303,25 @@ struct NeedsYouScreen: View {
         allowing = true
         defer { allowing = false }
         refusals = [:]
-        // What was chosen when the button was pressed: a tap on a card meanwhile changes nothing.
+        // What was chosen when the button was pressed — where it waits, and as it then stood: a tap
+        // on a card or a reading meanwhile changes nothing, and an approval changed since is not sent
+        // as if it were the one chosen.
         let ids = chosen
+        let picked: [(source: NeedsYouSource, items: [InboxItem])] = sources.compactMap { source in
+            guard !source.readOnly else { return nil }
+            let items = source.flow.items.filter { ids.contains(source.installation.id + "/" + $0.id) }
+            return items.isEmpty ? nil : (source, items)
+        }
         var allowed = 0
         var refused = 0
         var problem: InboxFlow.Problem?
-        for source in sources where !source.readOnly {
-            let picked = source.flow.items.filter { ids.contains($0.id) }
-            guard !picked.isEmpty else { continue }
-            let report = await source.flow.allowTogether(picked)
+        for (source, items) in picked {
+            let report = await source.flow.allowTogether(items)
             allowed += report.allowed.count
             refused += report.refused.count
-            for refusal in report.refused { refusals[refusal.id] = refusal.reason }
+            for refusal in report.refused {
+                refusals[source.installation.id + "/" + refusal.id] = refusal.reason
+            }
             if problem == nil, let failure = report.problem { problem = failure }
         }
         stopChoosing()
@@ -523,9 +539,9 @@ struct NeedsYouScreen: View {
                             readOnly: source.readOnly,
                             expanded: expanded.contains(entry.id),
                             selection: choosing && InboxBatch.eligible(entry.item) && !source.readOnly
-                                ? .init(picked: chosen.contains(entry.item.id), pick: { pick(entry.item.id) })
+                                ? .init(picked: chosen.contains(entry.id), pick: { pick(entry.id) })
                                 : nil,
-                            refusal: refusals[entry.item.id].map(InboxWords.refusal)
+                            refusal: refusals[entry.id].map(InboxWords.refusal)
                         )
                         .id(entry.id)
                         .listRowBackground(located == entry.id ? Color.accentColor.opacity(0.14) : nil)
@@ -571,8 +587,9 @@ struct NeedsYouScreen: View {
                 open: open,
                 opening: NeedsYouOpening.of(item, in: conversations(source)),
                 tap: { tap(entry(item, in: source), in: source) },
+                readOnly: source.readOnly,
                 expanded: expanded.contains(source.id + "/" + item.id),
-                refusal: refusals[item.id].map(InboxWords.refusal)
+                refusal: refusals[source.id + "/" + item.id].map(InboxWords.refusal)
             )
             .id(source.id + "/" + item.id)
         }
@@ -860,6 +877,8 @@ struct InboxItemCard: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
+        // Said to VoiceOver too: chosen, or not.
+        .accessibilityAddTraits(selection?.picked == true ? .isSelected : [])
     }
 }
 
