@@ -21,6 +21,7 @@ struct ShareSheetView: View {
                 Section {
                     Text("Nothing to share")
                 }
+                // Why nothing would go is still said.
                 said
             case .failed:
                 Section {
@@ -78,7 +79,7 @@ struct ShareSheetView: View {
                 TextField("Add a note", text: $model.note, axis: .vertical)
                     .lineLimit(1...4)
             }
-            if !model.items.isEmpty || !model.notices.isEmpty {
+            if !model.items.isEmpty || !notices.isEmpty {
                 Section("What is shared") {
                     handed
                     said
@@ -136,9 +137,14 @@ struct ShareSheetView: View {
         }
     }
 
-    /// What will not go, and why — one line for each.
+    /// What will not go, and why: what could not be read, and what the plan leaves out or cuts.
+    private var notices: [ShareNotice] {
+        model.notices + model.plan.notices
+    }
+
+    /// One line for each; the same sentence may come twice, for two files of one name.
     private var said: some View {
-        ForEach(model.notices, id: \.self) { notice in
+        ForEach(Array(notices.enumerated()), id: \.offset) { _, notice in
             Label(ShareSheetWords.sentence(notice), systemImage: "exclamationmark.triangle")
                 .font(.footnote)
         }
