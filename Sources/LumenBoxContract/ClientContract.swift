@@ -182,6 +182,9 @@ public enum InboxAction: String, Codable, Sendable, Equatable, CaseIterable {
     case allow, deny, approve, edit, reject, answer, save, dismiss, done, stop
     case keepOpen = "keep-open"
     case putOff = "put-off"
+    /// Resuming an agent LumenBox paused, from an item that ends the pause: never an answer to
+    /// the item — `POST /agents/{id}/resume` takes it (`AgentControlFlow`).
+    case resume
     case openOnPage = "open-on-page"
 }
 

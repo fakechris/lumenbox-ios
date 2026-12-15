@@ -85,6 +85,9 @@ public enum NeedDock {
             case .keepOpen: offers.append(.decide(.keepOpen))
             case .putOff: offers.append(.decide(.putOff))
             case .stop: offers.append(.decide(.stop))
+            // Nothing here: resuming the agent is the Needs you list's (`AgentControlFlow`), never
+            // an answer to the item.
+            case .resume: break
             // Nothing here: it is opened where it lives, which on a phone is its card.
             case .openOnPage: break
             }

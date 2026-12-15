@@ -7,6 +7,9 @@ import SwiftUI
 struct NeedsYouSource: Identifiable {
     let installation: InstallationConnection
     let flow: InboxFlow
+    /// Pausing and resuming the installation's agents (`AgentControlFlow`): an item that ends an
+    /// agent's pause is answered with it.
+    let control: AgentControlFlow
     /// Nothing can be asked of the installation now — a personal Mac asleep or away: what it had
     /// is shown from this phone's copy, and nothing is answered from here.
     let readOnly: Bool
@@ -541,7 +544,10 @@ struct NeedsYouScreen: View {
                             selection: choosing && InboxBatch.eligible(entry.item) && !source.readOnly
                                 ? .init(picked: chosen.contains(entry.id), pick: { pick(entry.id) })
                                 : nil,
-                            refusal: refusals[entry.id].map(InboxWords.refusal)
+                            refusal: refusals[entry.id].map(InboxWords.refusal),
+                            resume: { agentId in
+                                await source.control.resume(agentId, prompt: String(localized: "Resume this agent"))
+                            }
                         )
                         .id(entry.id)
                         .listRowBackground(located == entry.id ? Color.accentColor.opacity(0.14) : nil)
@@ -589,7 +595,10 @@ struct NeedsYouScreen: View {
                 tap: { tap(entry(item, in: source), in: source) },
                 readOnly: source.readOnly,
                 expanded: expanded.contains(source.id + "/" + item.id),
-                refusal: refusals[source.id + "/" + item.id].map(InboxWords.refusal)
+                refusal: refusals[source.id + "/" + item.id].map(InboxWords.refusal),
+                resume: { agentId in
+                    await source.control.resume(agentId, prompt: String(localized: "Resume this agent"))
+                }
             )
             .id(source.id + "/" + item.id)
         }
@@ -786,6 +795,8 @@ struct InboxItemCard: View {
     var selection: Selection? = nil
     /// Why the server did not allow it when it was chosen with others: said under what it holds.
     var refusal: String? = nil
+    /// Resumes the agent whose pause an item ends (`actions` has `resume`): proven by the person.
+    var resume: ((String) async -> InboxFlow.Problem?)? = nil
 
     struct Selection {
         let picked: Bool
@@ -935,6 +946,18 @@ extension InboxItemCard {
     @ViewBuilder
     private var buttons: some View {
         if item.canPreviewReply { ReplyPreviewButton(item: item, flow: flow).disabled(busy) }
+        // An agent LumenBox paused — its spend line, its probes: the item ends the pause, and
+        // resuming lets it spend again, so it is proven. Once taken, the list is read again.
+        if item.allows(.resume), let agentId = item.agentId, let resume {
+            Button {
+                Task {
+                    if await resume(agentId) == nil { await flow.load() }
+                }
+            } label: {
+                Label("Resume", systemImage: "faceid")
+            }
+            .disabled(busy)
+        }
         ForEach(offers) { offer in
             switch offer {
             case .allow(let scope):
