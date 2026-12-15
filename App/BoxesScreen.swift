@@ -37,7 +37,8 @@ struct BoxesScreen: View {
         }
         .navigationTitle("Sandboxes")
         .navigationBarTitleDisplayMode(.inline)
-        .task { await flow.load() }
+        // Keyed to the flow: another installation's boxes come with another flow, and are read.
+        .task(id: ObjectIdentifier(flow)) { await flow.load() }
         .refreshable { await flow.load() }
     }
 }

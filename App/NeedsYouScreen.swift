@@ -340,6 +340,24 @@ struct NeedsYouScreen: View {
         }
     }
 
+    /// Ends an agent's pause from a card (`InboxItemCard.resume`): done, the list is read again;
+    /// not — the proof not given, the server's refusal, another change on the way — said as
+    /// "Not done", as the list's own buttons' failures are.
+    private func resume(_ agentId: String, in source: NeedsYouSource) async {
+        if let problem = await source.control.resume(agentId, prompt: String(localized: "Resume this agent")) {
+            notDone(problem)
+        } else {
+            ChatHaptics.success()
+            await source.flow.load()
+        }
+    }
+
+    private func notDone(_ problem: InboxFlow.Problem) {
+        failure = InboxFlow.AnswerProblem(itemId: "", problem: problem)
+        problemShown = true
+        ChatHaptics.failure()
+    }
+
     /// The filter in a line: the installation's name when there are several, then what it asks for.
     private func filterLine(_ source: NeedsYouSource) -> String {
         var parts: [String] = []
@@ -545,9 +563,7 @@ struct NeedsYouScreen: View {
                                 ? .init(picked: chosen.contains(entry.id), pick: { pick(entry.id) })
                                 : nil,
                             refusal: refusals[entry.id].map(InboxWords.refusal),
-                            resume: { agentId in
-                                await source.control.resume(agentId, prompt: String(localized: "Resume this agent"))
-                            }
+                            resume: { agentId in await resume(agentId, in: source) }
                         )
                         .id(entry.id)
                         .listRowBackground(located == entry.id ? Color.accentColor.opacity(0.14) : nil)
@@ -596,9 +612,7 @@ struct NeedsYouScreen: View {
                 readOnly: source.readOnly,
                 expanded: expanded.contains(source.id + "/" + item.id),
                 refusal: refusals[source.id + "/" + item.id].map(InboxWords.refusal),
-                resume: { agentId in
-                    await source.control.resume(agentId, prompt: String(localized: "Resume this agent"))
-                }
+                resume: { agentId in await resume(agentId, in: source) }
             )
             .id(source.id + "/" + item.id)
         }
@@ -795,8 +809,9 @@ struct InboxItemCard: View {
     var selection: Selection? = nil
     /// Why the server did not allow it when it was chosen with others: said under what it holds.
     var refusal: String? = nil
-    /// Resumes the agent whose pause an item ends (`actions` has `resume`): proven by the person.
-    var resume: ((String) async -> InboxFlow.Problem?)? = nil
+    /// Ends the pause of the agent an item is about (`actions` has `resume`): proven by the
+    /// person, and what comes of it — the list read again, or the failure said — is the screen's.
+    var resume: ((String) async -> Void)? = nil
 
     struct Selection {
         let picked: Bool
@@ -947,12 +962,10 @@ extension InboxItemCard {
     private var buttons: some View {
         if item.canPreviewReply { ReplyPreviewButton(item: item, flow: flow).disabled(busy) }
         // An agent LumenBox paused — its spend line, its probes: the item ends the pause, and
-        // resuming lets it spend again, so it is proven. Once taken, the list is read again.
+        // resuming lets it spend again, so it is proven. What comes of it is the screen's.
         if item.allows(.resume), let agentId = item.agentId, let resume {
             Button {
-                Task {
-                    if await resume(agentId) == nil { await flow.load() }
-                }
+                Task { await resume(agentId) }
             } label: {
                 Label("Resume", systemImage: "faceid")
             }
@@ -1039,6 +1052,9 @@ struct ReasonEditor: View {
     var confirm: LocalizedStringKey
     /// Whether the words are needed: a rejection has a reason; a refusal may go without one.
     var required = false
+    /// The most the server takes, in Unicode scalars: over it the words stay here, unsent — they
+    /// are sent as written, not cut.
+    var limit: Int? = nil
     let send: (String?) async -> InboxFlow.Problem?
     @Environment(\.dismiss) private var dismiss
     @State private var words = ""
@@ -1046,6 +1062,9 @@ struct ReasonEditor: View {
     @FocusState private var focused: Bool
 
     private var trimmed: String { words.trimmingCharacters(in: .whitespacesAndNewlines) }
+
+    /// Over the limit, in what would be sent.
+    private var over: Bool { limit.map { trimmed.unicodeScalars.count > $0 } ?? false }
 
     var body: some View {
         NavigationStack {
@@ -1055,7 +1074,11 @@ struct ReasonEditor: View {
                         .lineLimit(3...8)
                         .focused($focused)
                 } footer: {
-                    Text("It is sent as it is written here.")
+                    if let limit, over {
+                        Text(L10n.format("Up to %lld characters; make it shorter.", limit))
+                    } else {
+                        Text("It is sent as it is written here.")
+                    }
                 }
                 if let problem {
                     Section {
@@ -1078,7 +1101,7 @@ struct ReasonEditor: View {
                             if let failure { problem = failure } else { dismiss() }
                         }
                     }
-                    .disabled(required && trimmed.isEmpty)
+                    .disabled((required && trimmed.isEmpty) || over)
                 }
             }
             .onAppear { focused = true }

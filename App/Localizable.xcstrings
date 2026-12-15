@@ -8115,6 +8115,17 @@
           }
         }
       }
+    },
+    "Up to %lld characters; make it shorter.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "最多 %lld 个字符，请写短一些。"
+          }
+        }
+      }
     }
   },
   "version": "1.0"

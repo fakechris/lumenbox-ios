@@ -141,6 +141,12 @@ struct NeedDockTests {
         #expect(paused.allows(.resume))
         #expect(!paused.allows(.allow))
         #expect(NeedDock.offers(of: paused).isEmpty)
+
+        // `offers` leaves an unknown kind be before it looks at the actions: a known kind that
+        // offers resume — a stopped chain, say — is not offered from its card either.
+        let chain = item("paused:1", .paused, actions: [.resume], stepUp: true)
+        #expect(chain.allows(.resume))
+        #expect(NeedDock.offers(of: chain).isEmpty)
     }
 
     // MARK: - Builders

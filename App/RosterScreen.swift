@@ -96,9 +96,14 @@ struct RosterScreen: View {
         .task(id: selection.asked) { await readWhatWasAsked() }
         // Pausing an agent asks why; one that did not go through, or a resume, is said.
         .sheet(item: $pausing) { ask in
-            ReasonEditor(title: "Pause this agent", prompt: "Why (optional)", confirm: "Pause") { reason in
+            ReasonEditor(
+                title: "Pause this agent", prompt: "Why (optional)", confirm: "Pause",
+                limit: AgentControlFlow.reasonAtMost
+            ) { reason in
                 let problem = await ask.control.pause(ask.agent.id, reason: reason)
-                if problem == nil, let installation { await model.roster(for: installation).load() }
+                // Read again either way: a pause that went through whose answer was lost is in the
+                // roster, and so is one that did not.
+                if let installation { await model.roster(for: installation).load() }
                 return problem
             }
         }
