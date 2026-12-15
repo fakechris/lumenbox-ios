@@ -54,6 +54,9 @@ public final class InboxReceiptsFlow {
     private var kept: [InboxReceipt] = []
     /// The place after the last receipt read: where the next reading begins.
     private var place: Int64?
+    /// Whether a reading is under way: one at a time, so what one reads is not undone by what
+    /// another read before it.
+    private var reading = false
     private let sessionStore: OfflineStoreOfSession
     private let transportProvider: @Sendable () async throws -> any APITransport
 
@@ -76,36 +79,47 @@ public final class InboxReceiptsFlow {
     /// the place the last reading ended, page by page, until the server has no more or
     /// `pagesAtOnce` are read.
     public func load() async {
+        guard !reading else { return }
+        reading = true
+        defer { reading = false }
         if kept.isEmpty { readKept() }
         wasReset = false
         lastProblem = nil
         phase = kept.isEmpty ? .loading : .ready
         for _ in 0 ..< Self.pagesAtOnce {
-            await readOnePage()
-            if case .failed = phase { return }
+            // A page that did not come through ends the reading: what was kept still stands.
+            guard await readOnePage() else { return }
             if !hasMore { break }
         }
     }
 
     /// Reads on from where the last reading stopped, one page.
     public func loadMore() async {
-        guard hasMore, case .ready = phase else { return }
+        guard hasMore, !reading, case .ready = phase else { return }
+        reading = true
+        defer { reading = false }
         await readOnePage()
     }
 
-    private func readOnePage() async {
+    /// Whether the page came through.
+    private func readOnePage() async -> Bool {
         // Of a sign-in that was replaced: nothing is asked or kept for it (`INV-2994`).
         guard !sessionStore.isReplaced else {
             phase = .failed(.notAllowedHere)
-            return
+            return false
         }
         guard let offline = try? sessionStore.offline() else {
             phase = .failed(.unexpected)
-            return
+            return false
         }
         phase = kept.isEmpty ? .loading : .ready
         do {
             let transport = try await transportProvider()
+            // The sign-in can be replaced while the transport is got.
+            guard !sessionStore.isReplaced else {
+                phase = .failed(.notAllowedHere)
+                return false
+            }
             let response = try await transport.send(TransportRequest(
                 method: "GET",
                 path: "/api/v1/inbox/receipts?since=\(place ?? 0)&limit=\(Self.pageSize)",
@@ -115,7 +129,7 @@ public final class InboxReceiptsFlow {
             let page = try JSONDecoder().decode(InboxReceiptPage.self, from: response.body)
             guard !sessionStore.isReplaced else {
                 phase = .failed(.notAllowedHere)
-                return
+                return false
             }
             if page.reset {
                 kept = []
@@ -126,18 +140,24 @@ public final class InboxReceiptsFlow {
             if kept.count > Self.keptAtMost { kept.removeFirst(kept.count - Self.keptAtMost) }
             place = page.durableSeq
             hasMore = page.hasMore
-            try offline.put(kept, table: Self.table, key: Self.listKey)
-            try offline.put(Place(seq: page.durableSeq), table: Self.table, key: Self.placeKey)
+            // Kept for a reading while the installation cannot be reached; a keeping that fails
+            // is not the reading's failure.
+            try? offline.put(kept, table: Self.table, key: Self.listKey)
+            try? offline.put(Place(seq: page.durableSeq), table: Self.table, key: Self.placeKey)
             receipts = kept.reversed()
+            lastProblem = nil
             phase = .ready
+            return true
         } catch let problem as Problem {
             lastProblem = problem
             phase = kept.isEmpty ? .failed(problem) : .ready
         } catch {
             // Not reached, or not understood: what was kept stands.
-            lastProblem = .offline
-            phase = kept.isEmpty ? .failed(.offline) : .ready
+            let problem = Problem.of(error)
+            lastProblem = problem
+            phase = kept.isEmpty ? .failed(problem) : .ready
         }
+        return false
     }
 
     private func readKept() {

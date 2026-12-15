@@ -19,7 +19,8 @@ public final class AgentControlFlow {
     /// The most a reason may hold, as the contract takes it.
     public static let reasonAtMost = 200
 
-    /// The agent a pause or a resume is under way for; nothing else is asked meanwhile.
+    /// The agent a pause or a resume is under way for — from before the person is asked to prove
+    /// anything; nothing else is made meanwhile.
     public private(set) var changing: String?
     /// What the server did with the last one that reached it.
     public private(set) var lastAck: AgentPauseAck?
@@ -56,9 +57,13 @@ public final class AgentControlFlow {
     /// Returns why it did not go through, or nil once the server took it.
     @discardableResult
     public func pause(_ agentId: String, reason: String?) async -> Problem? {
-        let said = String((reason ?? "").trimmingCharacters(in: .whitespacesAndNewlines).prefix(Self.reasonAtMost))
+        let said = InboxFlow.limited(
+            (reason ?? "").trimmingCharacters(in: .whitespacesAndNewlines), scalarsAtMost: Self.reasonAtMost
+        )
         let body = said.isEmpty ? AgentPauseRequest() : AgentPauseRequest(reason: said)
-        return await change(agentId, path: "/api/v1/agents/\(InboxFlow.component(agentId))/pause", said: body)
+        if let problem = enter(agentId) { return problem }
+        defer { changing = nil }
+        return await ask("/api/v1/agents/\(InboxFlow.component(agentId))/pause", said: body)
     }
 
     /// Resumes the agent, asking the person first.
@@ -67,8 +72,10 @@ public final class AgentControlFlow {
     /// leaves nothing asked for.
     @discardableResult
     public func resume(_ agentId: String, prompt: String) async -> Problem? {
-        // Of a sign-in that was replaced: nothing is asked of the person for it (`INV-2994`).
-        guard !sessionStore.isReplaced else { return .notAllowedHere }
+        // The gate first: no other change is made while the person is asked to prove anything, and
+        // one on its way ends the matter here without a prompt.
+        if let problem = enter(agentId) { return problem }
+        defer { changing = nil }
         // The proof first: nothing is sent without it, so a dismissed prompt sends nothing.
         let proof: StepUpProof
         do {
@@ -79,21 +86,34 @@ public final class AgentControlFlow {
             lastProblem = problem
             return problem
         } catch {
-            lastProblem = .unexpected
-            return .unexpected
+            // Not a reason this app was built with: said as what it is.
+            let problem = Problem.of(error)
+            lastProblem = problem
+            return problem
         }
-        return await change(agentId, path: "/api/v1/agents/\(InboxFlow.component(agentId))/resume", said: AgentResumeRequest(stepUp: proof))
+        return await ask("/api/v1/agents/\(InboxFlow.component(agentId))/resume", said: AgentResumeRequest(stepUp: proof))
     }
 
-    private func change<Said: Encodable>(_ agentId: String, path: String, said: Said) async -> Problem? {
+    /// Whether the change may be made now — and, once it may, the gate is the agent's: another
+    /// change on its way (`.busy`), or a sign-in that was replaced, for which nothing is asked of
+    /// the person (`INV-2994`; `.notAllowedHere`).
+    private func enter(_ agentId: String) -> Problem? {
         guard changing == nil else { return .busy }
-        // Of a sign-in that was replaced: nothing is asked of the person for it (`INV-2994`).
         guard !sessionStore.isReplaced else { return .notAllowedHere }
         changing = agentId
-        defer { changing = nil }
         lastProblem = nil
+        return nil
+    }
+
+    /// Sends one change for the agent whose gate this holds, and keeps what the server did.
+    private func ask<Said: Encodable>(_ path: String, said: Said) async -> Problem? {
         do {
             let transport = try await transportProvider()
+            // The sign-in can be replaced while the transport is got.
+            guard !sessionStore.isReplaced else {
+                lastProblem = .notAllowedHere
+                return .notAllowedHere
+            }
             let response = try await transport.send(TransportRequest(
                 method: "POST", path: path, headers: Self.json, body: try JSONEncoder().encode(said),
                 idempotencyKey: UUID().uuidString.lowercased()
@@ -106,8 +126,9 @@ public final class AgentControlFlow {
             return problem
         } catch {
             // Not reached, or not understood: nothing was done as far as this phone knows.
-            lastProblem = .offline
-            return .offline
+            let problem = Problem.of(error)
+            lastProblem = problem
+            return problem
         }
     }
 }

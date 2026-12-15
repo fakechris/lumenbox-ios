@@ -2,6 +2,7 @@ import Foundation
 import LumenBoxContract
 import LumenBoxStorage
 import LumenBoxTransport
+import Testing
 @testable import LumenBoxAuth
 
 /// Answers each request as the test says, after holding it as long as the test wants, and
@@ -144,5 +145,39 @@ struct InboxToolsWorld {
 
     func offline(_ connection: String = "org-acme") throws -> ConnectionOfflineStore {
         try store.offlineStore(forConnectionId: connection)
+    }
+}
+
+extension InboxTools {
+    /// The installation's session is replaced, as signing in or pairing again does.
+    static func replaceSession(in world: InboxToolsWorld) throws {
+        let old = try #require(world.store.connection(byId: "org-acme"))
+        let anew = InstallationConnection(
+            id: old.id, connId: old.connId, kind: old.kind, displayName: old.displayName,
+            serverOriginOrRelayURL: old.serverOriginOrRelayURL, installationSessionID: UUID()
+        )
+        #expect(try world.store.replaceConnectionSession(anew, matchingSessionID: old.installationSessionID))
+    }
+}
+
+/// Holds those who come to it until the test opens it, and says how many came.
+actor InboxToolsGate {
+    private var held: [CheckedContinuation<Void, Never>] = []
+    private var opened = false
+    private var came = 0
+
+    /// How many came to wait.
+    var waited: Int { came }
+
+    func wait() async {
+        came += 1
+        if opened { return }
+        await withCheckedContinuation { held.append($0) }
+    }
+
+    func release() {
+        opened = true
+        held.forEach { $0.resume() }
+        held = []
     }
 }

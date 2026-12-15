@@ -29,6 +29,8 @@ public final class BoxesFlow {
     /// Why the latest reading did not go through, when it did not: what was kept still stands.
     public private(set) var lastProblem: Problem?
 
+    /// Which reading stands: one begun later drops whatever the one before it has to say.
+    private var generation = 0
     private let sessionStore: OfflineStoreOfSession
     private let transportProvider: @Sendable () async throws -> any APITransport
 
@@ -48,6 +50,8 @@ public final class BoxesFlow {
     }
 
     public func load() async {
+        generation += 1
+        let asked = generation
         if boxes.isEmpty { boxes = cached() }
         lastProblem = nil
         phase = boxes.isEmpty ? .loading : .ready
@@ -62,23 +66,35 @@ public final class BoxesFlow {
         }
         do {
             let transport = try await transportProvider()
+            guard asked == generation else { return }
+            // The sign-in can be replaced while the transport is got.
+            guard !sessionStore.isReplaced else {
+                phase = .failed(.notAllowedHere)
+                return
+            }
             let response = try await transport.send(TransportRequest(method: "GET", path: "/api/v1/boxes", headers: ["accept": "application/json"]))
             if let problem = Problem.check(response) { throw problem }
             let list = try JSONDecoder().decode(BoxList.self, from: response.body)
+            guard asked == generation else { return }
             guard !sessionStore.isReplaced else {
                 phase = .failed(.notAllowedHere)
                 return
             }
             boxes = list.items
-            try offline.put(boxes, table: Self.table, key: Self.key)
+            // Kept for a reading while the installation cannot be reached; a keeping that fails
+            // is not the reading's failure.
+            try? offline.put(boxes, table: Self.table, key: Self.key)
             phase = .ready
         } catch let problem as Problem {
+            guard asked == generation else { return }
             lastProblem = problem
             phase = boxes.isEmpty ? .failed(problem) : .ready
         } catch {
             // Not reached, or not understood: what was kept stands.
-            lastProblem = .offline
-            phase = boxes.isEmpty ? .failed(.offline) : .ready
+            guard asked == generation else { return }
+            let problem = Problem.of(error)
+            lastProblem = problem
+            phase = boxes.isEmpty ? .failed(problem) : .ready
         }
     }
 }

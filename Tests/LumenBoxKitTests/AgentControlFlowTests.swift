@@ -31,12 +31,19 @@ struct AgentControlFlowTests {
         #expect(await flow.pause("agent-1", reason: nil) == nil)
         #expect(await flow.pause("agent-1", reason: "  Too many changes at once  ") == nil)
         #expect(await flow.pause("agent-1", reason: String(repeating: "x", count: 260)) == nil)
+        // Counted as the contract counts: by Unicode scalars, in whole characters — e with its accent is two.
+        #expect(await flow.pause("agent-1", reason: String(repeating: "e\u{301}", count: 150)) == nil)
 
         #expect(world.server.paths == [
             "POST /api/v1/agents/agent-1/pause", "POST /api/v1/agents/agent-1/pause", "POST /api/v1/agents/agent-1/pause",
+            "POST /api/v1/agents/agent-1/pause",
         ])
         let bodies = try world.server.requests.map { try JSONDecoder().decode(AgentPauseRequest.self, from: $0.body ?? Data()) }
-        #expect(bodies.map(\.reason) == [nil, "Too many changes at once", String(repeating: "x", count: AgentControlFlow.reasonAtMost)])
+        #expect(bodies.map(\.reason) == [
+            nil, "Too many changes at once", String(repeating: "x", count: AgentControlFlow.reasonAtMost),
+            String(repeating: "e\u{301}", count: 100),
+        ])
+        #expect(bodies.last?.reason?.unicodeScalars.count == AgentControlFlow.reasonAtMost)
         #expect(world.server.requests.allSatisfy { ($0.idempotencyKey ?? "").count >= 8 })
         #expect(flow.lastAck?.outcome == "paused" && flow.lastAck?.paused == true && flow.lastAck?.pause?.by == "Ada")
         #expect(flow.lastProblem == nil && flow.changing == nil)
@@ -97,18 +104,22 @@ struct AgentControlFlowTests {
     func busy() async throws {
         let world = try InboxToolsWorld.make { _ in InboxTools.ack("paused", paused: true) }
         defer { world.remove() }
-        let gate = Gate()
+        let gate = InboxToolsGate()
         // Only the first request is held: were one made beside it, it would be answered, and so end.
         let server = world.server
         server.hold { _ in
             if server.requests.count == 1 { await gate.wait() }
         }
-        let flow = flow(world)
+        let signer = RecordingSigner()
+        let flow = flow(world, signer: signer)
         let first = Task { await flow.pause("agent-1", reason: nil) }
         while world.server.requests.isEmpty { await Task.yield() }
         #expect(flow.changing == "agent-1")
 
         #expect(await flow.pause("agent-2", reason: nil) == .busy)
+        // Nor is the person asked to prove anything for a resume, with a change on its way.
+        #expect(await flow.resume("agent-2", prompt: "Resume the agent") == .busy)
+        #expect(signer.asked.isEmpty)
         #expect(world.server.requests.count == 1)
         await gate.release()
         #expect(await first.value == nil)
@@ -134,10 +145,59 @@ struct AgentControlFlowTests {
         #expect(world.server.requests.isEmpty)
     }
 
-    /// Signs nothing real: keeps what it was asked to sign.
+    @Test("The gate is taken before the person is asked: with a resume being proved, no other change is made")
+    func gateBeforeTheProof() async throws {
+        let world = try InboxToolsWorld.make { _ in InboxTools.ack("resumed", paused: false) }
+        defer { world.remove() }
+        let signer = RecordingSigner()
+        let gate = InboxToolsGate()
+        signer.gate = gate
+        let flow = flow(world, signer: signer)
+        let resuming = Task { await flow.resume("agent-1", prompt: "Resume the agent") }
+        while await gate.waited == 0 { await Task.yield() }
+        #expect(flow.changing == "agent-1")
+
+        #expect(await flow.pause("agent-1", reason: nil) == .busy)
+        #expect(await flow.pause("agent-2", reason: nil) == .busy)
+        #expect(await flow.resume("agent-2", prompt: "Resume the agent") == .busy)
+        #expect(world.server.requests.isEmpty)
+
+        await gate.release()
+        #expect(await resuming.value == nil)
+        #expect(world.server.paths == ["POST /api/v1/agents/agent-1/resume"])
+        #expect(flow.changing == nil)
+    }
+
+    @Test("The sign-in is replaced while the transport is got: nothing is asked for it")
+    func replacedOnTheWay() async throws {
+        let world = try InboxToolsWorld.make { _ in InboxTools.ack("paused", paused: true) }
+        defer { world.remove() }
+        let gate = InboxToolsGate()
+        let server = world.server
+        let flow = AgentControlFlow(
+            connectionId: "org-acme", store: world.store,
+            transportProvider: {
+                await gate.wait()
+                return server as any APITransport
+            },
+            deviceId: { "dev_phone" }, signer: nil
+        )
+        let pausing = Task { await flow.pause("agent-1", reason: nil) }
+        while await gate.waited == 0 { await Task.yield() }
+        try InboxTools.replaceSession(in: world)
+        await gate.release()
+
+        #expect(await pausing.value == .notAllowedHere)
+        #expect(world.server.requests.isEmpty)
+    }
+
+    /// Signs nothing real: keeps what it was asked to sign — once the gate it is held by opens,
+    /// when it is held by one: the person is still being asked meanwhile.
     private final class RecordingSigner: StepUpSigning, @unchecked Sendable {
         let keyId = "iphone-15.stepup"
+        var gate: InboxToolsGate?
         private let lock = NSLock()
+        private var signings = 0
         private var kept: [StepUpChallenge] = []
         private var said: [String] = []
 
@@ -147,6 +207,12 @@ struct AgentControlFlowTests {
         func publicKeySpki() throws -> Data { Data() }
 
         func sign(_ challenge: StepUpChallenge, localizedReason: String) async throws -> StepUpProof {
+            // Only the first is held: a second asked for beside it goes on, and so ends.
+            let first = lock.withLock {
+                signings += 1
+                return signings == 1
+            }
+            if first, let gate { await gate.wait() }
             lock.withLock {
                 kept.append(challenge)
                 said.append(localizedReason)
@@ -155,22 +221,5 @@ struct AgentControlFlowTests {
         }
 
         func rotateKey() throws -> Data { Data() }
-    }
-
-    /// Holds every request until the test opens it.
-    private actor Gate {
-        private var held: [CheckedContinuation<Void, Never>] = []
-        private var open = false
-
-        func wait() async {
-            if open { return }
-            await withCheckedContinuation { held.append($0) }
-        }
-
-        func release() {
-            open = true
-            held.forEach { $0.resume() }
-            held = []
-        }
     }
 }

@@ -338,9 +338,15 @@ public final class InboxFlow {
             answeringTogether = false
         }
         lastAnswerProblem = nil
+        lastAnswerWaits = false
         for group in groups {
             guard let transport = try? await transportProvider() else {
                 report.problem = .offline
+                break
+            }
+            // The sign-in can be replaced while the transport is got, or while a group is on its way.
+            guard !sessionStore.isReplaced else {
+                report.problem = .notAllowedHere
                 break
             }
             do {
@@ -354,12 +360,23 @@ public final class InboxFlow {
                     })),
                     idempotencyKey: UUID().uuidString.lowercased()
                 ))
+                // A sign-in replaced while it was on its way: what came is not this phone's to keep.
+                guard !sessionStore.isReplaced else {
+                    report.problem = .notAllowedHere
+                    break
+                }
                 if let problem = Problem.check(response) { throw problem }
                 let result = try JSONDecoder().decode(InboxAllowResult.self, from: response.body)
                 for outcome in result.results {
                     if outcome.outcome == "allowed" {
                         report.allowed.append(outcome.id)
-                        if let standing = items.first(where: { $0.id == outcome.id }) { done(standing, nil) }
+                        // Answered, whether or not it stands in the list read here: an unread list is not
+                        // written over from.
+                        if let standing = items.first(where: { $0.id == outcome.id }) {
+                            done(standing, nil)
+                        } else {
+                            onAnswered?(now())
+                        }
                     } else {
                         report.refused.append(InboxBatchReport.Refused(id: outcome.id, reason: .init(wire: outcome.refusal)))
                     }
@@ -369,7 +386,7 @@ public final class InboxFlow {
                 break
             } catch {
                 // Not sent, or not understood: what it named waits as it was.
-                report.problem = .offline
+                report.problem = Problem.of(error)
                 break
             }
         }
@@ -880,6 +897,18 @@ public final class InboxFlow {
         var allowed = CharacterSet.alphanumerics
         allowed.insert(charactersIn: "-._~")
         return value.addingPercentEncoding(withAllowedCharacters: allowed) ?? value
+    }
+
+    /// The words to at most `most` Unicode scalars — what the contract counts — in whole characters.
+    nonisolated static func limited(_ words: String, scalarsAtMost most: Int) -> String {
+        var scalars = 0
+        var end = words.startIndex
+        for index in words.indices {
+            scalars += words[index].unicodeScalars.count
+            if scalars > most { break }
+            end = words.index(after: index)
+        }
+        return String(words[..<end])
     }
 
     /// A time as `/api/v1` writes them: RFC 3339, UTC, to the second.

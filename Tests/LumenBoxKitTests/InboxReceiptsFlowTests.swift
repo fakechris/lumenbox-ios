@@ -131,4 +131,73 @@ struct InboxReceiptsFlowTests {
         #expect(reading.phase == .failed(.notAllowedHere))
         #expect(world.server.requests.isEmpty)
     }
+
+    @Test("A page that did not come through ends the reading: it is not asked for again and again, and what went wrong is not said once a page comes through")
+    func failureEndsIt() async throws {
+        let world = try InboxToolsWorld.make { _ in InboxTools.receipts(["r-1"], durableSeq: 1, hasMore: true) }
+        defer { world.remove() }
+        let reading = flow(world)
+        await reading.load()
+        #expect(world.server.requests.count == InboxReceiptsFlow.pagesAtOnce && reading.hasMore)
+
+        world.server.answer { _ in throw URLError(.notConnectedToInternet) }
+        await reading.load()
+
+        #expect(world.server.requests.count == InboxReceiptsFlow.pagesAtOnce + 1)
+        #expect(reading.phase == .ready && reading.lastProblem == .offline && reading.hasMore)
+
+        world.server.answer { _ in InboxTools.receipts(["r-2"], durableSeq: 2, hasMore: false) }
+        await reading.loadMore()
+
+        #expect(world.server.requests.count == InboxReceiptsFlow.pagesAtOnce + 2)
+        #expect(reading.lastProblem == nil && !reading.hasMore)
+        #expect(reading.receipts.map(\.id) == ["r-2", "r-1"])
+    }
+
+    @Test("One reading at a time: a second while the first is on its way asks for nothing")
+    func oneAtATime() async throws {
+        let world = try InboxToolsWorld.make { _ in InboxTools.receipts(["r-1"], durableSeq: 1, hasMore: false) }
+        defer { world.remove() }
+        let gate = InboxToolsGate()
+        let server = world.server
+        // Only the first reading waits: a second beside it would be answered, and so end.
+        server.hold { _ in
+            if server.requests.count == 1 { await gate.wait() }
+        }
+        let reading = flow(world)
+        let first = Task { await reading.load() }
+        while world.server.requests.isEmpty { await Task.yield() }
+
+        await reading.load()
+        await reading.loadMore()
+        await gate.release()
+        await first.value
+
+        #expect(world.server.requests.count == 1)
+        #expect(reading.receipts.map(\.id) == ["r-1"])
+    }
+
+    @Test("The sign-in is replaced while the transport is got: nothing is asked or kept for it")
+    func replacedOnTheWay() async throws {
+        let world = try InboxToolsWorld.make { _ in InboxTools.receipts(["r-1"], durableSeq: 1, hasMore: false) }
+        defer { world.remove() }
+        let gate = InboxToolsGate()
+        let server = world.server
+        let reading = InboxReceiptsFlow(
+            connectionId: "org-acme", store: world.store,
+            transportProvider: {
+                await gate.wait()
+                return server as any APITransport
+            }
+        )
+        let loading = Task { await reading.load() }
+        while await gate.waited == 0 { await Task.yield() }
+        try InboxTools.replaceSession(in: world)
+        await gate.release()
+        await loading.value
+
+        #expect(world.server.requests.isEmpty)
+        #expect(reading.phase == .failed(.notAllowedHere))
+        #expect(flow(world).cached().isEmpty)
+    }
 }

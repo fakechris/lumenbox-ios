@@ -57,9 +57,13 @@ struct InboxBatchTests {
         let world = try InboxToolsWorld.make { _ in InboxTools.allAllowed(["approval:a-1", "approval:a-2", "approval:a-3"]) }
         defer { world.remove() }
         let flow = flow(world)
+        var answered = 0
+        flow.onAnswered = { _ in answered += 1 }
 
         let report = await flow.allowTogether(InboxTools.approvals(["a-1", "a-2", "a-3"]))
 
+        // Nothing of the list was read here: answered all the same, and no list written over.
+        #expect(answered == 3 && flow.items.isEmpty)
         #expect(world.server.paths == ["POST /api/v1/inbox/allow"])
         let sent = try #require(world.server.requests.first)
         let body = try JSONDecoder().decode(InboxAllowRequest.self, from: #require(sent.body))
@@ -170,7 +174,7 @@ struct InboxBatchTests {
     func busy() async throws {
         let world = try InboxToolsWorld.make { _ in InboxTools.allAllowed(["approval:a-1"]) }
         defer { world.remove() }
-        let gate = Gate()
+        let gate = InboxToolsGate()
         // Only the first request is held: were one made beside it, it would be answered, and so end.
         let server = world.server
         server.hold { _ in
@@ -194,8 +198,22 @@ struct InboxBatchTests {
     func replacedSession() async throws {
         let world = try InboxToolsWorld.make { _ in InboxTools.allAllowed(["approval:a-1"]) }
         defer { world.remove() }
-        // The flow was made under the session that stood then.
-        let flow = flow(world)
+        // The flow was made under the session that stood then; its transport is got only once the
+        // gate counts.
+        let gate = InboxToolsGate()
+        await gate.release()
+        let server = world.server
+        let flow = InboxFlow(
+            connectionId: "org-acme",
+            store: world.store,
+            transportProvider: {
+                await gate.wait()
+                return server as any APITransport
+            },
+            deviceId: { "dev_phone" },
+            signer: nil,
+            now: { Date(timeIntervalSince1970: 1_795_856_400) }
+        )
         let old = try #require(world.store.connection(byId: "org-acme"))
         let anew = InstallationConnection(
             id: old.id, connId: old.connId, kind: old.kind, displayName: old.displayName,
@@ -206,7 +224,9 @@ struct InboxBatchTests {
         let report = await flow.allowTogether(InboxTools.approvals(["a-1"]))
 
         #expect(report.problem == .notAllowedHere)
-        #expect(world.server.requests.isEmpty)
+        // Not even its transport is asked for.
+        let got = await gate.waited
+        #expect(world.server.requests.isEmpty && got == 0)
     }
 
     @Test("A batch is one installation's: another installation's list and count are not touched")
@@ -239,20 +259,54 @@ struct InboxBatchTests {
         #expect(world.store.topLevelNeedsYouProjection().first { $0.installationId == "org-b" }?.needsYouCount == 2)
     }
 
-    /// Holds every request until the test opens it.
-    private actor Gate {
-        private var held: [CheckedContinuation<Void, Never>] = []
-        private var open = false
-
-        func wait() async {
-            if open { return }
-            await withCheckedContinuation { held.append($0) }
+    @Test("An answer kept to go before is not the last one's story once a batch went through")
+    func lastWaits() async throws {
+        let world = try InboxToolsWorld.make { request in
+            request.method == "GET"
+                ? InboxTools.page(InboxTools.approvals(["a-1", "a-2"]))
+                : InboxTools.allAllowed(["approval:a-1", "approval:a-2", "approval:a-3"])
         }
+        defer { world.remove() }
+        let flow = flow(world)
+        await flow.load()
 
-        func release() {
-            open = true
-            held.forEach { $0.resume() }
-            held = []
-        }
+        // One on its own, not sent: kept to go, and said to wait.
+        world.server.answer { _ in throw URLError(.notConnectedToInternet) }
+        let first = try #require(flow.items.first)
+        #expect(await flow.allow(first, scope: .once, prompt: "Allow this action") == nil)
+        #expect(flow.lastAnswerWaits && flow.queued == 1)
+
+        // Several together, taken: nothing of them waits; what waited before still does.
+        world.server.answer { _ in InboxTools.allAllowed(["approval:a-2", "approval:a-3"]) }
+        let report = await flow.allowTogether(flow.items + InboxTools.approvals(["a-3"]))
+
+        #expect(report.allowed == ["approval:a-2", "approval:a-3"] && report.problem == nil)
+        #expect(flow.lastAnswerWaits == false && flow.queued == 1)
+    }
+
+    @Test("The sign-in is replaced while the transport of a batch is got: nothing is asked for it")
+    func replacedOnTheWay() async throws {
+        let world = try InboxToolsWorld.make { _ in InboxTools.allAllowed(["approval:a-1"]) }
+        defer { world.remove() }
+        let gate = InboxToolsGate()
+        let server = world.server
+        let flow = InboxFlow(
+            connectionId: "org-acme",
+            store: world.store,
+            transportProvider: {
+                await gate.wait()
+                return server as any APITransport
+            },
+            deviceId: { "dev_phone" },
+            signer: nil,
+            now: { Date(timeIntervalSince1970: 1_795_856_400) }
+        )
+        let allowing = Task { await flow.allowTogether(InboxTools.approvals(["a-1"])) }
+        while await gate.waited == 0 { await Task.yield() }
+        try InboxTools.replaceSession(in: world)
+        await gate.release()
+
+        #expect(await allowing.value.problem == .notAllowedHere)
+        #expect(world.server.requests.isEmpty)
     }
 }

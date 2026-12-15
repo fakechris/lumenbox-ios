@@ -32,12 +32,13 @@ public struct InboxFilter: Equatable, Sendable {
 
     /// The words as they are asked for: what was typed, without the ends, to the contract's length.
     public var sought: String {
-        String(words.trimmingCharacters(in: .whitespacesAndNewlines).prefix(200))
+        InboxFlow.limited(words.trimmingCharacters(in: .whitespacesAndNewlines), scalarsAtMost: 200)
     }
 
     /// The parameters of the list asked for with this filter, `?` first.
     func query(limit: Int) -> String {
-        var parts: [String] = []
+        // What is only to read comes with the rest: a kind looked for may be one of those.
+        var parts = ["include=information"]
         if let agentId, !agentId.isEmpty { parts.append("agentId=\(InboxFlow.query(agentId))") }
         if let kind, !kind.isEmpty { parts.append("kind=\(InboxFlow.query(kind))") }
         if onlyToRead { parts.append("decision=false") }
@@ -72,6 +73,8 @@ public final class InboxFilteredFlow {
     public private(set) var filter = InboxFilter.none
     /// Which reading stands: a page or a failure of one before it is dropped.
     private var generation = 0
+    /// Whether the page behind is being read: one at a time, so no cursor is asked for twice.
+    private var readingBehind = false
     private let sessionStore: OfflineStoreOfSession
     private let transportProvider: @Sendable () async throws -> any APITransport
 
@@ -97,6 +100,12 @@ public final class InboxFilteredFlow {
         }
         do {
             let transport = try await transportProvider()
+            guard asked == generation else { return }
+            // The sign-in can be replaced while the transport is got.
+            guard !sessionStore.isReplaced else {
+                phase = .failed(.notAllowedHere)
+                return
+            }
             let page = try JSONDecoder().decode(InboxPage.self, from: try await get("/api/v1/inbox\(filter.query(limit: Self.pageSize))", over: transport))
             guard asked == generation else { return }
             items = page.items
@@ -104,26 +113,39 @@ public final class InboxFilteredFlow {
             phase = .ready
         } catch let problem as Problem {
             guard asked == generation else { return }
+            // A cursor belongs to the list it was read under: none is kept for one that did not come.
+            nextCursor = nil
             phase = .failed(problem)
         } catch {
             guard asked == generation else { return }
-            phase = .failed(.offline)
+            nextCursor = nil
+            phase = .failed(Problem.of(error))
         }
     }
 
     /// Reads the page behind the one shown, under the filter it was asked with. A cursor belongs
     /// to one list: asked for under another, the server refuses it, and the reading fails with
-    /// why — what was shown still stands.
+    /// why — what was shown still stands, and the page is asked for again (`loadMore`) rather
+    /// than the list from its first.
     public func loadMore() async {
-        guard let cursor = nextCursor, case .ready = phase else { return }
+        // One page at a time; a page that did not come through is asked for again.
+        guard let cursor = nextCursor, !readingBehind, phase == .ready || phase.isAFailure else { return }
         // Of a sign-in that was replaced: nothing is asked for it (`INV-2994`).
         guard !sessionStore.isReplaced else {
             phase = .failed(.notAllowedHere)
             return
         }
+        readingBehind = true
+        defer { readingBehind = false }
         let asked = generation
         do {
             let transport = try await transportProvider()
+            guard asked == generation else { return }
+            // The sign-in can be replaced while the transport is got.
+            guard !sessionStore.isReplaced else {
+                phase = .failed(.notAllowedHere)
+                return
+            }
             let page = try JSONDecoder().decode(
                 InboxPage.self,
                 from: try await get("/api/v1/inbox\(filter.query(limit: Self.pageSize))&cursor=\(InboxFlow.query(cursor))", over: transport)
@@ -132,12 +154,13 @@ public final class InboxFilteredFlow {
             let known = Set(items.map(\.id))
             items += page.items.filter { !known.contains($0.id) }
             nextCursor = page.nextCursor
+            phase = .ready
         } catch let problem as Problem {
             guard asked == generation else { return }
             phase = .failed(problem)
         } catch {
             guard asked == generation else { return }
-            phase = .failed(.offline)
+            phase = .failed(Problem.of(error))
         }
     }
 
@@ -150,5 +173,13 @@ public final class InboxFilteredFlow {
         let response = try await transport.send(TransportRequest(method: "GET", path: path, headers: ["accept": "application/json"]))
         if let problem = Problem.check(response) { throw problem }
         return response.body
+    }
+}
+
+extension InboxFilteredFlow.Phase {
+    /// A reading that did not go through: what was shown before it may still stand.
+    var isAFailure: Bool {
+        if case .failed = self { return true }
+        return false
     }
 }

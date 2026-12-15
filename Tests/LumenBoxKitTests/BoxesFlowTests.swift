@@ -68,4 +68,52 @@ struct BoxesFlowTests {
         #expect(flow.phase == .ready && flow.lastProblem == .offline)
         #expect(flow.boxes.map(\.id) == ["box-1", "box-2", "box-3"])
     }
+
+    @Test("A reading begun later is the one that stands: what the one before it still has to say is dropped")
+    func laterReading() async throws {
+        let world = try InboxToolsWorld.make { _ in InboxTools.body(boxesList) }
+        defer { world.remove() }
+        let gate = InboxToolsGate()
+        let server = world.server
+        // Only the first reading waits.
+        server.hold { _ in
+            if server.requests.count == 1 { await gate.wait() }
+        }
+        let boxes = flow(world)
+        let older = Task { await boxes.load() }
+        while world.server.requests.isEmpty { await Task.yield() }
+
+        server.answer { _ in InboxTools.body(#"{"items":[{"id":"box-9","name":"New","state":"ready"}]}"#) }
+        await boxes.load()
+        #expect(boxes.boxes.map(\.id) == ["box-9"])
+
+        await gate.release()
+        await older.value
+
+        #expect(boxes.boxes.map(\.id) == ["box-9"])
+        #expect(flow(world).cached().map(\.id) == ["box-9"])
+    }
+
+    @Test("The sign-in is replaced while the transport is got: nothing is asked for it")
+    func replacedOnTheWay() async throws {
+        let world = try InboxToolsWorld.make { _ in InboxTools.body(boxesList) }
+        defer { world.remove() }
+        let gate = InboxToolsGate()
+        let server = world.server
+        let reading = BoxesFlow(
+            connectionId: "org-acme", store: world.store,
+            transportProvider: {
+                await gate.wait()
+                return server as any APITransport
+            }
+        )
+        let loading = Task { await reading.load() }
+        while await gate.waited == 0 { await Task.yield() }
+        try InboxTools.replaceSession(in: world)
+        await gate.release()
+        await loading.value
+
+        #expect(world.server.requests.isEmpty)
+        #expect(reading.phase == .failed(.notAllowedHere))
+    }
 }
