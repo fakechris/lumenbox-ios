@@ -56,6 +56,9 @@ public final class InboxFlow {
     /// The item an answer is under way for — its prompt, then its request. Nothing else is
     /// answered meanwhile.
     public private(set) var answering: String?
+    /// Whether what is under way is several approvals at once (`allowTogether`): `answering` is
+    /// then the first of them.
+    public private(set) var answeringTogether = false
     public private(set) var lastAnswerProblem: AnswerProblem?
     /// What the server did with the last answer that reached it.
     public private(set) var lastOutcome: DecisionAck?
@@ -306,6 +309,71 @@ public final class InboxFlow {
         return await act(item, kind: "tool_approval", path: "/api/v1/approvals/\(Self.component(approval.id))") {
             try JSONEncoder().encode(ApprovalDecision(decision: .deny, reason: reason))
         }
+    }
+
+    /// Allows several approvals at once (`POST /api/v1/inbox/allow`, `InboxBatch`; `INV-2997`):
+    /// each named by its id and by the fingerprint it was listed with, and checked by the server on
+    /// its own. What was allowed leaves the list; what was refused stays, with why. Nothing is
+    /// queued: a request that did not go through leaves its approvals waiting, to be asked for
+    /// again. Items that may not go together are not asked for, and come back in the report.
+    @discardableResult
+    public func allowTogether(_ chosen: [InboxItem]) async -> InboxBatchReport {
+        var report = InboxBatchReport(leftOut: InboxBatch.leftOut(chosen))
+        let groups = InboxBatch.groups(of: chosen)
+        guard !groups.isEmpty else { return report }
+        // One answer at a time, as with one item: a second would take over the first's place.
+        guard answering == nil else {
+            report.problem = .busy
+            return report
+        }
+        // Of a sign-in that was replaced: nothing is asked of the person for it (`INV-2994`).
+        guard !sessionStore.isReplaced else {
+            report.problem = .notAllowedHere
+            return report
+        }
+        answering = groups.first?.first?.id
+        answeringTogether = true
+        defer {
+            answering = nil
+            answeringTogether = false
+        }
+        lastAnswerProblem = nil
+        for group in groups {
+            guard let transport = try? await transportProvider() else {
+                report.problem = .offline
+                break
+            }
+            do {
+                let response = try await transport.send(TransportRequest(
+                    method: "POST",
+                    path: "/api/v1/inbox/allow",
+                    headers: Self.json,
+                    // For this call each: `once` is the contract's own default, and all a batch asks.
+                    body: try JSONEncoder().encode(InboxAllowRequest(items: group.map { item in
+                        InboxAllowItem(id: item.id, fingerprint: item.approval?.fingerprint ?? "")
+                    })),
+                    idempotencyKey: UUID().uuidString.lowercased()
+                ))
+                if let problem = Problem.check(response) { throw problem }
+                let result = try JSONDecoder().decode(InboxAllowResult.self, from: response.body)
+                for outcome in result.results {
+                    if outcome.outcome == "allowed" {
+                        report.allowed.append(outcome.id)
+                        if let standing = items.first(where: { $0.id == outcome.id }) { done(standing, nil) }
+                    } else {
+                        report.refused.append(InboxBatchReport.Refused(id: outcome.id, reason: .init(wire: outcome.refusal)))
+                    }
+                }
+            } catch let problem as Problem {
+                report.problem = problem
+                break
+            } catch {
+                // Not sent, or not understood: what it named waits as it was.
+                report.problem = .offline
+                break
+            }
+        }
+        return report
     }
 
     // MARK: - Words: a question, or a run that paused
@@ -681,7 +749,7 @@ public final class InboxFlow {
 
     /// A proof from the device's key over the challenge, after the person unlocked it. Nothing is
     /// made when the prompt is dismissed.
-    private static func sign(
+    static func sign(
         with signer: (any StepUpSigning)?,
         deviceId: @Sendable () async -> String?,
         prompt: String,
@@ -808,7 +876,7 @@ public final class InboxFlow {
         return id.addingPercentEncoding(withAllowedCharacters: allowed) ?? id
     }
 
-    private static func query(_ value: String) -> String {
+    nonisolated static func query(_ value: String) -> String {
         var allowed = CharacterSet.alphanumerics
         allowed.insert(charactersIn: "-._~")
         return value.addingPercentEncoding(withAllowedCharacters: allowed) ?? value
