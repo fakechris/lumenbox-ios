@@ -37,6 +37,10 @@ final class AppModel {
     @ObservationIgnored private var rosters: [String: RosterFlow] = [:]
     /// Who is signed in to each installation, kept the same way (`INV-2995`).
     @ObservationIgnored private var identities: [String: IdentityFlow] = [:]
+    /// Each installation's list of what waits as read with a filter, and what became of what
+    /// waited there, kept the same way (`INV-2997`).
+    @ObservationIgnored private var inboxFilters: [String: InboxFilteredFlow] = [:]
+    @ObservationIgnored private var receipts: [String: InboxReceiptsFlow] = [:]
     /// Each installation's automations and their windows, kept the same way (`INV-2996`).
     @ObservationIgnored private var automationLists: [String: AutomationsFlow] = [:]
     /// What came for one automation, by installation, agent and routine, kept the same way.
@@ -478,6 +482,28 @@ final class AppModel {
         return flow
     }
 
+    /// The installation's list of what waits as read with a filter (`InboxFilteredFlow`, `INV-2997`):
+    /// kept the way its other flows are, though nothing of what it reads is.
+    func inboxFilter(for connection: InstallationConnection) -> InboxFilteredFlow {
+        let key = Self.inboxKey(connection)
+        if let flow = inboxFilters[key] { return flow }
+        forgetStaleFlows(for: connection, keeping: key)
+        let flow = InboxFilteredFlow(connectionId: connection.id, store: store, transportProvider: streamingTransport(for: connection))
+        inboxFilters[key] = flow
+        return flow
+    }
+
+    /// What became of what waited in an installation (`InboxReceiptsFlow`, `INV-2997`), kept the
+    /// same way: its place and what it read are the installation's own.
+    func receipts(for connection: InstallationConnection) -> InboxReceiptsFlow {
+        let key = Self.inboxKey(connection)
+        if let flow = receipts[key] { return flow }
+        forgetStaleFlows(for: connection, keeping: key)
+        let flow = InboxReceiptsFlow(connectionId: connection.id, store: store, transportProvider: streamingTransport(for: connection))
+        receipts[key] = flow
+        return flow
+    }
+
     /// Who is signed in to an installation (`IdentityFlow`, `INV-2995`), kept the way its other
     /// flows are. One to an installation: what 我 and a conversation's composer say of the person
     /// is the installation's own, never another's.
@@ -513,6 +539,8 @@ final class AppModel {
         boards = boards.filter { !$0.key.hasPrefix(prefix) || $0.key == activeKey }
         rosters = rosters.filter { !$0.key.hasPrefix(prefix) || $0.key == activeKey }
         identities = identities.filter { !$0.key.hasPrefix(prefix) || $0.key == activeKey }
+        inboxFilters = inboxFilters.filter { !$0.key.hasPrefix(prefix) || $0.key == activeKey }
+        receipts = receipts.filter { !$0.key.hasPrefix(prefix) || $0.key == activeKey }
         for (key, flow) in automationLists where key.hasPrefix(prefix) && key != activeKey {
             flow.invalidate()
         }
@@ -538,6 +566,8 @@ final class AppModel {
         boards = boards.filter { !$0.key.hasPrefix(prefix) }
         rosters = rosters.filter { !$0.key.hasPrefix(prefix) }
         identities = identities.filter { !$0.key.hasPrefix(prefix) }
+        inboxFilters = inboxFilters.filter { !$0.key.hasPrefix(prefix) }
+        receipts = receipts.filter { !$0.key.hasPrefix(prefix) }
         for (key, flow) in automationLists where key.hasPrefix(prefix) {
             flow.invalidate()
         }

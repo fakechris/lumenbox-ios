@@ -14,6 +14,14 @@ struct NeedsYouSource: Identifiable {
     var id: String { installation.id }
 }
 
+/// One installation's list of what waits as read with a filter (`InboxFilteredFlow`; `INV-2997`):
+/// the installation shown's, for while a filter stands.
+struct NeedsYouFiltered: Identifiable {
+    let source: NeedsYouSource
+    let flow: InboxFilteredFlow
+    var id: String { source.id }
+}
+
 /// What the list is to find and mark when it opens: an item that waits, in the installation it
 /// waits in — one no conversation here can hold (`RosterScreen.open`), or one a tapped banner
 /// named (`INV-2687`).
@@ -53,6 +61,13 @@ struct NeedsYouScreen: View {
     /// A row was tapped for an item about a task with no conversation to stand in: the task's page
     /// is opened.
     let openTask: (_ installationId: String, _ workId: String) -> Void
+    /// The installation shown's list, read with a filter (`INV-2997`): what the filter asks for is
+    /// looked for there, and answered where it waits.
+    let filtered: NeedsYouFiltered?
+    /// The installation shown's agents, to choose by.
+    let agents: [Agent]
+    /// What became of what waited in the installation shown (`ReceiptsScreen`).
+    let receipts: InboxReceiptsFlow?
 
     /// An editor, and the item and the inbox it is for.
     struct Editing: Identifiable {
@@ -77,8 +92,32 @@ struct NeedsYouScreen: View {
     @State private var expanded: Set<String> = []
     /// When the mark goes. A later target of the mark cancels the time set for the one before.
     @State private var markTimer: Task<Void, Never>?
+    /// The filter sheet is open; the filter that stands (`INV-2997`) — none is the list as it is.
+    @State private var filterAsked = false
+    @State private var filter = InboxFilter.none
+    /// Choosing several to allow at once (`INV-2997`): the items chosen, by where they wait (an
+    /// installation's and its id — two installations may have an item of one id), and whether a
+    /// request about them is on its way.
+    @State private var choosing = false
+    @State private var chosen: Set<String> = []
+    @State private var allowing = false
+    /// Why the server did not allow one of several, by item: said on its card.
+    @State private var refusals: [String: InboxBatchReport.Refusal] = [:]
 
     private var flows: [InboxFlow] { sources.map(\.flow) }
+    /// A filter stands over the installation shown's list.
+    private var sifting: Bool { !filter.isEmpty && filtered != nil }
+    /// What the filtered list is read for: the filter, the installation shown and its pairing (a
+    /// Mac paired again is a new list); no filter is none.
+    private struct Sifting: Equatable {
+        let filter: InboxFilter?
+        let installation: String?
+        let pairing: String?
+    }
+    /// What may be allowed together with others (`InboxBatch.eligible`), where it may be answered.
+    private var eligible: [NeedsYouBox.Entry] {
+        box.entries.filter { InboxBatch.eligible($0.item) && source(of: $0)?.readOnly == false }
+    }
     /// One installation's inbox: what waits there is said without naming where.
     private var one: NeedsYouSource? { sources.count == 1 ? sources.first : nil }
     private var box: NeedsYouBox {
@@ -98,8 +137,18 @@ struct NeedsYouScreen: View {
     var body: some View {
         list
             .safeAreaInset(edge: .top, spacing: 0) { gone }
+            .safeAreaInset(edge: .bottom, spacing: 0) { batchBar }
             .navigationTitle("Needs you")
             .navigationBarTitleDisplayMode(.inline)
+            .toolbar { toolbar }
+            .sheet(isPresented: $filterAsked) {
+                InboxFilterSheet(filter: $filter, agents: agents)
+            }
+            // A filter standing is read, and read again when it changes or the installation shown does.
+            .task(id: Sifting(filter: sifting ? filter : nil, installation: filtered?.id, pairing: filtered?.source.installation.connId)) {
+                guard let filtered, sifting else { return }
+                await filtered.flow.load(filter)
+            }
             .task {
                 ChatHaptics.prepare()
                 // What was queued before is not news.
@@ -113,12 +162,25 @@ struct NeedsYouScreen: View {
                     await ensureConversations(source)
                 }
             }
-            .refreshable { await load() }
+            .refreshable {
+                if let filtered, sifting { await filtered.flow.load(filter) }
+                await load()
+            }
             .onChange(of: locating) { _, _ in keepTheMark() }
             // A decision taken (`INV-2281`): a thump when the server took it, a warning one when it
             // was refused, a light tap when it waits on this phone to go with the next chance.
             .onChange(of: flows.map(\.lastOutcome)) { before, after in
-                if zip(before, after).contains(where: { $0 != $1 && $1 != nil }) { ChatHaptics.success() }
+                if zip(before, after).contains(where: { $0 != $1 && $1 != nil }) {
+                    ChatHaptics.success()
+                    // Answered where it waits: the filtered list is read again without it.
+                    if let filtered, sifting { Task { await filtered.flow.load(filter) } }
+                }
+            }
+            // What waits changed under the filter — something answered on this phone and kept to go,
+            // or read anew: the filtered list follows, so nothing answered is answered twice.
+            .onChange(of: flows.map { $0.items.map(\.id) }) { _, _ in
+                guard let filtered, sifting else { return }
+                Task { await filtered.flow.load(filter) }
             }
             .onChange(of: flows.map(\.lastAnswerProblem)) { before, after in
                 // A flow keeps its last failure until it is answered again, so what is shown and
@@ -157,6 +219,150 @@ struct NeedsYouScreen: View {
         for flow in flows {
             await flow.load()
         }
+    }
+
+    /// Over the list: what was handled, the filter, and the way to choose several — or, while
+    /// several are chosen, the way out and the way to take them all.
+    @ToolbarContentBuilder
+    private var toolbar: some ToolbarContent {
+        if choosing {
+            ToolbarItem(placement: .cancellationAction) {
+                Button("Cancel") { stopChoosing() }
+            }
+            ToolbarItem(placement: .confirmationAction) {
+                Button(chosen.count >= eligible.count ? "Choose none" : "Choose all") {
+                    chosen = chosen.count >= eligible.count ? [] : Set(eligible.map(\.id))
+                }
+                .disabled(eligible.isEmpty)
+            }
+        } else {
+            ToolbarItemGroup(placement: .topBarTrailing) {
+                if let receipts {
+                    NavigationLink {
+                        ReceiptsScreen(flow: receipts)
+                    } label: {
+                        Label("Handled", systemImage: "clock.arrow.circlepath")
+                    }
+                    .accessibilityIdentifier("needsyou.handled")
+                }
+                Button {
+                    filterAsked = true
+                } label: {
+                    Label(
+                        "Filter",
+                        systemImage: filter.isEmpty ? "line.3.horizontal.decrease.circle" : "line.3.horizontal.decrease.circle.fill"
+                    )
+                }
+                .accessibilityIdentifier("needsyou.filter")
+                if !eligible.isEmpty, !sifting {
+                    Button("Select") {
+                        refusals = [:]
+                        choosing = true
+                    }
+                }
+            }
+        }
+    }
+
+    /// While several are chosen: out, and the way to allow them together — once each.
+    @ViewBuilder
+    private var batchBar: some View {
+        if choosing {
+            HStack {
+                Button("Cancel") { stopChoosing() }
+                Spacer()
+                if allowing { ProgressView() }
+                Button {
+                    Task { await allowChosen() }
+                } label: {
+                    if chosen.isEmpty {
+                        Text("Allow selected")
+                    } else {
+                        Text(L10n.format("Allow %lld selected", chosen.count))
+                    }
+                }
+                .buttonStyle(.borderedProminent)
+                .disabled(chosen.isEmpty || allowing || flows.contains { $0.answering != nil })
+                .accessibilityIdentifier("needsyou.allow-together")
+            }
+            .padding(.horizontal)
+            .padding(.vertical, 10)
+            .background(.bar)
+        }
+    }
+
+    private func stopChoosing() {
+        choosing = false
+        chosen = []
+    }
+
+    /// Allows what was chosen, each installation's together (`InboxFlow.allowTogether`), and says
+    /// what became of each: what was allowed leaves the list, what the server refused stays and
+    /// says why on its card, and a request that did not go through says so.
+    private func allowChosen() async {
+        allowing = true
+        defer { allowing = false }
+        refusals = [:]
+        // What was chosen when the button was pressed — where it waits, and as it then stood: a tap
+        // on a card or a reading meanwhile changes nothing, and an approval changed since is not sent
+        // as if it were the one chosen.
+        let ids = chosen
+        let picked: [(source: NeedsYouSource, items: [InboxItem])] = sources.compactMap { source in
+            guard !source.readOnly else { return nil }
+            let items = source.flow.items.filter { ids.contains(source.installation.id + "/" + $0.id) }
+            return items.isEmpty ? nil : (source, items)
+        }
+        var allowed = 0
+        var refused = 0
+        var problem: InboxFlow.Problem?
+        for (source, items) in picked {
+            let report = await source.flow.allowTogether(items)
+            allowed += report.allowed.count
+            refused += report.refused.count
+            for refusal in report.refused {
+                refusals[source.installation.id + "/" + refusal.id] = refusal.reason
+            }
+            if problem == nil, let failure = report.problem { problem = failure }
+        }
+        stopChoosing()
+        // Felt as one answer is (`INV-2281`): taken, or not.
+        if let problem {
+            failure = InboxFlow.AnswerProblem(itemId: "", problem: problem)
+            problemShown = true
+            ChatHaptics.failure()
+        } else if refused > 0 {
+            ChatHaptics.failure()
+        } else if allowed > 0 {
+            ChatHaptics.success()
+        }
+    }
+
+    /// The filter in a line: the installation's name when there are several, then what it asks for.
+    private func filterLine(_ source: NeedsYouSource) -> String {
+        var parts: [String] = []
+        if one == nil { parts.append(source.installation.displayName) }
+        if let agentId = filter.agentId, !agentId.isEmpty {
+            parts.append(agents.first { $0.id == agentId }?.name ?? agentId)
+        }
+        if let kind = filter.kind, !kind.isEmpty { parts.append(InboxWords.kind(kind)) }
+        if filter.onlyToRead { parts.append(String(localized: "Only what is to read")) }
+        if !filter.sought.isEmpty { parts.append("“" + filter.sought + "”") }
+        return parts.joined(separator: " · ")
+    }
+
+    /// Reads again what did not come through: the page behind, when one was on its way; else the
+    /// list from its first page.
+    private func readAgain(_ filtered: NeedsYouFiltered) async {
+        if filtered.flow.nextCursor != nil, !filtered.flow.items.isEmpty {
+            await filtered.flow.loadMore()
+        } else {
+            await filtered.flow.load(filter)
+        }
+    }
+
+    /// The entry of an item read with a filter, where it waits.
+    private func entry(_ item: InboxItem, in source: NeedsYouSource) -> NeedsYouBox.Entry {
+        NeedsYouBox.Entry(installationId: source.installation.id, installationName: source.installation.displayName, item: item)
     }
 
     private func open(_ editor: Editor, _ item: InboxItem, _ flow: InboxFlow) {
@@ -199,12 +405,34 @@ struct NeedsYouScreen: View {
             List {
                 asleep
                 queued
+                choosingNote
+                sift
                 cards
                 failures
                 more
             }
             .overlay {
-                if box.entries.isEmpty {
+                if let filtered, sifting {
+                    if filtered.flow.items.isEmpty {
+                        if case .loading = filtered.flow.phase {
+                            ProgressView()
+                        } else if case .ready = filtered.flow.phase {
+                            ContentUnavailableView(
+                                "Nothing is as filtered",
+                                systemImage: "line.3.horizontal.decrease.circle",
+                                description: Text("Nothing that waits is as the filter asks.")
+                            )
+                        } else if case .failed(let problem) = filtered.flow.phase {
+                            ContentUnavailableView {
+                                Label("Could not read what waits", systemImage: "exclamationmark.bubble")
+                            } description: {
+                                problem.message
+                            } actions: {
+                                Button("Try again") { Task { await readAgain(filtered) } }
+                            }
+                        }
+                    }
+                } else if box.entries.isEmpty {
                     if one?.readOnly == true {
                         ContentUnavailableView("Nothing was waiting when the Mac was last seen.", systemImage: "moon.zzz")
                     } else if one != nil, sources.allSatisfy({ $0.flow.phase == .loading }) {
@@ -262,26 +490,108 @@ struct NeedsYouScreen: View {
         }
     }
 
+    /// Choosing several: what may be chosen, and that each is allowed once.
     @ViewBuilder
-    private var cards: some View {
-        ForEach(NeedsYouGroup.grouped(box.entries, item: \.item), id: \.group) { section in
-            heading(section.group)
-            ForEach(section.rows) { entry in
-                if let source = source(of: entry) {
-                    InboxItemCard(
-                        item: entry.item,
-                        flow: source.flow,
-                        open: open,
-                        opening: NeedsYouOpening.of(entry.item, in: conversations(source)),
-                        tap: { tap(entry, in: source) },
-                        installationName: one == nil ? entry.installationName : nil,
-                        readOnly: source.readOnly,
-                        expanded: expanded.contains(entry.id)
-                    )
-                    .id(entry.id)
-                    .listRowBackground(located == entry.id ? Color.accentColor.opacity(0.14) : nil)
+    private var choosingNote: some View {
+        if choosing {
+            Section {
+                Text("Only approvals that need no confirmation of who you are can be allowed together, and each is allowed once.")
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+            }
+        }
+    }
+
+    /// The filter that stands, in a line over the list, with the way to let go of it.
+    @ViewBuilder
+    private var sift: some View {
+        if let filtered, sifting {
+            Section {
+                HStack {
+                    Label(filterLine(filtered.source), systemImage: "line.3.horizontal.decrease.circle")
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(3)
+                    Spacer(minLength: 8)
+                    Button("Clear") { filter = .none }
+                        .font(.footnote)
                 }
             }
+        }
+    }
+
+    @ViewBuilder
+    private var cards: some View {
+        if let filtered, sifting {
+            sifted(filtered)
+        } else {
+            ForEach(NeedsYouGroup.grouped(box.entries, item: \.item), id: \.group) { section in
+                heading(section.group)
+                ForEach(section.rows) { entry in
+                    if let source = source(of: entry) {
+                        InboxItemCard(
+                            item: entry.item,
+                            flow: source.flow,
+                            open: open,
+                            opening: NeedsYouOpening.of(entry.item, in: conversations(source)),
+                            tap: { tap(entry, in: source) },
+                            installationName: one == nil ? entry.installationName : nil,
+                            readOnly: source.readOnly,
+                            expanded: expanded.contains(entry.id),
+                            selection: choosing && InboxBatch.eligible(entry.item) && !source.readOnly
+                                ? .init(picked: chosen.contains(entry.id), pick: { pick(entry.id) })
+                                : nil,
+                            refusal: refusals[entry.id].map(InboxWords.refusal)
+                        )
+                        .id(entry.id)
+                        .listRowBackground(located == entry.id ? Color.accentColor.opacity(0.14) : nil)
+                    }
+                }
+            }
+        }
+    }
+
+    private func pick(_ id: String) {
+        if chosen.contains(id) {
+            chosen.remove(id)
+        } else {
+            chosen.insert(id)
+        }
+    }
+
+    /// The filtered list: each item as the card of the installation it waits in, in the server's
+    /// order under the filter, answered where it waits.
+    @ViewBuilder
+    private func sifted(_ filtered: NeedsYouFiltered) -> some View {
+        let source = filtered.source
+        if one == nil {
+            Section {
+                Text(source.installation.displayName)
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(.secondary)
+                    .listRowBackground(Color.clear)
+                    .listSectionSeparator(.hidden)
+            }
+        }
+        // A page behind that did not come through: said under what was read.
+        if case .failed(let problem) = filtered.flow.phase, !filtered.flow.items.isEmpty {
+            Section {
+                problem.message
+                Button("Try again") { Task { await readAgain(filtered) } }
+            }
+        }
+        ForEach(filtered.flow.items, id: \.id) { item in
+            InboxItemCard(
+                item: item,
+                flow: source.flow,
+                open: open,
+                opening: NeedsYouOpening.of(item, in: conversations(source)),
+                tap: { tap(entry(item, in: source), in: source) },
+                readOnly: source.readOnly,
+                expanded: expanded.contains(source.id + "/" + item.id),
+                refusal: refusals[source.id + "/" + item.id].map(InboxWords.refusal)
+            )
+            .id(source.id + "/" + item.id)
         }
     }
 
@@ -367,7 +677,26 @@ struct NeedsYouScreen: View {
 
     @ViewBuilder
     private var more: some View {
-        if !behind.isEmpty {
+        if let filtered = filtered, sifting, filtered.flow.nextCursor != nil, filtered.flow.phase == .ready {
+            Section {
+                Button {
+                    Task {
+                        readingMore = true
+                        await filtered.flow.loadMore()
+                        readingMore = false
+                    }
+                } label: {
+                    HStack {
+                        Text("Load more")
+                        Spacer()
+                        if readingMore { ProgressView() }
+                    }
+                }
+                .disabled(readingMore)
+            } footer: {
+                Text("What came before is on the next page.")
+            }
+        } else if !behind.isEmpty {
             Section {
                 Button {
                     Task {
@@ -452,6 +781,16 @@ struct InboxItemCard: View {
     /// Opened in place: an item settled nowhere else shows what it holds and its buttons only once
     /// tapped.
     var expanded = false
+    /// Choosing several to allow at once (`INV-2997`): whether this one is chosen, and a tap of
+    /// its row chooses instead of opening. Its buttons are not shown meanwhile.
+    var selection: Selection? = nil
+    /// Why the server did not allow it when it was chosen with others: said under what it holds.
+    var refusal: String? = nil
+
+    struct Selection {
+        let picked: Bool
+        let pick: () -> Void
+    }
 
     /// While any answer is under way: one at a time, so no other takes over its place.
     private var busy: Bool { flow.answering != nil }
@@ -470,15 +809,27 @@ struct InboxItemCard: View {
             if opened {
                 InboxItemBody(item: item)
                 if busy { ProgressView().padding(.top, 4) }
-                if !readOnly { buttons }
+                if !readOnly && selection == nil { buttons }
+            }
+            if let refusal {
+                Label(refusal, systemImage: "exclamationmark.circle")
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
             }
         }
     }
 
     /// The row: what it asks, of what, and what is worth knowing before — the item's own words.
     private var firstRow: some View {
-        Button(action: tap) {
+        Button(action: selection?.pick ?? tap) {
             HStack(alignment: .top, spacing: 8) {
+                if selection != nil {
+                    Image(systemName: selection?.picked == true ? "checkmark.circle.fill" : "circle")
+                        .font(.title3)
+                        .foregroundStyle(Color.accentColor)
+                        .padding(.top, 3)
+                        .accessibilityHidden(true)
+                }
                 VStack(alignment: .leading, spacing: 6) {
                     HStack(alignment: .firstTextBaseline, spacing: 6) {
                         if let asking = NeedsYouVerb.firstWords(of: item) {
@@ -526,6 +877,8 @@ struct InboxItemCard: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
+        // Said to VoiceOver too: chosen, or not.
+        .accessibilityAddTraits(selection?.picked == true ? .isSelected : [])
     }
 }
 
