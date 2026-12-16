@@ -121,7 +121,7 @@ struct NotificationDeliveryScreen: View {
                 wakeRow(wake)
             }
             if read.items.isEmpty {
-                Text("No wake in the last seven days.")
+                Text("No wake is kept from the last seven days.")
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }

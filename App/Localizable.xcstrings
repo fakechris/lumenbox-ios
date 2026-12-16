@@ -8347,13 +8347,13 @@
         }
       }
     },
-    "No wake in the last seven days.": {
+    "No wake is kept from the last seven days.": {
       "extractionState": "manual",
       "localizations": {
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "最近七天没有唤醒过这台设备。"
+            "value": "最近七天没有留下唤醒记录。"
           }
         }
       }
