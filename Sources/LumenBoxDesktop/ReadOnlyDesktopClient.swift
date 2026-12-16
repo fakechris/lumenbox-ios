@@ -74,7 +74,9 @@ public struct ReadOnlyDesktopClient: Sendable {
             )
         )
         guard (200..<300).contains(response.statusCode) else {
-            throw ReadOnlyRFBError("ticket_request_failed", "Could not request a desktop view ticket")
+            throw ReadOnlyRFBError(
+                "ticket_request_failed", "Could not request a desktop view ticket", status: response.statusCode
+            )
         }
         let ticket = try JSONDecoder().decode(DesktopTicket.self, from: response.body)
         guard case .known(.view) = ticket.mode else {

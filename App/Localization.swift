@@ -264,6 +264,8 @@ extension ReadOnlyDesktopViewerCopy {
                     String(localized: "Could not request a desktop view ticket. Confirm the agent is available, then try again.")
                 case .refreshFailed:
                     String(localized: "Could not refresh the read-only desktop.")
+                case .reconnecting(let attempt, let tries):
+                    L10n.format("Desktop stream dropped. Connecting again · try %lld of %lld.", attempt, tries)
                 case .disconnected:
                     String(localized: "Desktop disconnected. Select Watch to reconnect.")
                 }

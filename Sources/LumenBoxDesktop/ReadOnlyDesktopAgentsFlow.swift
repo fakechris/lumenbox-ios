@@ -38,7 +38,9 @@ public final class ReadOnlyDesktopAgentsFlow {
     }
 
     private let transportProvider: @Sendable () async throws -> any APITransport
-    private let classifyError: @Sendable (Error) -> Problem?
+    /// What the host knows of its own errors; the viewer asks it too before asking a dropped
+    /// watch again (`ReadOnlyDesktopViewerModel.mayAskAgain`).
+    public let classifyError: @Sendable (Error) -> Problem?
     private let pageLimit: Int
     private let maxPages: Int
     private var generation = 0

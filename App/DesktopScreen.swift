@@ -36,7 +36,8 @@ struct DesktopScreen: View {
                     agents: flow.agents,
                     copy: .localized,
                     clipboard: clipboard,
-                    clipboardCopy: .localized
+                    clipboardCopy: .localized,
+                    classifyError: flow.classifyError
                 )
             case .failed(let problem):
                 ContentUnavailableView {
