@@ -155,6 +155,42 @@ struct InboxAnsweredWhileReadingTests {
         #expect(try count(world) == 1)
     }
 
+    @Test("Kept to go, then refused for good by a flush on its own while a reading is held: the item waits again, and its refusal is still said")
+    func refusedForGoodByAFlush() async throws {
+        let world = try InboxToolsWorld.make { request in
+            request.method == "GET" ? InboxTools.page(InboxTools.approvals(["a-1", "a-2"])) : InboxTools.refused(503, "api-internal")
+        }
+        defer { world.remove() }
+        let flow = flow(world)
+        await flow.load()
+        let item = flow.items[0]
+        let gate = holdReadings(world)
+        let reading = Task { await flow.load() }
+        while await gate.waited == 0 { await Task.yield() }
+
+        // Not sent now: kept to go.
+        #expect(await flow.allow(item, scope: .once, prompt: "Allow git push") == nil)
+        #expect(flow.lastAnswerWaits && flow.queued == 1)
+        #expect(flow.items.map(\.id) == ["approval:a-2"])
+
+        // A flush on its own: refused for good, so the answer is dropped and the refusal is said.
+        world.server.answer { request in
+            request.method == "GET" ? InboxTools.page(InboxTools.approvals(["a-1", "a-2"])) : InboxTools.refused(403, "api-scope-needed")
+        }
+        await flow.flushQueued()
+        #expect(flow.queued == 0)
+        #expect(flow.lastAnswerProblem?.itemId == "approval:a-1")
+
+        await gate.release()
+        await reading.value
+
+        // The item waits as before, and why its answer did not go through is still shown.
+        #expect(flow.items.map(\.id) == ["approval:a-1", "approval:a-2"])
+        #expect(flow.lastAnswerProblem?.itemId == "approval:a-1")
+        #expect(try kept(world) == ["approval:a-1", "approval:a-2"])
+        #expect(try count(world) == 2)
+    }
+
     @Test("Kept to go, then taken by the flush a later reading begins with: that reading does not bring it back either")
     func takenByTheFlushOfALaterReading() async throws {
         let world = try InboxToolsWorld.make { request in

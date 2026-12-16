@@ -666,7 +666,15 @@ public final class InboxFlow {
                 break
             } catch let refusal {
                 // Refused for good: dropped, and said for its item, as it leaves no trace otherwise.
-                if let problem = refusal as? Problem, let itemId = Self.item(of: action) { failed(itemId, problem) }
+                if let problem = refusal as? Problem, let itemId = Self.item(of: action) {
+                    failed(itemId, problem)
+                    // Kept to go, it was left out of the readings on its way as good as answered. Refused,
+                    // it waits as before, and a reading that began before may bring it back — unless the
+                    // server says there is no such item (`INV-3148`).
+                    var missing = false
+                    if case .refused("api-not-found", _, 404) = problem { missing = true }
+                    if !missing { retiredInReading.remove(itemId) }
+                }
             }
             // Taken: a reading of the list that began before now does not bring its item back.
             if taken, let itemId = Self.item(of: action) { retireFromReading(itemId) }
