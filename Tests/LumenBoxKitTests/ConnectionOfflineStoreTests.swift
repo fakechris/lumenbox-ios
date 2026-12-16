@@ -344,23 +344,28 @@ struct ConnectionOfflineStoreTests {
         defer { try? FileManager.default.removeItem(at: root) }
         let installations = try addOrganisation(try InstallationStore(keychain: keychain, rootDirectory: root), id: "org-a")
         let store = try installations.offlineStore(forConnectionId: "org-a")
-        // Another process's connection, with a write begun and not yet ended; it ends 300 ms later,
-        // from a thread of its own — not a block left for the global queue to run when it can: with
-        // the whole suite running, that can come later than the 3 s a write waits (`INV-3223`).
+        // Another process's connection, with a write begun and not yet ended. It ends 300 ms after
+        // this one's began — so it is still open as this one starts — on a thread of its own, not a
+        // block left for the global queue to run when it can: with the whole suite running, that can
+        // come later than the 3 s a write waits (`INV-3223`).
         let other = try RawDatabase(url: store.databaseURL)
         try other.execute("BEGIN IMMEDIATE")
         let ended = DispatchGroup()
         ended.enter()
-        let begun = ContinuousClock.now
+        let began = DispatchSemaphore(value: 0)
         Thread.detachNewThread {
+            began.wait()
             Thread.sleep(forTimeInterval: 0.3)
             try? other.execute("COMMIT")
             ended.leave()
         }
         defer { ended.wait() }
 
+        // The write, begun while the other's was open; it could go through only once that one
+        // ended, 300 ms later at the earliest.
+        let begun = ContinuousClock.now
+        began.signal()
         try store.put(Data("put while another wrote".utf8), table: "board", key: "k")
-        // It waited for the other's write to end: it cannot have ended sooner than that.
         #expect(ContinuousClock.now - begun >= .milliseconds(250))
         #expect(try store.data(table: "board", key: "k") == Data("put while another wrote".utf8))
     }
