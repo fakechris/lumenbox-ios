@@ -188,6 +188,8 @@ public final class InboxFlow {
         do {
             let page = try JSONDecoder().decode(InboxPage.self, from: try await get("/api/v1/inbox", over: transport))
             guard asked == generation else { return }
+            // What was answered since this reading began is left out: the server listed it when the
+            // reading was asked (`retiredInReading`).
             let waiting = answeredHere().union(retiredInReading)
             items = page.items.filter { !waiting.contains($0.id) }
             nextCursor = page.nextCursor
@@ -371,7 +373,8 @@ public final class InboxFlow {
                     if outcome.outcome == "allowed" {
                         report.allowed.append(outcome.id)
                         // Answered, whether or not it stands in the list read here: an unread list is not
-                        // written over from.
+                        // written over from, and a reading on its way does not bring it back.
+                        retireFromReading(outcome.id)
                         if let standing = items.first(where: { $0.id == outcome.id }) {
                             done(standing, nil)
                         } else {
@@ -509,6 +512,10 @@ public final class InboxFlow {
         let action: ReplyDecision
     }
     private var attempts: [ReplyAttempt: String] = [:]
+    /// What was answered on this phone while a reading of the list was on its way (`INV-3148`): the
+    /// server listed the item when that reading was asked, so its page still names it. Left out of
+    /// every page such a reading brings (`load`, `loadMore`) until the next reading begins — one that
+    /// begins after the answer sees the server as it stands then.
     private var retiredInReading: Set<String> = []
     private let replyScope = UUID()
 
@@ -520,6 +527,12 @@ public final class InboxFlow {
 
     private func replyPath(_ id: String) -> String {
         "/api/v1/inbox/\(Self.component(id))/reply"
+    }
+
+    /// An answer taken, or kept to go: a reading of the list that began before it does not bring the
+    /// item back (`retiredInReading`, `INV-3148`).
+    private func retireFromReading(_ id: String) {
+        retiredInReading.insert(id)
     }
 
     private func retireReply(_ id: String) {
@@ -644,15 +657,27 @@ public final class InboxFlow {
                 break
             }
             guard store.isCurrentInstallation(expected) else { break }
+            var taken = false
             do {
                 if let problem = InstallationProblem.check(response) { throw problem }
+                taken = true
             } catch let problem as Problem where !InstallationProblem.isFinal(problem) {
                 // The server may take it later.
                 break
             } catch let refusal {
                 // Refused for good: dropped, and said for its item, as it leaves no trace otherwise.
-                if let problem = refusal as? Problem, let itemId = Self.item(of: action) { failed(itemId, problem) }
+                if let problem = refusal as? Problem, let itemId = Self.item(of: action) {
+                    failed(itemId, problem)
+                    // Kept to go, it was left out of the readings on its way as good as answered. Refused,
+                    // it waits as before, and a reading that began before may bring it back — unless the
+                    // server says there is no such item (`INV-3148`).
+                    var missing = false
+                    if case .refused("api-not-found", _, 404) = problem { missing = true }
+                    if !missing { retiredInReading.remove(itemId) }
+                }
             }
+            // Taken: a reading of the list that began before now does not bring its item back.
+            if taken, let itemId = Self.item(of: action) { retireFromReading(itemId) }
             _ = try? offline.acknowledgeOutboundAction(clientMessageId: action.clientMessageId)
         }
         queued = ownWaiting(offline).count
@@ -833,6 +858,7 @@ public final class InboxFlow {
 
     /// The answer went through, or waits to: the item is answered on this phone.
     private func done(_ item: InboxItem, _ outcome: DecisionAck?) {
+        retireFromReading(item.id)
         items.removeAll { $0.id == item.id }
         lastAnswerProblem = nil
         lastProblemWasFromRead = false
