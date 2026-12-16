@@ -1,5 +1,6 @@
 import CoreGraphics
 import Foundation
+import LumenBoxContract
 import Observation
 import SwiftUI
 
@@ -98,6 +99,8 @@ public struct ReadOnlyDesktopViewerCopy: Sendable {
                 "Could not request a desktop view ticket. Confirm the agent is available, then try again."
             case .refreshFailed:
                 "Could not refresh the read-only desktop."
+            case .reconnecting(let attempt, let tries):
+                "Desktop stream dropped. Connecting again · try \(attempt) of \(tries)."
             case .disconnected:
                 "Desktop disconnected. Select Watch to reconnect."
             }
@@ -137,6 +140,9 @@ public final class ReadOnlyDesktopViewerModel {
         case streamFailed
         case ticketFailed
         case refreshFailed
+        /// The stream dropped, or its ticket was not to be had for now: asked again on its own,
+        /// the nth try of a few, the last frame kept until one goes through or the tries are spent.
+        case reconnecting(attempt: Int, tries: Int)
         case disconnected
     }
 
@@ -155,10 +161,21 @@ public final class ReadOnlyDesktopViewerModel {
     public private(set) var snapshot: RFBFrameSnapshot?
     public private(set) var isConnecting = false
 
+    /// The most times a watch that dropped is asked again on its own, and how long is waited before
+    /// each: the stream closes after fifteen minutes with nothing moving, and a way drops.
+    public static let reconnectTries = 6
+    public static let reconnectWaits: [Duration] = [
+        .seconds(1), .seconds(2), .seconds(4), .seconds(8), .seconds(16), .seconds(30),
+    ]
+    /// How the wait before an asking-again is spent: the clock's, unless a test holds it.
+    public var reconnectWait: @Sendable (Duration) async throws -> Void = { try await Task.sleep(for: $0) }
+
     public var desktopAgents: [ReadOnlyDesktopAgent] { agents.filter(\.hasDesktop) }
     /// The desktop is on the line: a session is open and nothing is being asked of it.
     public var isWatching: Bool { session != nil && !isConnecting }
-    public var canDisconnect: Bool { isConnecting || session != nil }
+    /// An asking-again is waiting to be made: the person may stop it, or ask now.
+    public var isReconnecting: Bool { reconnecting != nil }
+    public var canDisconnect: Bool { isConnecting || session != nil || isReconnecting }
     public var canRefresh: Bool { session != nil && snapshot != nil && !isConnecting }
     public var shouldShowStatusLine: Bool { !desktopAgents.isEmpty }
     public var emptyState: EmptyState {
@@ -175,10 +192,22 @@ public final class ReadOnlyDesktopViewerModel {
     private var reader: Task<Void, Never>?
     private var connectionTask: Task<ReadOnlyDesktopSession, Error>?
     private var watchGeneration = 0
+    /// The asking-again under way: one at a time, and of one watch.
+    private var reconnecting: Task<Void, Never>?
+    /// The tries made since the watch dropped; counted from the start again once a frame came.
+    private var tries = 0
+    /// What the host knows of its own errors (`ReadOnlyDesktopAgentsFlow`'s), asked before this
+    /// module's own reading: whether to ask again waits on what the error is.
+    private let classifyError: @Sendable (Error) -> ReadOnlyDesktopAgentsFlow.Problem?
 
-    public init(client: ReadOnlyDesktopClient, agents: [ReadOnlyDesktopAgent]) {
+    public init(
+        client: ReadOnlyDesktopClient,
+        agents: [ReadOnlyDesktopAgent],
+        classifyError: @escaping @Sendable (Error) -> ReadOnlyDesktopAgentsFlow.Problem? = { _ in nil }
+    ) {
         self.client = client
         self.agents = agents
+        self.classifyError = classifyError
         isDemoFixture = false
         selectedAgentID = agents.first(where: \.hasDesktop)?.id
         statusState = agents.contains(where: \.hasDesktop) ? .chooseDesktop : .noDesktopAvailable
@@ -187,6 +216,7 @@ public final class ReadOnlyDesktopViewerModel {
     private init(agents: [ReadOnlyDesktopAgent], snapshot: RFBFrameSnapshot) {
         client = nil
         self.agents = agents
+        classifyError = { _ in nil }
         isDemoFixture = true
         selectedAgentID = agents.first?.id
         statusState = .simulatedPreview
@@ -216,13 +246,24 @@ public final class ReadOnlyDesktopViewerModel {
         }
     }
 
+    /// The person's watch: its own. One waiting to be asked again is not kept, and its tries
+    /// start from the beginning.
     public func startWatching() async {
-        guard let client,
-              let selectedAgentID,
+        guard let selectedAgentID,
               desktopAgents.contains(where: { $0.id == selectedAgentID }),
               !isConnecting else { return }
+        reconnecting?.cancel()
+        reconnecting = nil
+        tries = 0
         watchGeneration &+= 1
-        let generation = watchGeneration
+        await watch(watchGeneration)
+    }
+
+    /// Asks for the ticket and reads the stream of one watch — the person's, or an asking-again
+    /// of it after a drop. The last frame stays while it is asked again, and goes when the tries
+    /// are spent.
+    private func watch(_ generation: Int) async {
+        guard let client, let selectedAgentID else { return }
         isConnecting = true
         watchingAgentID = selectedAgentID
         statusState = .requestingTicket
@@ -230,7 +271,7 @@ public final class ReadOnlyDesktopViewerModel {
         reader = nil
         let previousSession = session
         session = nil
-        snapshot = nil
+        if tries == 0 { snapshot = nil }
         await previousSession?.close()
         guard generation == watchGeneration else { return }
         let connection = Task { try await client.connect(agentID: selectedAgentID) }
@@ -250,6 +291,8 @@ public final class ReadOnlyDesktopViewerModel {
                     for try await frame in session.frames() {
                         guard !Task.isCancelled else { return }
                         guard let self, self.watchGeneration == generation else { return }
+                        // A frame came: the watch stood, and a later drop starts its tries again.
+                        self.tries = 0
                         self.snapshot = frame
                         self.statusState = .watching(desktopName: frame.desktopName, frameNumber: frame.frameNumber)
                     }
@@ -263,9 +306,71 @@ public final class ReadOnlyDesktopViewerModel {
         } catch {
             guard generation == watchGeneration else { return }
             connectionTask = nil
-            watchingAgentID = nil
             isConnecting = false
-            statusState = .ticketFailed
+            watchingAgentID = nil
+            // A ticket not to be had may pass: asked again. A refusal is the answer to the person.
+            if Self.mayAskAgain(error, classified: classifyError(error)) {
+                askAgain(generation, or: .ticketFailed)
+            } else {
+                snapshot = nil
+                statusState = .ticketFailed
+            }
+        }
+    }
+
+    /// Whether what stopped a watch may pass if it is asked again — nothing to reach, a way that
+    /// dropped, a server that failed or asks to wait — or is the answer to the person: no leave,
+    /// no credential, no such desktop. What the host knows of its own errors is asked first.
+    static func mayAskAgain(_ error: any Error, classified: ReadOnlyDesktopAgentsFlow.Problem?) -> Bool {
+        switch classified {
+        case .accessRemoved, .notSignedIn: return false
+        case .refused(let code, _): return !finalCodes.contains(code)
+        case .disconnected, .offline, .unexpected, nil: break
+        }
+        if let envelope = error as? ApiErrorEnvelope {
+            return !finalCodes.contains(envelope.code)
+        }
+        if let refused = error as? ReadOnlyRFBError {
+            switch refused.code {
+            case "ticket_request_failed":
+                return refused.status != 401 && refused.status != 403 && refused.status != 404
+            case "control_ticket_refused", "invalid_view_ticket", "invalid_agent_id":
+                return false
+            default:
+                return true
+            }
+        }
+        return true
+    }
+
+    /// The server's codes that are its answer to the person, not a passing thing.
+    static let finalCodes: Set<String> = [
+        "api-credential-needed", "api-credential-invalid", "api-credential-expired", "access-removed",
+        "api-scope-needed", "device-credential-needed", "api-not-found", "desktop-control-refused",
+    ]
+
+    /// A watch that dropped is asked again a few times, waiting longer before each. When the
+    /// tries are spent, what became of it is said, and the person's Watch is the way back.
+    private func askAgain(_ generation: Int, or status: Status) {
+        guard tries < Self.reconnectTries, Self.reconnectWaits.indices.contains(tries) else {
+            tries = 0
+            reconnecting = nil
+            snapshot = nil
+            statusState = status
+            return
+        }
+        tries += 1
+        let wait = Self.reconnectWaits[tries - 1]
+        statusState = .reconnecting(attempt: tries, tries: Self.reconnectTries)
+        reconnecting?.cancel()
+        reconnecting = Task { [weak self] in
+            guard let self else { return }
+            do { try await self.reconnectWait(wait) } catch { return }
+            // Stopped meanwhile — the person disconnected, or asked on their own.
+            guard !Task.isCancelled, self.watchGeneration == generation else { return }
+            // The asking-again is made: it is a watch now, not a wait.
+            self.reconnecting = nil
+            await self.watch(generation)
         }
     }
 
@@ -281,6 +386,9 @@ public final class ReadOnlyDesktopViewerModel {
     public func disconnect() async {
         watchGeneration &+= 1
         let disconnectGeneration = watchGeneration
+        reconnecting?.cancel()
+        reconnecting = nil
+        tries = 0
         isConnecting = false
         watchingAgentID = nil
         connectionTask?.cancel()
@@ -297,14 +405,14 @@ public final class ReadOnlyDesktopViewerModel {
         }
     }
 
+    /// The stream ended or failed under a watch still the person's: asked again.
     private func readerDidFinish(_ generation: Int, status: Status) {
         guard generation == watchGeneration else { return }
         reader = nil
         session = nil
         watchingAgentID = nil
         isConnecting = false
-        snapshot = nil
-        statusState = status
+        askAgain(generation, or: status)
     }
 
     fileprivate static func previewModel() -> ReadOnlyDesktopViewerModel {
@@ -345,17 +453,22 @@ public struct ReadOnlyDesktopViewerScreen: View {
 
     /// - Parameter clipboard: the flow behind the two actions under the picture, with its copy;
     ///   without one the picture has no actions.
+    /// - Parameter classifyError: what the host knows of its own errors, for whether a ticket that
+    ///   was not to be had is asked again (`ReadOnlyDesktopViewerModel.mayAskAgain`).
     public init(
         client: ReadOnlyDesktopClient,
         agents: [ReadOnlyDesktopAgent],
         copy: ReadOnlyDesktopViewerCopy = .english,
         clipboard: DesktopClipboardFlow? = nil,
-        clipboardCopy: DesktopClipboardCopy = .english
+        clipboardCopy: DesktopClipboardCopy = .english,
+        classifyError: @escaping @Sendable (Error) -> ReadOnlyDesktopAgentsFlow.Problem? = { _ in nil }
     ) {
         self.agents = agents
         self.copy = copy
         self.clipboard = clipboard.map { (flow: $0, copy: clipboardCopy) }
-        _model = State(initialValue: ReadOnlyDesktopViewerModel(client: client, agents: agents))
+        _model = State(
+            initialValue: ReadOnlyDesktopViewerModel(client: client, agents: agents, classifyError: classifyError)
+        )
     }
 
     public static var demoFixture: ReadOnlyDesktopViewerScreen {

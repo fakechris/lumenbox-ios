@@ -415,20 +415,20 @@ struct ReadOnlyDesktopTests {
         #expect(await stream.closeCount() == 1)
     }
 
-    @Test("Viewer clears the ended frame and reconnects after EOF")
+    @Test("Viewer asks again after EOF: the last frame stays, a new ticket is asked for after the wait, and a frame starts the tries again")
     @MainActor
-    func viewerClearsAndReconnectsAfterEOF() async {
-        await verifyViewerClearsAndReconnects(afterError: false)
+    func viewerAsksAgainAfterEOF() async {
+        await verifyViewerAsksAgain(afterError: false)
     }
 
-    @Test("Viewer clears the failed frame and reconnects after an error")
+    @Test("Viewer asks again after the stream fails, the same way")
     @MainActor
-    func viewerClearsAndReconnectsAfterError() async {
-        await verifyViewerClearsAndReconnects(afterError: true)
+    func viewerAsksAgainAfterError() async {
+        await verifyViewerAsksAgain(afterError: true)
     }
 
     @MainActor
-    private func verifyViewerClearsAndReconnects(afterError: Bool) async {
+    private func verifyViewerAsksAgain(afterError: Bool) async {
         let firstStream = ControlledDesktopByteStream()
         let reconnectStream = ControlledDesktopByteStream()
         let transport = RecordingTransport(response: TransportResponse(statusCode: 200, body: ticketJSON()))
@@ -438,7 +438,9 @@ struct ReadOnlyDesktopTests {
             route: .organization(origin: URL(string: "https://example.test")!),
             streamOpener: opener
         )
+        let waits = HeldWaits()
         let model = ReadOnlyDesktopViewerModel(client: client, agents: [ReadOnlyDesktopAgent(id: "online", name: "Online")])
+        model.reconnectWait = { _ in await waits.hold() }
 
         #expect(!model.canRefresh)
         await model.startWatching()
@@ -458,29 +460,186 @@ struct ReadOnlyDesktopTests {
         } else {
             await firstStream.finish()
         }
-        for _ in 0..<100 where model.snapshot != nil || model.canDisconnect {
+        // Dropped: asked again on its own — the first try of a few — and the last frame stays
+        // meanwhile; nothing is asked for until the wait is over.
+        for _ in 0..<100 where model.statusState != .reconnecting(attempt: 1, tries: ReadOnlyDesktopViewerModel.reconnectTries) {
             try? await Task.sleep(for: .milliseconds(5))
         }
-        #expect(model.snapshot == nil)
-        #expect(!model.canRefresh)
-        #expect(!model.canDisconnect)
-        #expect(model.status.contains("Select Watch to reconnect."))
+        #expect(model.statusState == .reconnecting(attempt: 1, tries: ReadOnlyDesktopViewerModel.reconnectTries))
+        #expect(model.isReconnecting && model.canDisconnect)
+        #expect(model.snapshot?.desktopName == "First connection")
+        #expect(!model.canRefresh && !model.isWatching)
+        await waits.waitForHolds(1)
+        #expect(transport.requests.count == 1)
         await model.requestFullRefresh()
         #expect(!model.canRefresh)
 
-        await model.startWatching()
+        // The wait over: a new ticket, a new stream; a frame from it starts the tries again.
+        await waits.release()
         await reconnectStream.waitUntilReceiving()
         #expect(transport.requests.count == 2)
-        #expect(model.snapshot == nil)
+        // The last frame is still the one shown, and the new session can be asked to refresh it.
+        #expect(model.snapshot?.desktopName == "First connection")
         #expect(model.canDisconnect)
-        #expect(!model.canRefresh)
+        #expect(model.canRefresh)
+        #expect(!model.isReconnecting)
         await reconnectStream.emit(frameUpdate(name: "Reconnected"))
         await reconnectStream.waitUntilReceiving()
         for _ in 0..<100 where model.snapshot?.desktopName != "Reconnected" {
             try? await Task.sleep(for: .milliseconds(5))
         }
         #expect(model.snapshot?.desktopName == "Reconnected")
-        #expect(model.canRefresh)
+        #expect(model.canRefresh && model.isWatching && !model.isReconnecting)
+        #expect(model.status.contains("Watching"))
+    }
+
+    @Test("Viewer gives up after its tries: what became of the watch is said, and Watch is the way back")
+    @MainActor
+    func viewerGivesUpAfterTries() async {
+        // The ticket is not to be had: the server fails, each time it is asked.
+        let transport = RecordingTransport(response: TransportResponse(statusCode: 500, body: Data()))
+        let client = ReadOnlyDesktopClient(
+            transport: transport,
+            route: .organization(origin: URL(string: "https://example.test")!),
+            streamOpener: QueueDesktopStreamOpener(streams: [])
+        )
+        let model = ReadOnlyDesktopViewerModel(client: client, agents: [ReadOnlyDesktopAgent(id: "online", name: "Online")])
+        model.reconnectWait = { _ in }
+
+        await model.startWatching()
+        for _ in 0..<2000 where model.statusState != .ticketFailed || model.isReconnecting {
+            try? await Task.sleep(for: .milliseconds(2))
+        }
+
+        #expect(model.statusState == .ticketFailed)
+        #expect(!model.isReconnecting && !model.canDisconnect)
+        // The person's own ask, and one for each try after it.
+        #expect(transport.requests.count == ReadOnlyDesktopViewerModel.reconnectTries + 1)
+        #expect(model.snapshot == nil)
+    }
+
+    @Test("A stream that ends before any frame is a try too: a watch that never stood does not start the tries again")
+    @MainActor
+    func viewerCountsStreamsWithoutFrames() async {
+        let ending = (0..<(ReadOnlyDesktopViewerModel.reconnectTries + 1)).map { _ in RecordingByteStream() }
+        let transport = RecordingTransport(response: TransportResponse(statusCode: 200, body: ticketJSON()))
+        let client = ReadOnlyDesktopClient(
+            transport: transport,
+            route: .organization(origin: URL(string: "https://example.test")!),
+            streamOpener: QueueDesktopStreamOpener(streams: ending)
+        )
+        let model = ReadOnlyDesktopViewerModel(client: client, agents: [ReadOnlyDesktopAgent(id: "online", name: "Online")])
+        model.reconnectWait = { _ in }
+
+        await model.startWatching()
+        for _ in 0..<2000 where model.statusState != .streamEnded || model.isReconnecting {
+            try? await Task.sleep(for: .milliseconds(2))
+        }
+
+        #expect(model.statusState == .streamEnded)
+        #expect(!model.isReconnecting)
+        #expect(transport.requests.count == ReadOnlyDesktopViewerModel.reconnectTries + 1)
+    }
+
+    @Test("A refusal is the answer to the person, not a passing thing: not asked again")
+    @MainActor
+    func viewerDoesNotAskAgainAfterRefusal() async {
+        for status in [401, 403, 404] {
+            let transport = RecordingTransport(response: TransportResponse(statusCode: status, body: Data()))
+            let client = ReadOnlyDesktopClient(
+                transport: transport,
+                route: .organization(origin: URL(string: "https://example.test")!),
+                streamOpener: QueueDesktopStreamOpener(streams: [])
+            )
+            let model = ReadOnlyDesktopViewerModel(client: client, agents: [ReadOnlyDesktopAgent(id: "online", name: "Online")])
+            model.reconnectWait = { _ in Issue.record("asked to wait for an asking-again after a refusal") }
+
+            await model.startWatching()
+
+            #expect(model.statusState == .ticketFailed)
+            #expect(!model.isReconnecting && !model.canDisconnect)
+            #expect(transport.requests.count == 1)
+        }
+    }
+
+    @Test("The host's word on its own error stands: no sign-in, access removed and a final refusal are not asked again; a passing one is")
+    @MainActor
+    func viewerHeedsTheHost() async throws {
+        let offline = URLError(.notConnectedToInternet)
+        #expect(!ReadOnlyDesktopViewerModel.mayAskAgain(offline, classified: .notSignedIn))
+        #expect(!ReadOnlyDesktopViewerModel.mayAskAgain(offline, classified: .accessRemoved))
+        #expect(!ReadOnlyDesktopViewerModel.mayAskAgain(offline, classified: .refused(code: "api-scope-needed", message: "")))
+        #expect(ReadOnlyDesktopViewerModel.mayAskAgain(offline, classified: .refused(code: "api-rate-limited", message: "")))
+        #expect(ReadOnlyDesktopViewerModel.mayAskAgain(offline, classified: .disconnected))
+        #expect(ReadOnlyDesktopViewerModel.mayAskAgain(offline, classified: nil))
+        func envelope(_ code: String) throws -> ApiErrorEnvelope {
+            try JSONDecoder().decode(ApiErrorEnvelope.self, from: Data(#"{"code":"\#(code)","error":"none","requestId":"r-1"}"#.utf8))
+        }
+        let unavailable = try envelope("desktop-unavailable")
+        let failedServer = try envelope("api-internal")
+        let controlRefused = try envelope("desktop-control-refused")
+        let noScope = try envelope("api-scope-needed")
+        #expect(ReadOnlyDesktopViewerModel.mayAskAgain(unavailable, classified: nil))
+        #expect(ReadOnlyDesktopViewerModel.mayAskAgain(failedServer, classified: nil))
+        #expect(!ReadOnlyDesktopViewerModel.mayAskAgain(controlRefused, classified: nil))
+        #expect(!ReadOnlyDesktopViewerModel.mayAskAgain(noScope, classified: nil))
+        #expect(!ReadOnlyDesktopViewerModel.mayAskAgain(ReadOnlyRFBError("invalid_view_ticket", "No"), classified: nil))
+        #expect(ReadOnlyDesktopViewerModel.mayAskAgain(ReadOnlyRFBError("ticket_request_failed", "No", status: 503), classified: nil))
+        #expect(!ReadOnlyDesktopViewerModel.mayAskAgain(ReadOnlyRFBError("ticket_request_failed", "No", status: 403), classified: nil))
+        // What an error is does not turn on the status it came with.
+        #expect(ReadOnlyRFBError("ticket_request_failed", "No", status: 503) == ReadOnlyRFBError("ticket_request_failed", "No"))
+
+        // Through the model: the server's answer passes, but the host says the person is not
+        // signed in — said at once, and not asked again.
+        let transport = RecordingTransport(response: TransportResponse(statusCode: 503, body: Data()))
+        let client = ReadOnlyDesktopClient(
+            transport: transport,
+            route: .organization(origin: URL(string: "https://example.test")!),
+            streamOpener: QueueDesktopStreamOpener(streams: [])
+        )
+        let model = ReadOnlyDesktopViewerModel(
+            client: client, agents: [ReadOnlyDesktopAgent(id: "online", name: "Online")], classifyError: { _ in .notSignedIn }
+        )
+        model.reconnectWait = { _ in Issue.record("asked to wait for an asking-again") }
+        await model.startWatching()
+
+        #expect(model.statusState == .ticketFailed)
+        #expect(!model.isReconnecting)
+        #expect(transport.requests.count == 1)
+    }
+
+    @Test("The person's Disconnect during the wait stops the asking-again: nothing more is asked for")
+    @MainActor
+    func viewerStopsAskingAgainWhenDisconnected() async {
+        let firstStream = ControlledDesktopByteStream()
+        let transport = RecordingTransport(response: TransportResponse(statusCode: 200, body: ticketJSON()))
+        let client = ReadOnlyDesktopClient(
+            transport: transport,
+            route: .organization(origin: URL(string: "https://example.test")!),
+            streamOpener: QueueDesktopStreamOpener(streams: [firstStream])
+        )
+        let waits = HeldWaits()
+        let model = ReadOnlyDesktopViewerModel(client: client, agents: [ReadOnlyDesktopAgent(id: "online", name: "Online")])
+        model.reconnectWait = { _ in await waits.hold() }
+
+        await model.startWatching()
+        await firstStream.waitUntilReceiving()
+        await firstStream.finish()
+        for _ in 0..<100 where model.statusState != .reconnecting(attempt: 1, tries: ReadOnlyDesktopViewerModel.reconnectTries) {
+            try? await Task.sleep(for: .milliseconds(5))
+        }
+        #expect(model.isReconnecting)
+
+        await model.disconnect()
+
+        #expect(model.statusState == .disconnected)
+        #expect(!model.isReconnecting && !model.canDisconnect)
+        #expect(model.snapshot == nil)
+        // The wait let go afterwards: a stopped asking-again asks for nothing.
+        await waits.release()
+        for _ in 0..<200 { await Task.yield() }
+        #expect(transport.requests.count == 1)
+        #expect(model.statusState == .disconnected)
     }
 
     @Test("Agents flow loads paginated /api/v1/agents, filters desktop-capable agents, and guards cursor loops")
@@ -837,6 +996,35 @@ private actor QueueDesktopStreamOpener: ReadOnlyDesktopStreamOpening {
     func open(ticket: DesktopTicket, route: ReadOnlyDesktopRoute) async throws -> any ReadOnlyDesktopByteStream {
         guard !streams.isEmpty else { throw ControlledDesktopStreamError.failed }
         return streams.removeFirst()
+    }
+}
+
+/// Holds every wait a viewer makes before asking again, until the test opens it.
+private actor HeldWaits {
+    private var held: [CheckedContinuation<Void, Never>] = []
+    private var arrivalWaiters: [CheckedContinuation<Void, Never>] = []
+    private var opened = false
+    private var came = 0
+
+    func hold() async {
+        came += 1
+        arrivalWaiters.forEach { $0.resume() }
+        arrivalWaiters.removeAll()
+        if opened { return }
+        await withCheckedContinuation { held.append($0) }
+    }
+
+    /// Waits until `count` waits have come to be held.
+    func waitForHolds(_ count: Int) async {
+        if came >= count { return }
+        await withCheckedContinuation { arrivalWaiters.append($0) }
+    }
+
+    /// Opens it: every wait held now, and every one after, is over at once.
+    func release() {
+        opened = true
+        held.forEach { $0.resume() }
+        held = []
     }
 }
 

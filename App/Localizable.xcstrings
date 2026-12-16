@@ -8357,6 +8357,17 @@
           }
         }
       }
+    },
+    "Desktop stream dropped. Connecting again · try %lld of %lld.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "桌面画面断开了。正在重新连接（第 %lld 次，共 %lld 次）。"
+          }
+        }
+      }
     }
   },
   "version": "1.0"

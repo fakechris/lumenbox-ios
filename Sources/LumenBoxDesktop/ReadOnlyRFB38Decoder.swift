@@ -74,15 +74,22 @@ public struct RFBDecoderOutput: Sendable, Equatable {
     }
 }
 
-public struct ReadOnlyRFBError: Error, Sendable, Equatable, LocalizedError {
+public struct ReadOnlyRFBError: Error, Sendable, LocalizedError {
     public let code: String
     public let message: String
+    /// The HTTP status it came with, when it came with one: said, and not part of what it is.
+    public let status: Int?
 
     public var errorDescription: String? { message }
 
-    public init(_ code: String, _ message: String) {
+    public init(_ code: String, _ message: String, status: Int? = nil) {
         self.code = code
         self.message = message
+        self.status = status
+    }
+
+    public static func == (lhs: ReadOnlyRFBError, rhs: ReadOnlyRFBError) -> Bool {
+        lhs.code == rhs.code && lhs.message == rhs.message
     }
 }
 
