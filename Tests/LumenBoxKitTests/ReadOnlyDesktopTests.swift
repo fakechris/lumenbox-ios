@@ -572,6 +572,13 @@ struct ReadOnlyDesktopTests {
         #expect(!ReadOnlyDesktopViewerModel.mayAskAgain(offline, classified: .accessRemoved))
         #expect(!ReadOnlyDesktopViewerModel.mayAskAgain(offline, classified: .refused(code: "api-scope-needed", message: "")))
         #expect(ReadOnlyDesktopViewerModel.mayAskAgain(offline, classified: .refused(code: "api-rate-limited", message: "")))
+        // The host's own word: a refusal of its own is final even under a code that is not one of
+        // the server's — a refresh answered 403 with nothing said. A bare 429 or 5xx may pass.
+        #expect(!ReadOnlyDesktopViewerModel.mayAskAgain(offline, classified: .refused(code: "http-403", message: "")))
+        #expect(!ReadOnlyDesktopViewerModel.mayAskAgain(offline, classified: .refused(code: "http-404", message: "")))
+        #expect(!ReadOnlyDesktopViewerModel.mayAskAgain(offline, classified: .refused(code: "api-role-needed", message: "")))
+        #expect(ReadOnlyDesktopViewerModel.mayAskAgain(offline, classified: .refused(code: "http-429", message: "")))
+        #expect(ReadOnlyDesktopViewerModel.mayAskAgain(offline, classified: .refused(code: "http-503", message: "")))
         #expect(ReadOnlyDesktopViewerModel.mayAskAgain(offline, classified: .disconnected))
         #expect(ReadOnlyDesktopViewerModel.mayAskAgain(offline, classified: nil))
         func envelope(_ code: String) throws -> ApiErrorEnvelope {
@@ -595,23 +602,30 @@ struct ReadOnlyDesktopTests {
         // What an error is does not turn on the status it came with.
         #expect(ReadOnlyRFBError("ticket_request_failed", "No", status: 503) == ReadOnlyRFBError("ticket_request_failed", "No"))
 
-        // Through the model: the server's answer passes, but the host says the person is not
-        // signed in — said at once, and not asked again.
-        let transport = RecordingTransport(response: TransportResponse(statusCode: 503, body: Data()))
-        let client = ReadOnlyDesktopClient(
-            transport: transport,
-            route: .organization(origin: URL(string: "https://example.test")!),
-            streamOpener: QueueDesktopStreamOpener(streams: [])
-        )
-        let model = ReadOnlyDesktopViewerModel(
-            client: client, agents: [ReadOnlyDesktopAgent(id: "online", name: "Online")], classifyError: { _ in .notSignedIn }
-        )
-        model.reconnectWait = { _ in Issue.record("asked to wait for an asking-again") }
-        await model.startWatching()
+        // Through the model: the server's answer passes (503), but the host's word is the person's
+        // answer — not signed in, or a refusal of its own — said at once, and not asked again.
+        let answers: [ReadOnlyDesktopAgentsFlow.Problem] = [
+            .notSignedIn,
+            .refused(code: "http-403", message: ""),
+            .refused(code: "api-role-needed", message: ""),
+        ]
+        for answer in answers {
+            let transport = RecordingTransport(response: TransportResponse(statusCode: 503, body: Data()))
+            let client = ReadOnlyDesktopClient(
+                transport: transport,
+                route: .organization(origin: URL(string: "https://example.test")!),
+                streamOpener: QueueDesktopStreamOpener(streams: [])
+            )
+            let model = ReadOnlyDesktopViewerModel(
+                client: client, agents: [ReadOnlyDesktopAgent(id: "online", name: "Online")], classifyError: { _ in answer }
+            )
+            model.reconnectWait = { _ in Issue.record("asked to wait for an asking-again") }
+            await model.startWatching()
 
-        #expect(model.statusState == .ticketFailed)
-        #expect(!model.isReconnecting)
-        #expect(transport.requests.count == 1)
+            #expect(model.statusState == .ticketFailed)
+            #expect(!model.isReconnecting)
+            #expect(transport.requests.count == 1)
+        }
     }
 
     @Test("The person's Disconnect during the wait stops the asking-again: nothing more is asked for")

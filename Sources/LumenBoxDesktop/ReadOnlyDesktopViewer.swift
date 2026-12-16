@@ -326,15 +326,16 @@ public final class ReadOnlyDesktopViewerModel {
     /// Whether what stopped a watch may pass if it is asked again — nothing to reach, a way that
     /// dropped, a server that failed or asks to wait — or is the answer to the person: no leave,
     /// no credential, no such desktop, a security handshake the server refuses. What the host
-    /// knows of its own errors is asked first.
+    /// knows of its own errors is asked first: a refusal of its own is the person's answer even
+    /// when its code is not one of the server's — a refresh answered `403` with nothing said.
     static func mayAskAgain(_ error: any Error, classified: ReadOnlyDesktopAgentsFlow.Problem?) -> Bool {
         switch classified {
         case .accessRemoved, .notSignedIn: return false
-        case .refused(let code, _): return !finalCodes.contains(code)
+        case .refused(let code, _): return Self.mayPass(code)
         case .disconnected, .offline, .unexpected, nil: break
         }
         if let envelope = error as? ApiErrorEnvelope {
-            return !finalCodes.contains(envelope.code)
+            return Self.mayPass(envelope.code)
         }
         if let refused = error as? ReadOnlyRFBError {
             switch refused.code {
@@ -353,11 +354,22 @@ public final class ReadOnlyDesktopViewerModel {
         return true
     }
 
-    /// The server's codes that are its answer to the person, not a passing thing.
-    static let finalCodes: Set<String> = [
-        "api-credential-needed", "api-credential-invalid", "api-credential-expired", "access-removed",
-        "api-scope-needed", "device-credential-needed", "api-not-found", "desktop-control-refused",
+    /// The server's codes that say "not now" rather than "no" (`errors.ts`: every `429` and `5xx`
+    /// it answers with, and a desktop that has nothing to watch *now*). A refusal under any other
+    /// code is the answer to the person.
+    static let passingCodes: Set<String> = [
+        "api-rate-limited", "sign-in-limited", "api-internal", "admin-ledger-failed", "box-not-running",
+        "desktop-clipboard-failed", "desktop-unavailable",
     ]
+
+    /// Whether a refusal's code says the thing may pass: one of the server's own, or a bare status
+    /// the host read off an answer that said nothing else — `http-429`, `http-5xx`.
+    static func mayPass(_ code: String) -> Bool {
+        if passingCodes.contains(code) { return true }
+        guard code.hasPrefix("http-") else { return false }
+        guard let status = Int(code.dropFirst("http-".count)) else { return false }
+        return status == 429 || (500...599).contains(status)
+    }
 
     /// A watch that dropped is asked again a few times, waiting longer before each. When the
     /// tries are spent, what became of it is said, and the person's Watch is the way back.
