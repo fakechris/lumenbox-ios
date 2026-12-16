@@ -1,8 +1,8 @@
 import Foundation
 
 /// A link on the way of a banner to this phone (`INV-2701`), in its order: from the system's leave
-/// down to the installation being reachable. The links the server owns — its last decision, a
-/// test notification it sends — are not among them: they wait for the server.
+/// down to the installation being reachable. The links the server owns — what became of its
+/// recent wakes, a test wake — are not among them: `PushDiagnosticsFlow` reads them from it.
 public enum NotificationLink: String, CaseIterable, Codable, Sendable {
     /// The system's leave to show notifications.
     case permission
