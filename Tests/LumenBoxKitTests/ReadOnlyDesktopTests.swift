@@ -467,6 +467,8 @@ struct ReadOnlyDesktopTests {
         }
         #expect(model.statusState == .reconnecting(attempt: 1, tries: ReadOnlyDesktopViewerModel.reconnectTries))
         #expect(model.isReconnecting && model.canDisconnect)
+        // Still the one watched: its going is seen, and another chosen ends the wait.
+        #expect(model.watchingAgentID == "online")
         #expect(model.snapshot?.desktopName == "First connection")
         #expect(!model.canRefresh && !model.isWatching)
         await waits.waitForHolds(1)
@@ -584,6 +586,10 @@ struct ReadOnlyDesktopTests {
         #expect(!ReadOnlyDesktopViewerModel.mayAskAgain(controlRefused, classified: nil))
         #expect(!ReadOnlyDesktopViewerModel.mayAskAgain(noScope, classified: nil))
         #expect(!ReadOnlyDesktopViewerModel.mayAskAgain(ReadOnlyRFBError("invalid_view_ticket", "No"), classified: nil))
+        #expect(!ReadOnlyDesktopViewerModel.mayAskAgain(ReadOnlyRFBError("security_failed", "No"), classified: nil))
+        #expect(!ReadOnlyDesktopViewerModel.mayAskAgain(ReadOnlyRFBError("unsupported_security_type", "No"), classified: nil))
+        #expect(!ReadOnlyDesktopViewerModel.mayAskAgain(ReadOnlyRFBError("security_result_failed", "No"), classified: nil))
+        #expect(ReadOnlyDesktopViewerModel.mayAskAgain(ReadOnlyRFBError("frame_too_large", "Passes"), classified: nil))
         #expect(ReadOnlyDesktopViewerModel.mayAskAgain(ReadOnlyRFBError("ticket_request_failed", "No", status: 503), classified: nil))
         #expect(!ReadOnlyDesktopViewerModel.mayAskAgain(ReadOnlyRFBError("ticket_request_failed", "No", status: 403), classified: nil))
         // What an error is does not turn on the status it came with.
@@ -640,6 +646,133 @@ struct ReadOnlyDesktopTests {
         for _ in 0..<200 { await Task.yield() }
         #expect(transport.requests.count == 1)
         #expect(model.statusState == .disconnected)
+    }
+
+    @Test("Another desktop chosen while an asking-again waits: that watch is over — nothing is asked for the one chosen, and the frame goes")
+    @MainActor
+    func viewerEndsAsksAgainWhenAnotherDesktopIsChosen() async {
+        let firstStream = ControlledDesktopByteStream()
+        let secondStream = ControlledDesktopByteStream()
+        let transport = RecordingTransport(response: TransportResponse(statusCode: 200, body: ticketJSON()))
+        let client = ReadOnlyDesktopClient(
+            transport: transport,
+            route: .organization(origin: URL(string: "https://example.test")!),
+            streamOpener: QueueDesktopStreamOpener(streams: [firstStream, secondStream])
+        )
+        let waits = HeldWaits()
+        let model = ReadOnlyDesktopViewerModel(
+            client: client,
+            agents: [ReadOnlyDesktopAgent(id: "ada", name: "Ada"), ReadOnlyDesktopAgent(id: "grace", name: "Grace")]
+        )
+        model.reconnectWait = { _ in await waits.hold() }
+
+        #expect(model.selectedAgentID == "ada")
+        await model.startWatching()
+        await firstStream.waitUntilReceiving()
+        await firstStream.emit(frameUpdate(name: "Ada's desktop"))
+        await firstStream.waitUntilReceiving()
+        for _ in 0..<100 where model.snapshot == nil {
+            try? await Task.sleep(for: .milliseconds(5))
+        }
+        await firstStream.finish()
+        for _ in 0..<100 where model.statusState != .reconnecting(attempt: 1, tries: ReadOnlyDesktopViewerModel.reconnectTries) {
+            try? await Task.sleep(for: .milliseconds(5))
+        }
+        #expect(model.isReconnecting && model.watchingAgentID == "ada")
+
+        model.selectedAgentID = "grace"
+
+        #expect(!model.isReconnecting && !model.canDisconnect)
+        #expect(model.snapshot == nil)
+        #expect(model.statusState == .chooseDesktop)
+        #expect(model.watchingAgentID == nil)
+        // The wait let go afterwards: nothing is asked for Grace on Ada's behalf.
+        await waits.release()
+        for _ in 0..<200 { await Task.yield() }
+        #expect(transport.requests.count == 1)
+        #expect(model.statusState == .chooseDesktop)
+
+        // Grace's desktop is watched when the person asks for it, and by name.
+        await model.startWatching()
+        await secondStream.waitUntilReceiving()
+        #expect(transport.requests.last?.path == "/api/v1/desktops/grace/tickets")
+        #expect(model.watchingAgentID == "grace")
+    }
+
+    @Test("The watched desktop gone while an asking-again waits: the watch ends as a disconnect does, and the frame goes")
+    @MainActor
+    func viewerEndsAsksAgainWhenTheWatchedDesktopGoes() async {
+        // Another desktop left, and none left.
+        let cases: [([ReadOnlyDesktopAgent], ReadOnlyDesktopViewerModel.Status)] = [
+            ([ReadOnlyDesktopAgent(id: "grace", name: "Grace")], .disconnected),
+            ([], .noDesktopAvailable),
+        ]
+        for (left, status) in cases {
+            let firstStream = ControlledDesktopByteStream()
+            let transport = RecordingTransport(response: TransportResponse(statusCode: 200, body: ticketJSON()))
+            let client = ReadOnlyDesktopClient(
+                transport: transport,
+                route: .organization(origin: URL(string: "https://example.test")!),
+                streamOpener: QueueDesktopStreamOpener(streams: [firstStream])
+            )
+            let waits = HeldWaits()
+            let model = ReadOnlyDesktopViewerModel(
+                client: client,
+                agents: [ReadOnlyDesktopAgent(id: "ada", name: "Ada"), ReadOnlyDesktopAgent(id: "grace", name: "Grace")]
+            )
+            model.reconnectWait = { _ in await waits.hold() }
+
+            await model.startWatching()
+            await firstStream.waitUntilReceiving()
+            await firstStream.finish()
+            for _ in 0..<100 where model.statusState != .reconnecting(attempt: 1, tries: ReadOnlyDesktopViewerModel.reconnectTries) {
+                try? await Task.sleep(for: .milliseconds(5))
+            }
+            #expect(model.isReconnecting)
+
+            await model.updateAgents(left)
+
+            #expect(!model.isReconnecting && !model.canDisconnect)
+            #expect(model.snapshot == nil)
+            #expect(model.statusState == status)
+            #expect(model.selectedAgentID == left.first?.id && model.watchingAgentID == nil)
+            // The wait let go afterwards: nothing is asked for another on Ada's behalf.
+            await waits.release()
+            for _ in 0..<200 { await Task.yield() }
+            #expect(transport.requests.count == 1)
+            #expect(model.statusState == status)
+        }
+    }
+
+    @Test("A security handshake the server refuses is an answer, not a passing thing: the watch ends at once")
+    @MainActor
+    func viewerDoesNotAskAgainAfterASecurityRejection() async {
+        let stream = ControlledDesktopByteStream()
+        let transport = RecordingTransport(response: TransportResponse(statusCode: 200, body: ticketJSON()))
+        let client = ReadOnlyDesktopClient(
+            transport: transport,
+            route: .organization(origin: URL(string: "https://example.test")!),
+            streamOpener: QueueDesktopStreamOpener(streams: [stream])
+        )
+        let model = ReadOnlyDesktopViewerModel(client: client, agents: [ReadOnlyDesktopAgent(id: "ada", name: "Ada")])
+        model.reconnectWait = { _ in Issue.record("asked to wait for an asking-again after a security rejection") }
+
+        await model.startWatching()
+        await stream.waitUntilReceiving()
+        // The server's security handshake: no security offered, and why.
+        var refusal = Data("RFB 003.008\n".utf8)
+        refusal.append(contentsOf: [0, 0, 0, 0, 3])
+        refusal.append(contentsOf: Array("bad".utf8))
+        await stream.emit(refusal)
+        for _ in 0..<200 where model.statusState != .streamFailed {
+            try? await Task.sleep(for: .milliseconds(2))
+        }
+
+        #expect(model.statusState == .streamFailed)
+        #expect(!model.isReconnecting && !model.canDisconnect)
+        #expect(model.snapshot == nil && model.watchingAgentID == nil)
+        // The person's ask only: no ticket for an asking-again.
+        #expect(transport.requests.count == 1)
     }
 
     @Test("Agents flow loads paginated /api/v1/agents, filters desktop-capable agents, and guards cursor loops")

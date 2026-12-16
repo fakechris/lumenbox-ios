@@ -74,7 +74,7 @@ public struct RFBDecoderOutput: Sendable, Equatable {
     }
 }
 
-public struct ReadOnlyRFBError: Error, Sendable, LocalizedError {
+public struct ReadOnlyRFBError: Error, Sendable, Equatable, LocalizedError {
     public let code: String
     public let message: String
     /// The HTTP status it came with, when it came with one: said, and not part of what it is.
