@@ -8160,17 +8160,6 @@
         }
       }
     },
-    "No wake since the server started.": {
-      "extractionState": "manual",
-      "localizations": {
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "服务器启动以来没有唤醒过这台设备。"
-          }
-        }
-      }
-    },
     "The server's push": {
       "extractionState": "manual",
       "localizations": {
@@ -8354,6 +8343,17 @@
           "stringUnit": {
             "state": "translated",
             "value": "发一条测试通知"
+          }
+        }
+      }
+    },
+    "No wake in the last seven days.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "最近七天没有唤醒过这台设备。"
           }
         }
       }

@@ -97,7 +97,9 @@ struct NotificationDeliveryScreen: View {
             }
         }
         .task(id: installation?.id) { await read() }
-        .task(id: installation?.id) {
+        // Keyed to the flow, not the installation: a replacement sign-in evicts the flow under the
+        // same installation, and the next one is read on its own.
+        .task(id: installation.map { ObjectIdentifier(model.pushDiagnostics(for: $0)) }) {
             if let installation { await model.pushDiagnostics(for: installation).load() }
         }
     }
@@ -119,7 +121,7 @@ struct NotificationDeliveryScreen: View {
                 wakeRow(wake)
             }
             if read.items.isEmpty {
-                Text("No wake since the server started.")
+                Text("No wake in the last seven days.")
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }
