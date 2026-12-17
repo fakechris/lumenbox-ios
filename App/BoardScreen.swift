@@ -491,6 +491,9 @@ struct WorkScreen: View {
         }
         .navigationTitle(emptied ? "" : shown.title)
         .navigationBarTitleDisplayMode(.inline)
+        .sheet(item: $preview) { file in
+            DeliverablePreviewSheet(file: file)
+        }
         .onChange(of: board.phase, initial: true) { _, phase in
             // What this page holds — the task, what was made for it, what happened to it — is not
             // the person's to see any more: the board is emptied, and the page goes with it.
@@ -573,9 +576,6 @@ struct WorkScreen: View {
         .task(id: shown.id) { await board.loadHistory(of: work.id) }
         .task(id: shown.id) { await readRuns() }
         .task(id: shown.topLevelId) { await readFamily() }
-        .sheet(item: $preview) { file in
-            DeliverablePreviewSheet(file: file)
-        }
         // A stop drops the task and cannot be taken back: confirmed first.
         .confirmationDialog("Stop this task?", isPresented: $confirmingStop, titleVisibility: .visible) {
             Button("Stop", role: .destructive) {

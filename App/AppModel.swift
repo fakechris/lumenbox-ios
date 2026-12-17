@@ -73,6 +73,10 @@ final class AppModel {
     /// installation and conversation, so one never shows in another (`ConversationDrafts`, `INV-2666`).
     let drafts = ConversationDrafts()
 
+#if DEBUG && targetEnvironment(simulator)
+    @ObservationIgnored var coreUITransport: CoreUITransport?
+#endif
+
     /// - Parameters:
     ///   - container: the App Group the app and its notification extension share; the refresh
     ///     lock and the installations' caches live there.
@@ -207,6 +211,15 @@ final class AppModel {
             ? PolicyBoundStepUpSigning(coordinator: stepUpCoordinator, policy: .personalDefault)
             : stepUpCoordinator
         let flow: InboxFlow
+#if DEBUG && targetEnvironment(simulator)
+        if let coreUITransport {
+            let fixtureInbox = InboxFlow(
+                connectionId: connection.id, store: store, transportProvider: { coreUITransport },
+                deviceId: { "studio-device" }, signer: signer
+            )
+            return remember(fixtureInbox, for: connection, key: key)
+        }
+#endif
         if connection.kind == .personalMac {
             flow = InboxFlow(
                 connectionId: connection.id,
@@ -229,6 +242,10 @@ final class AppModel {
                 signer: signer
             )
         }
+        return remember(flow, for: connection, key: key)
+    }
+
+    private func remember(_ flow: InboxFlow, for connection: InstallationConnection, key: String) -> InboxFlow {
         // The number what waits here comes to is the list of installations' too, from wherever the
         // list was read (`INV-2664`).
         let connectionId = connection.id
@@ -581,6 +598,9 @@ final class AppModel {
 
     /// The installation's `/api/v1` with its credential, for requests and streams alike.
     private func streamingTransport(for connection: InstallationConnection) -> @Sendable () async throws -> any StreamingTransport {
+#if DEBUG && targetEnvironment(simulator)
+        if let coreUITransport { return { coreUITransport } }
+#endif
         if connection.kind == .personalMac {
             return { @MainActor in PersonalSessionTransport(session: self.personal.session) }
         }

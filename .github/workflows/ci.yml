@@ -25,5 +25,8 @@ jobs:
         run: brew install xcodegen
       - name: Generate the Xcode project
         run: xcodegen generate
-      - name: Build the app for the simulator
-        run: xcodebuild -project LumenBox.xcodeproj -scheme LumenBox -destination 'generic/platform=iOS Simulator' build
+      - name: Run core UI tests on an iPhone simulator
+        run: |
+          device="$(xcrun simctl list devices available --json | jq -r '[.devices[][] | select(.name | startswith("iPhone"))] | last | .udid // empty')"
+          test -n "$device"
+          xcodebuild -project LumenBox.xcodeproj -scheme LumenBox -destination "id=$device" -parallel-testing-enabled NO test

@@ -110,6 +110,9 @@ final class PushNotificationDelegate: NSObject, UIApplicationDelegate, UNUserNot
                     options: [.alert, .sound, .badge]
                 )
                 if authorized {
+                    #if DEBUG && targetEnvironment(simulator)
+                    if CoreUIFixture.mode == "notification" { try await CoreUIFixture.scheduleNotification() }
+                    #endif
                     #if !targetEnvironment(simulator)
                     if !isPushFixture { application.registerForRemoteNotifications() }
                     #endif
@@ -250,6 +253,9 @@ final class PushNotificationDelegate: NSObject, UIApplicationDelegate, UNUserNot
     }
 
     private func registerCachedTokenAndSync() async {
+        #if DEBUG && targetEnvironment(simulator)
+        if CoreUIFixture.mode != nil { return }
+        #endif
         guard !isPushFixture else { return }
         _ = try? await gateway.retryCachedRegistration()
         await syncConnections()
@@ -357,6 +363,12 @@ final class PushNotificationDelegate: NSObject, UIApplicationDelegate, UNUserNot
     /// one before's, and opens nothing.
     func noteSessions(_ connections: [InstallationConnection], now: Date = Date()) {
         guard !isPushFixture else { return }
+        #if DEBUG && targetEnvironment(simulator)
+        if CoreUIFixture.mode != nil {
+            sessions.note(connections, now: now)
+            return
+        }
+        #endif
         var noted = sessions
         noted.note(connections, now: now)
         guard noted != sessions, let data = try? JSONEncoder().encode(noted) else { return }

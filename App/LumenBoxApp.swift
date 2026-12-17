@@ -24,7 +24,15 @@ struct LumenBoxApp: App {
         let arguments = ProcessInfo.processInfo.arguments
         let isFixture = arguments.contains(Self.organizationQrFixtureArgument)
             || arguments.contains(PushNotificationFixture.launchArgument)
+        #if targetEnvironment(simulator)
+        if let mode = CoreUIFixture.mode {
+            model = try? CoreUIFixture.model(for: mode)
+        } else {
+            model = isFixture ? nil : (try? AppModel())
+        }
+        #else
         model = isFixture ? nil : (try? AppModel())
+        #endif
         #else
         model = try? AppModel()
         #endif
@@ -525,6 +533,9 @@ struct MainTabsView: View {
     }
 
     private func updatePushConnections() async {
+        #if DEBUG && targetEnvironment(simulator)
+        if CoreUIFixture.mode != nil { return }
+        #endif
         var transports: [String: any APITransport] = [:]
         for connection in model.installations {
             switch connection.kind {
