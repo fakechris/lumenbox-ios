@@ -33,7 +33,9 @@ struct StartConversationScreen: View {
     }
 
     private var existingMain: Conversation? {
-        startedConversation ?? RosterPresentation.mainConversation(of: agent.id, in: list.conversations)
+        if let startedConversation { return startedConversation }
+        guard pending == nil else { return nil }
+        return RosterPresentation.mainConversation(of: agent.id, in: list.conversations)
     }
 
     private var canWrite: Bool {

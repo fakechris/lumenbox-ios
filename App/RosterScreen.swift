@@ -661,7 +661,7 @@ struct RosterScreen: View {
         .accessibilityValue(RosterStatusLine.text(row))
         .accessibilityIdentifier("roster.agent." + row.agent.id)
         return Group {
-            if let conversation = row.mainConversation {
+            if list?.pendingStart(for: row.agent.id) == nil, let conversation = row.mainConversation {
                 if regular {
                     // A tap chooses the line (`chosen`): the agent's own conversation stands
                     // beside the roster. The line already chosen, choosing it again tells the
