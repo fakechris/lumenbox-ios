@@ -95,6 +95,16 @@ public enum ConversationTimelineItem: Identifiable, Equatable, Sendable {
 /// Pure, deterministic transformer that turns raw `Message` history + echoes and live streaming
 /// state into noise-reduced timeline items (`INV-2281`).
 public enum ConversationTimeline {
+    public static func unrepresentedFiles(_ files: [String], attachments: [MessageAttachment]) -> [String] {
+        var counts: [String: Int] = [:]
+        for attachment in attachments { counts[attachment.name, default: 0] += 1 }
+        return files.filter { name in
+            guard counts[name, default: 0] > 0 else { return true }
+            counts[name, default: 0] -= 1
+            return false
+        }
+    }
+
     public struct ThinkingSplit: Equatable, Sendable {
         public let thoughts: [String]
         public let visibleText: String
@@ -210,7 +220,7 @@ public enum ConversationTimeline {
 
             case .known(.agent):
                 let rawText = message.text ?? ""
-                let hasFiles = !(message.files ?? []).isEmpty
+                let hasFiles = message.attachments?.isEmpty == false || message.files?.isEmpty == false
                 let split = splitThinking(from: rawText)
 
                 // The recorded steps and the reasoning go into the capsule above the answer.
@@ -257,7 +267,8 @@ public enum ConversationTimeline {
                         sentIds: message.sentIds,
                         card: message.card,
                         question: message.question,
-                        steps: nil
+                        steps: nil,
+                        attachments: message.attachments
                     )))
                 }
 
@@ -700,6 +711,7 @@ public enum ConversationSearch {
         if let from = message.from, from.localizedCaseInsensitiveContains(query) { return true }
         if let label = message.label, label.localizedCaseInsensitiveContains(query) { return true }
         if let files = message.files, files.contains(where: { $0.localizedCaseInsensitiveContains(query) }) { return true }
+        if let attachments = message.attachments, attachments.contains(where: { $0.name.localizedCaseInsensitiveContains(query) }) { return true }
         if let question = message.question {
             if question.question.localizedCaseInsensitiveContains(query) { return true }
             if let options = question.options, options.contains(where: { $0.localizedCaseInsensitiveContains(query) }) { return true }

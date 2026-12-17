@@ -8,7 +8,7 @@ import Testing
 /// The conversation's dock (`INV-2698`): what of an agent's waiting it holds and in what order,
 /// what its card offers, how paging and answering move from one to the next, the line an answer
 /// leaves, the height rules of the page, and what else the page stands on — the bar of the agent's
-/// unfinished work, the deliverable behind a file it sent, and the tasks its words name.
+/// unfinished work and the tasks its words name.
 @Suite("The conversation's dock", .timeLimit(.minutes(2)))
 @MainActor
 struct NeedDockTests {
@@ -452,26 +452,6 @@ struct NeedDockTests {
         #expect(AgentWork.isFinished(.known(.dropped)))
         #expect(!AgentWork.isFinished(.other("archived")))
         #expect(AgentWork.summary([card("t2", state: .done)]).isQuiet)
-    }
-
-    @Test("A file the agent sent opens as what a piece of work handed over under that name: this conversation's first, then the newest; a name nothing handed over is not opened from here")
-    func theFileBehindTheCard() {
-        let older = handed("dl-1", name: "notes.md", at: "2026-12-01T10:00:00Z")
-        let newer = handed("dl-2", name: "out/notes.md", at: "2026-12-03T10:00:00Z")
-        let here = handed("dl-3", name: "notes.md", at: "2026-11-01T10:00:00Z")
-        let work = [
-            card("t1", state: .done, deliverables: [older]),
-            card("t2", state: .done, deliverables: [newer]),
-            card("t3", state: .done, conversation: "c-main", deliverables: [here]),
-            card("t4", state: .done, conversation: "c-other", deliverables: [handed("dl-4", name: "report.pdf", at: "2026-12-02T10:00:00Z")]),
-        ]
-        #expect(AgentWork.handedOver(fileNamed: "notes.md", in: work, conversation: "c-main")?.id == "dl-3")
-        #expect(AgentWork.handedOver(fileNamed: "notes.md", in: work, conversation: "c-chat")?.id == "dl-2")
-        #expect(AgentWork.handedOver(fileNamed: "notes.md", in: work, conversation: nil)?.id == "dl-2")
-        #expect(AgentWork.handedOver(fileNamed: "report.pdf", in: work, conversation: "c-chat")?.id == "dl-4")
-        #expect(AgentWork.handedOver(fileNamed: "report.pdf", in: work, conversation: "c-main")?.id == "dl-4")
-        #expect(AgentWork.handedOver(fileNamed: "summary.md", in: work, conversation: "c-main") == nil)
-        #expect(AgentWork.handedOver(fileNamed: "report.pdf", in: [], conversation: "c-main") == nil)
     }
 
     @Test("A task is named in the words by its id as a whole word; inside a longer word it is not named, and an id that reads as a word is not looked for")

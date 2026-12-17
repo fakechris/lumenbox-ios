@@ -10,19 +10,22 @@ public struct TransportRequest: Sendable, Equatable {
     public var headers: [String: String]
     public let body: Data?
     public let idempotencyKey: String?
+    public let requiresCredential: Bool
 
     public init(
         method: String,
         path: String,
         headers: [String: String] = [:],
         body: Data? = nil,
-        idempotencyKey: String? = nil
+        idempotencyKey: String? = nil,
+        requiresCredential: Bool = true
     ) {
         self.method = method
         self.path = path
         self.headers = headers
         self.body = body
         self.idempotencyKey = idempotencyKey ?? (method.uppercased() == "POST" ? UUID().uuidString.lowercased() : nil)
+        self.requiresCredential = requiresCredential
     }
 }
 
@@ -197,7 +200,7 @@ public final class DirectHTTPSTransport: APITransport, StreamingTransport, @unch
         if let idem = request.idempotencyKey {
             urlRequest.setValue(idem, forHTTPHeaderField: "Idempotency-Key")
         }
-        if let token = lock.withLock({ accessTokenInMemory }) {
+        if request.requiresCredential, let token = lock.withLock({ accessTokenInMemory }) {
             urlRequest.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
         }
         return urlRequest

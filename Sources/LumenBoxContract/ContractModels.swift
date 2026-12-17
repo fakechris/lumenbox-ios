@@ -501,7 +501,8 @@ public struct Message: Codable, Sendable, Equatable, Identifiable {
         sentIds: [String]? = nil,
         card: MessageCard? = nil,
         question: MessageQuestion? = nil,
-        steps: [String]? = nil
+        steps: [String]? = nil,
+        attachments: [MessageAttachment]? = nil
     ) {
         self.id = id
         self.conversationId = conversationId
@@ -516,6 +517,35 @@ public struct Message: Codable, Sendable, Equatable, Identifiable {
         self.card = card
         self.question = question
         self.steps = steps
+        self.attachments = attachments
+    }
+
+    public init(from decoder: any Decoder) throws {
+        let fields = try decoder.container(keyedBy: CodingKeys.self)
+        id = try fields.decode(String.self, forKey: .id)
+        conversationId = try fields.decode(String.self, forKey: .conversationId)
+        kind = try fields.decode(OpenEnum<Kind>.self, forKey: .kind)
+        at = try fields.decodeIfPresent(String.self, forKey: .at)
+        text = try fields.decodeIfPresent(String.self, forKey: .text)
+        from = try fields.decodeIfPresent(String.self, forKey: .from)
+        aside = try fields.decodeIfPresent(Bool.self, forKey: .aside)
+        label = try fields.decodeIfPresent(String.self, forKey: .label)
+        files = try fields.decodeIfPresent([String].self, forKey: .files)
+        sentIds = try fields.decodeIfPresent([String].self, forKey: .sentIds)
+        card = try? fields.decodeIfPresent(MessageCard.self, forKey: .card)
+        question = try fields.decodeIfPresent(MessageQuestion.self, forKey: .question)
+        steps = try fields.decodeIfPresent([String].self, forKey: .steps)
+        routineId = try fields.decodeIfPresent(String.self, forKey: .routineId)
+        if var items = try? fields.nestedUnkeyedContainer(forKey: .attachments) {
+            var cards: [MessageAttachment] = []
+            while !items.isAtEnd {
+                let item = try items.superDecoder()
+                if let card = try? MessageAttachment(from: item) {
+                    cards.append(card)
+                }
+            }
+            attachments = cards
+        }
     }
 }
 

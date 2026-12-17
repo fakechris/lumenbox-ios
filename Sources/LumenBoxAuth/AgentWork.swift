@@ -36,36 +36,20 @@ public enum AgentWork {
         return Summary(underway: open.count, waiting: open.filter(\.waitsOnMe).count)
     }
 
-    /// The deliverable a file the agent sent in a conversation is, by its name: a message carries
-    /// the name alone (`Message.files`), and what a phone may open of a file is what a piece of
-    /// work handed over (`GET /deliverables/{id}`). The work asked in this conversation's own comes
-    /// first, then the newest; a file nothing handed over under that name cannot be opened from
-    /// here, and is nil.
-    public static func handedOver(fileNamed name: String, in work: [Work], conversation: String?) -> DeliverableRef? {
-        guard let wanted = lastNameComponent(of: name), !wanted.isEmpty else { return nil }
-        var best: (ref: DeliverableRef, here: Bool, at: Date)?
-        for card in work {
-            let here = conversation != nil && card.conversationId == conversation
-            for ref in card.deliverables ?? [] {
-                guard lastNameComponent(of: ref.name) == wanted else { continue }
-                let at = APITime.parse(ref.at) ?? .distantPast
-                // This conversation's before any other's; among equals the newest.
-                let better = best.map { kept in (here && !kept.here) || (here == kept.here && at > kept.at) } ?? true
-                if better { best = (ref, here, at) }
-            }
-        }
-        return best?.ref
-    }
-
     /// Whether a file a card stands for is shown as itself, not as an icon with its name: an image
     /// by its extension, and small enough to draw in the stream. Anything else is a card; an
     /// image over the limit is a card too — it still opens whole (`QuickLook`).
     public static let inlineImageAtMostBytes: Int64 = 5 * 1_024 * 1_024
 
+    public static func showsInline(_ attachment: MessageAttachment) -> Bool {
+        guard attachment.unavailable != true else { return false }
+        return showsInline(name: attachment.name, sizeBytes: attachment.sizeBytes)
+    }
+
     public static func showsInline(name: String, sizeBytes: Int64?) -> Bool {
         let ext = (name as NSString).pathExtension.lowercased()
         guard ["png", "jpg", "jpeg", "gif", "webp", "heic", "heif"].contains(ext) else { return false }
-        return sizeBytes.map { $0 <= inlineImageAtMostBytes } ?? false
+        return sizeBytes.map { (0...inlineImageAtMostBytes).contains($0) } ?? false
     }
 
     /// A task named in the words, and where.
@@ -191,9 +175,5 @@ public enum AgentWork {
     /// Letters alone, and shorter than a word of a language is long.
     private static func readsAsAWord(_ id: String) -> Bool {
         id.count < 8 && id.allSatisfy(\.isLetter)
-    }
-
-    private static func lastNameComponent(of name: String) -> String? {
-        (name as NSString).lastPathComponent
     }
 }
