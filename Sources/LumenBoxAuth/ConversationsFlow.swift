@@ -60,6 +60,20 @@ public final class ConversationsFlow {
         }
     }
 
+    /// A queued opening message that received a final refusal on retry or automatic replay,
+    /// kept in memory so the UI can restore the sender's draft and surface the refusal reason.
+    public struct FailedConversationStart: Equatable, Sendable {
+        public let agentId: String
+        public let text: String
+        public let problem: InstallationProblem
+
+        public init(agentId: String, text: String, problem: InstallationProblem) {
+            self.agentId = agentId
+            self.text = text
+            self.problem = problem
+        }
+    }
+
     /// Outcome of attempting to start a new conversation with an agent (`POST /api/v1/conversations`).
     public enum StartConversationOutcome: Equatable, Sendable {
         case started(ConversationStarted)
@@ -76,6 +90,8 @@ public final class ConversationsFlow {
     public private(set) var conversations: [Conversation] = []
     /// Opening messages queued or in-flight to start a new conversation with an agent.
     public private(set) var pendingStarts: [PendingConversationStart] = []
+    /// Refused opening messages by agent id so the UI can restore the draft and show the refusal.
+    public private(set) var failedStarts: [String: FailedConversationStart] = [:]
     /// Agents with an active `POST /api/v1/conversations` call in flight, preventing duplicate submits.
     private var startingAgentIds: Set<String> = []
     /// Whether persisted `start-conversation` actions have been restored into `pendingStarts`.
@@ -753,6 +769,7 @@ public final class ConversationsFlow {
         if case .accessRemoved = problem {
             conversations = []
             pendingStarts = []
+            failedStarts = [:]
             nextCursor = nil
             changed = []
             loadedBehind = false
@@ -941,6 +958,16 @@ public final class ConversationsFlow {
         return pendingStarts.first { $0.agentId == agentId }
     }
 
+    /// The last final refusal recorded for a queued opening message to `agentId`, if any.
+    public func failedStart(for agentId: String) -> FailedConversationStart? {
+        failedStarts[agentId]
+    }
+
+    /// Clears a recorded final refusal once the UI has restored its text and surfaced the error.
+    public func clearFailedStart(for agentId: String) {
+        failedStarts.removeValue(forKey: agentId)
+    }
+
     /// Whether a `POST /api/v1/conversations` attempt is currently in flight for `agentId`.
     public func isStartingConversation(for agentId: String) -> Bool {
         startingAgentIds.contains(agentId)
@@ -978,6 +1005,7 @@ public final class ConversationsFlow {
         }
         startingAgentIds.insert(agentId)
         defer { startingAgentIds.remove(agentId) }
+        failedStarts.removeValue(forKey: agentId)
 
         guard let offline = try? sessionStore.offline() else {
             lastProblem = .unexpected
@@ -1042,6 +1070,7 @@ public final class ConversationsFlow {
         }
         startingAgentIds.insert(agentId)
         defer { startingAgentIds.remove(agentId) }
+        failedStarts.removeValue(forKey: agentId)
         setPendingStartState(id: action.clientMessageId, state: .sending)
         return await deliverPendingStart(action, over: nil)
     }
@@ -1056,6 +1085,7 @@ public final class ConversationsFlow {
             }
         }
         pendingStarts.removeAll { $0.agentId == agentId }
+        failedStarts.removeValue(forKey: agentId)
     }
 
     /// Replays all persisted `start-conversation` actions in FIFO order under their original
@@ -1141,6 +1171,11 @@ public final class ConversationsFlow {
                     if case .accessRemoved = problem {
                         failed(.accessRemoved)
                     } else {
+                        failedStarts[decoded.agentId] = FailedConversationStart(
+                            agentId: decoded.agentId,
+                            text: decoded.text,
+                            problem: problem
+                        )
                         lastProblem = problem
                     }
                     return .failed(problem)
@@ -1156,6 +1191,7 @@ public final class ConversationsFlow {
                 return .queued(queuedPending)
             }
             pendingStarts.removeAll { $0.id == action.clientMessageId }
+            failedStarts.removeValue(forKey: decoded.agentId)
             adoptStarted(started, text: decoded.text)
             return .started(started)
         } catch {
@@ -1167,6 +1203,11 @@ public final class ConversationsFlow {
             }
             if InstallationProblem.isFinal(problem) {
                 acknowledgePendingStart(action.clientMessageId)
+                failedStarts[decoded.agentId] = FailedConversationStart(
+                    agentId: decoded.agentId,
+                    text: decoded.text,
+                    problem: problem
+                )
                 lastProblem = problem
                 return .failed(problem)
             }

@@ -113,9 +113,13 @@ struct StartConversationScreen: View {
         }
         .task(id: list.connectionId) {
             _ = list.pendingStart(for: agent.id)
+            recoverFailedStartIfNeeded()
             if let identity, identity.me == nil {
                 await identity.load()
             }
+        }
+        .onChange(of: list.failedStart(for: agent.id)) { _, _ in
+            recoverFailedStartIfNeeded()
         }
     }
 
@@ -314,16 +318,30 @@ struct StartConversationScreen: View {
 
     private func retryPending() async {
         guard !sending, canWrite else { return }
+        let recovering = pending?.text
         sending = true
         sendProblem = nil
         defer { sending = false }
 
         if let outcome = await list.retryPendingStart(for: agent.id) {
-            handle(outcome, clearDraftOnQueueOrStart: false)
+            handle(outcome, clearDraftOnQueueOrStart: false, recoveringText: recovering)
         }
     }
 
-    private func handle(_ outcome: ConversationsFlow.StartConversationOutcome, clearDraftOnQueueOrStart: Bool) {
+    private func recoverFailedStartIfNeeded() {
+        guard let failure = list.failedStart(for: agent.id) else { return }
+        if trimmedDraft.isEmpty {
+            draft = failure.text
+        }
+        sendProblem = failure.problem
+        list.clearFailedStart(for: agent.id)
+    }
+
+    private func handle(
+        _ outcome: ConversationsFlow.StartConversationOutcome,
+        clearDraftOnQueueOrStart: Bool,
+        recoveringText: String? = nil
+    ) {
         switch outcome {
         case .started(let started):
             if clearDraftOnQueueOrStart { draft = "" }
@@ -334,7 +352,11 @@ struct StartConversationScreen: View {
             if clearDraftOnQueueOrStart { draft = "" }
             sendProblem = list.lastProblem
         case .failed(let problem):
+            if trimmedDraft.isEmpty, let recoveringText {
+                draft = recoveringText
+            }
             sendProblem = problem
+            list.clearFailedStart(for: agent.id)
         }
     }
 }
