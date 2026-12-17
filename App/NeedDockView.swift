@@ -1,4 +1,3 @@
-import ImageIO
 import LumenBoxAuth
 import LumenBoxContract
 import QuickLook
@@ -734,21 +733,32 @@ struct InlineImageCard: View {
     let load: () async throws -> BoardFlow.File
     let open: () -> Void
 
-    @State private var image: UIImage?
+    @State private var thumbnail: Thumbnail = .loading
 
-    /// The most a drawn image is on its longest side, in pixels.
-    static let longestAtMost: CGFloat = 1_200
+    private enum Thumbnail {
+        case loading
+        case ready(UIImage)
+        case failed
+    }
 
     var body: some View {
         Button(action: open) {
             Group {
-                if let image {
+                switch thumbnail {
+                case .ready(let image):
                     Image(uiImage: image)
                         .resizable()
                         .scaledToFit()
                         .frame(maxHeight: 260)
-                } else {
+                case .loading:
                     AttachmentCardShape(name: attachment.name, sizeBytes: attachment.sizeBytes)
+                case .failed:
+                    VStack(alignment: .leading, spacing: 4) {
+                        AttachmentCardShape(name: attachment.name, sizeBytes: attachment.sizeBytes)
+                        Label("Could not load image preview", systemImage: "exclamationmark.triangle")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
                 }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
@@ -756,26 +766,14 @@ struct InlineImageCard: View {
         }
         .buttonStyle(.plain)
         .task(id: attachment.id) {
-            guard image == nil else { return }
-            guard let file = try? await load(), !Task.isCancelled,
-                  file.data.count <= AgentWork.inlineImageAtMostBytes,
-                  let drawn = Self.thumbnail(file.data), !Task.isCancelled else { return }
-            image = drawn
+            thumbnail = .loading
+            let file = try? await load()
+            guard !Task.isCancelled else { return }
+            if let file, let drawn = ImageThumbnail.make(from: file.data) {
+                thumbnail = .ready(UIImage(cgImage: drawn))
+            } else {
+                thumbnail = .failed
+            }
         }
-    }
-
-    /// The image drawn down to at most `longestAtMost` on its longest side, from its bytes, without
-    /// ever holding the whole of it decoded.
-    static func thumbnail(_ data: Data) -> UIImage? {
-        let options: [CFString: Any] = [
-            kCGImageSourceCreateThumbnailFromImageAlways: true,
-            kCGImageSourceCreateThumbnailWithTransform: true,
-            kCGImageSourceThumbnailMaxPixelSize: Int(longestAtMost),
-        ]
-        guard
-            let source = CGImageSourceCreateWithData(data as CFData, nil),
-            let drawn = CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary)
-        else { return nil }
-        return UIImage(cgImage: drawn)
     }
 }

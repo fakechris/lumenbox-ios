@@ -1053,6 +1053,26 @@ struct PushCoordinatorTests {
         return (root, DevicePushSyncCoordinator(store: store, gatewayClient: gateway), slow, quick)
     }
 
+    @Test func delayedQuietHoursSaveDoesNotReenableNotifications() async throws {
+        let made = try await twoOrganisations()
+        defer { try? FileManager.default.removeItem(at: made.root) }
+        let coordinator = made.coordinator
+        let connection = made.quick
+        let pending = ConnectionPushPreferences(level: .needsYouOnly, quietHours: QuietHoursPreference(
+            startLocalTime: "22:00", endLocalTime: "07:00", timezone: "UTC"
+        ))
+        let off = ConnectionPushPreferences(level: .off)
+        await coordinator.syncAllAfterSaving([(connection, off)], transportForConnection: { _ in nil })
+        let transport = PushTestTransport { _ in TransportResponse(statusCode: 204) }
+        _ = try await coordinator.syncConnectionPushReported(
+            connection: connection, transport: transport, preferencesOverride: pending, preservingLevel: true
+        )
+        #expect(transport.requests().map(\.method) == ["DELETE"])
+        let saved = coordinator.readPreferences(for: connection)
+        #expect(saved.level == .off)
+        #expect(saved.quietHours == pending.quietHours)
+    }
+
     @Test func theOneSwitchSavesEveryInstallationOnThePhoneBeforeAnyIsTold() async throws {
         let made = try await twoOrganisations()
         defer { try? FileManager.default.removeItem(at: made.root) }

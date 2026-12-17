@@ -101,4 +101,23 @@ struct XcodeGenProjectTests {
         #expect(screen.contains("selection: quietUntilBinding"))
         #expect(!screen.contains(".onChange(of: quietHoursEnabled)"))
     }
+
+    @Test func theComposerOpensAScrollableFailedUploadsSheet() throws {
+        let root = URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+        let screen = try String(contentsOf: root.appendingPathComponent("App/ConversationScreen.swift"), encoding: .utf8)
+        let sheet = try #require(screen.range(of: ".sheet(isPresented: $showingFailedUploads)"))
+        #expect(screen[sheet.upperBound...].contains("List(failedUploads)"))
+        #expect(!screen[..<sheet.lowerBound].contains("ForEach(failedUploads)"))
+    }
+
+    @Test func boardUsesSharedPreviewWithSaveOrShare() throws {
+        let root = URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+        let board = try String(contentsOf: root.appendingPathComponent("App/BoardScreen.swift"), encoding: .utf8)
+        let preview = try String(contentsOf: root.appendingPathComponent("App/NeedDockView.swift"), encoding: .utf8)
+        #expect(board.contains("DeliverablePreviewSheet(file: file)"))
+        #expect(preview.contains("ShareLink(item: file.url)"))
+        #expect(preview.contains("Label(\"Save or share…\""))
+    }
 }

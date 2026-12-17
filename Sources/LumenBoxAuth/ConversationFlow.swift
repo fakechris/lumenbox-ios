@@ -1150,20 +1150,24 @@ public final class ConversationFlow {
     /// three refusals of an upload come back as `UploadRefused` (`INV-2666`), and any other
     /// refusal as the `InstallationProblem` it always was.
     public func upload(_ data: Data, name: String, mimeType: String) async throws -> Upload {
-        if let reason = UploadPolicy.refusal(bytes: data.count, mimeType: mimeType) {
+        try await upload(ConversationUpload(data: data, name: name, mimeType: mimeType))
+    }
+
+    public func upload(_ upload: ConversationUpload) async throws -> Upload {
+        if let reason = UploadPolicy.refusal(bytes: upload.data.count, mimeType: upload.mimeType) {
             throw UploadRefused(reason: reason)
         }
         let transport = try await transportProvider()
-        let query = Self.query(conversationId), file = Self.query(name)
+        let query = Self.query(conversationId), file = Self.query(upload.name)
         let response = try await transport.send(TransportRequest(
             method: "POST",
             path: "/api/v1/uploads?conversationId=\(query)&name=\(file)",
-            headers: ["content-type": mimeType],
-            body: data,
-            idempotencyKey: "up_\(UUID().uuidString.lowercased())"
+            headers: ["content-type": upload.mimeType],
+            body: upload.data,
+            idempotencyKey: upload.requestKey
         ))
         if let problem = InstallationProblem.check(response) {
-            throw UploadRefused.of(problem, mimeType: mimeType) ?? problem
+            throw UploadRefused.of(problem, mimeType: upload.mimeType) ?? problem
         }
         return try JSONDecoder().decode(Upload.self, from: response.body)
     }

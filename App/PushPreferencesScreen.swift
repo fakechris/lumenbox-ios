@@ -14,13 +14,7 @@ struct PushPreferencesScreen: View {
     @State private var quietUntil = Date()
     @State private var redactLockScreen = true
     @State private var loaded = false
-    @State private var outcome: SyncOutcome?
-
-    private enum SyncOutcome {
-        case synced
-        case saved
-        case failed
-    }
+    @State private var save = PushPreferencesSave()
 
     var body: some View {
         Form {
@@ -63,10 +57,24 @@ struct PushPreferencesScreen: View {
                     .foregroundStyle(.secondary)
             }
             Section {
-                Button(String(localized: "pref_sync", table: "PushPreferences"), action: saveAndSync)
-                    .accessibilityIdentifier("push-preferences.sync")
-                if let outcome {
-                    Text(statusText(for: outcome))
+                switch save.status {
+                case .failed, .saved:
+                    let message = save.status == .failed
+                        ? String(localized: "pref_failed", table: "PushPreferences")
+                        : String(localized: "pref_saved", table: "PushPreferences")
+                    Label(message, systemImage: "exclamationmark.triangle")
+                        .foregroundStyle(.orange)
+                    Button("Try again") { saveAndSync() }
+                        .accessibilityIdentifier("push-preferences.sync")
+                default:
+                    Button(String(localized: "pref_sync", table: "PushPreferences")) { saveAndSync() }
+                        .disabled(!loaded || save.status == .saving)
+                        .accessibilityIdentifier("push-preferences.sync")
+                }
+                if save.status == .saving {
+                    ProgressView()
+                } else if save.status == .synced {
+                    Text(String(localized: "pref_synced", table: "PushPreferences"))
                         .font(.footnote)
                         .foregroundStyle(.secondary)
                 }
@@ -92,7 +100,7 @@ struct PushPreferencesScreen: View {
     private var levelBinding: Binding<PushNotificationLevel> {
         Binding(get: { level }, set: { value in
             level = value
-            if loaded { saveAndSync() }
+            if loaded { saveAndSync(changingLevel: value) }
         })
     }
 
@@ -106,14 +114,14 @@ struct PushPreferencesScreen: View {
     private var quietFromBinding: Binding<Date> {
         Binding(get: { quietFrom }, set: { value in
             quietFrom = value
-            if loaded { saveAndSync() }
+            if loaded { saveAndSync(debounced: true) }
         })
     }
 
     private var quietUntilBinding: Binding<Date> {
         Binding(get: { quietUntil }, set: { value in
             quietUntil = value
-            if loaded { saveAndSync() }
+            if loaded { saveAndSync(debounced: true) }
         })
     }
 
@@ -129,7 +137,7 @@ struct PushPreferencesScreen: View {
         })
     }
 
-    private func saveAndSync() {
+    private func saveAndSync(debounced: Bool = false, changingLevel: PushNotificationLevel? = nil) {
         let quietHours = quietHoursEnabled
             ? QuietHoursPreference(
                 startLocalTime: timeString(quietFrom),
@@ -137,22 +145,18 @@ struct PushPreferencesScreen: View {
                 timezone: TimeZone.current.identifier
             )
             : nil
-        let preferences = ConnectionPushPreferences(level: level, quietHours: quietHours)
-        Task {
-            do {
-                let synced = try await pushDelegate.updatePreferences(for: connection, preferences: preferences)
-                outcome = synced ? .synced : .saved
-            } catch {
-                outcome = .failed
+        let preferences = ConnectionPushPreferences(level: changingLevel ?? level, quietHours: quietHours)
+        save.submit(preferences, debounced: debounced) { preferences in
+            let synced: Bool
+            if changingLevel == nil {
+                synced = try await pushDelegate.updatePreferences(
+                    for: connection, preferences: preferences, preservingLevel: true
+                )
+            } else {
+                synced = try await pushDelegate.updatePreferences(for: connection, preferences: preferences)
             }
-        }
-    }
-
-    private func statusText(for outcome: SyncOutcome) -> String {
-        switch outcome {
-        case .synced: String(localized: "pref_synced", table: "PushPreferences")
-        case .saved: String(localized: "pref_saved", table: "PushPreferences")
-        case .failed: String(localized: "pref_failed", table: "PushPreferences")
+            level = pushDelegate.preferences(for: connection).level
+            return synced
         }
     }
 

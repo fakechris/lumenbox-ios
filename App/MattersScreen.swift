@@ -16,6 +16,7 @@ struct MattersScreen: View {
     @Binding var openingTask: TaskRoute?
     /// Whether the tasks are the list or the board.
     @Binding var tasksShown: TasksScreen.Shown
+    @Binding var unavailableCompletionInstallation: String?
     /// A row of what waits was tapped for an item settled in a conversation (`INV-2700`): the tabs
     /// take the person there, and the conversation's dock finds the item.
     let openConversation: (_ installationId: String, _ conversationId: String, _ itemId: String) -> Void
@@ -79,6 +80,18 @@ struct MattersScreen: View {
             }
         }
         .safeAreaInset(edge: .top, spacing: 0) { segments }
+        .alert("Could not open the completed task", isPresented: Binding(
+            get: {
+                unavailableCompletionInstallation != nil
+                    && unavailableCompletionInstallation == model.currentInstallation?.id
+                    && segment == .tasks && tasksShown == .board
+            },
+            set: { if !$0 { unavailableCompletionInstallation = nil } }
+        )) {
+            Button("OK", role: .cancel) {}
+        } message: {
+            Text("The task is unavailable. You can still browse the board.")
+        }
         .navigationDestination(item: $openingTask) { route in
             if let installation = model.installations.first(where: { $0.id == route.installationId }) {
                 TaskOpeningScreen(

@@ -34,6 +34,48 @@ public enum UploadPolicy {
         guard bytes > limit else { return nil }
         return .tooLarge(kind: kind, limitBytes: limit)
     }
+
+    public static func canRetry(_ error: any Error) -> Bool {
+        if error is CancellationError || (error as? URLError)?.code == .cancelled { return false }
+        if let refused = error as? UploadRefused { return refused.reason == .boxNotRunning }
+        switch InstallationProblem.of(error) {
+        case .offline: return true
+        case .refused(_, _, let status): return status == 408 || status == 429 || (500..<600).contains(status)
+        default: return false
+        }
+    }
+
+    public static func retry(_ upload: ConversationUpload, after error: any Error) -> ConversationUpload? {
+        guard canRetry(error) else { return nil }
+        // A server refusal is replayed under the old key. If no answer came back, keep the key
+        // in case the first request was accepted and only its response was lost.
+        if error is UploadRefused { return upload.withNewRequestKey() }
+        if let problem = error as? InstallationProblem, case .refused = problem {
+            return upload.withNewRequestKey()
+        }
+        return upload
+    }
+}
+
+public struct ConversationUpload: Identifiable, Sendable {
+    public let id = "up_\(UUID().uuidString.lowercased())"
+    public let data: Data
+    public let name: String
+    public let mimeType: String
+    public private(set) var requestKey: String
+
+    public init(data: Data, name: String, mimeType: String) {
+        self.data = data
+        self.name = name
+        self.mimeType = mimeType
+        self.requestKey = id
+    }
+
+    fileprivate func withNewRequestKey() -> Self {
+        var copy = self
+        copy.requestKey = "up_\(UUID().uuidString.lowercased())"
+        return copy
+    }
 }
 
 /// Why an upload did not go through, in the server's own terms — `upload-too-large`,

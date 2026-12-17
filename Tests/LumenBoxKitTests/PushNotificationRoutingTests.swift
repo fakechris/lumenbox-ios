@@ -215,14 +215,28 @@ struct PushNotificationRoutingTests {
         #expect(tap.route() == .needsYou(installationId: "org", itemId: "item-1", gone: false))
     }
 
-    @Test func aWorkEndingOpensTheBoardOfItsInstallation() {
+    @Test func aWorkEndingFindsItsTaskInsteadOfAnInboxItem() {
         let work = WakeNotificationReference(connId: "c_org", seq: 3, itemId: "work:9", kind: "work")
 
-        // The board, whatever the inbox says: `itemId` is the work's, not an inbox item's.
+        // Whatever the inbox says: `itemId` is the work's, not an inbox item's.
         var tap = Tap(reference: work, connection: Self.connection(), inbox: .unreadable)
-        #expect(tap.route() == .board(installationId: "org"))
+        #expect(tap.route() == .completedTask(installationId: "org", workId: "work:9"))
         tap.inbox = .read([])
-        #expect(tap.route() == .board(installationId: "org"))
+        #expect(tap.route() == .completedTask(installationId: "org", workId: "work:9"))
+    }
+
+    @Test func aCompletionOpensTheTaskWhenFoundAndTheBoardOtherwise() {
+        let work = Work(
+            id: "work:9", title: "Done", state: .known(.done), topLevelId: "work:9",
+            waitsOnMe: false, deliverableIds: [],
+            createdAt: "2026-12-01T12:00:00Z", updatedAt: "2026-12-01T12:00:00Z"
+        )
+        #expect(PushNotificationRouting.completionDestination(installationId: "org", work: work)
+            == .task(installationId: "org", workId: "work:9"))
+        #expect(PushNotificationRouting.completionDestination(installationId: "org", work: nil)
+            == .board(installationId: "org"))
+        let unknown = WakeNotificationReference(connId: "c_org", seq: 3, kind: "work")
+        #expect(Tap(reference: unknown, connection: Self.connection()).route() == .board(installationId: "org"))
     }
 
     @Test func aFallbackBannerOpensWhatWaitsInItsInstallation() {

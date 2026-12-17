@@ -1038,6 +1038,17 @@
         }
       }
     },
+    "Could not load image preview": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "无法加载图片预览"
+          }
+        }
+      }
+    },
     "Could not load the list of desktops. Try again.": {
       "localizations": {
         "zh-Hans": {
@@ -1130,6 +1141,17 @@
           "stringUnit": {
             "state": "translated",
             "value": "没能读取为这项任务拆出来的其余部分。"
+          }
+        }
+      }
+    },
+    "Could not open the completed task": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "无法打开已完成的任务"
           }
         }
       }
@@ -4804,6 +4826,28 @@
           "stringUnit": {
             "state": "translated",
             "value": "排障"
+          }
+        }
+      }
+    },
+    "The task is unavailable. You can still browse the board.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "此任务不可用，你仍然可以浏览看板。"
+          }
+        }
+      }
+    },
+    "Review failed uploads": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "查看上传失败的文件"
           }
         }
       }
