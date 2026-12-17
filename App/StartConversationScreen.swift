@@ -16,6 +16,7 @@ struct StartConversationScreen: View {
     @Environment(\.dismiss) private var dismiss
 
     @State private var draft = ""
+    @State private var restoredDraft = false
     @State private var sending = false
     @State private var sendProblem: InstallationProblem?
     @State private var startedConversation: Conversation?
@@ -56,6 +57,10 @@ struct StartConversationScreen: View {
 
     private var pending: ConversationsFlow.PendingConversationStart? {
         list.pendingStart(for: agent.id)
+    }
+
+    private var draftKey: String {
+        "start:\(agent.id)"
     }
 
     private var trimmedDraft: String {
@@ -114,11 +119,23 @@ struct StartConversationScreen: View {
             composerBar
         }
         .task(id: list.connectionId) {
+            if !restoredDraft {
+                draft = model.drafts.draft(installation: list.connectionId, conversation: draftKey).text
+                restoredDraft = true
+            }
             _ = list.pendingStart(for: agent.id)
             recoverFailedStartIfNeeded()
             if let identity, identity.me == nil {
                 await identity.load()
             }
+        }
+        .onChange(of: draft) { _, text in
+            guard restoredDraft else { return }
+            model.drafts.keep(
+                ConversationDrafts.Draft(text: text, attachments: []),
+                installation: list.connectionId,
+                conversation: draftKey
+            )
         }
         .onChange(of: list.failedStart(for: agent.id)) { _, _ in
             recoverFailedStartIfNeeded()
