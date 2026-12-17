@@ -100,7 +100,7 @@ struct PushPreferencesScreen: View {
     private var levelBinding: Binding<PushNotificationLevel> {
         Binding(get: { level }, set: { value in
             level = value
-            if loaded { saveAndSync() }
+            if loaded { saveAndSync(changingLevel: value) }
         })
     }
 
@@ -137,7 +137,7 @@ struct PushPreferencesScreen: View {
         })
     }
 
-    private func saveAndSync(debounced: Bool = false) {
+    private func saveAndSync(debounced: Bool = false, changingLevel: PushNotificationLevel? = nil) {
         let quietHours = quietHoursEnabled
             ? QuietHoursPreference(
                 startLocalTime: timeString(quietFrom),
@@ -145,9 +145,13 @@ struct PushPreferencesScreen: View {
                 timezone: TimeZone.current.identifier
             )
             : nil
-        let preferences = ConnectionPushPreferences(level: level, quietHours: quietHours)
+        let preferences = ConnectionPushPreferences(level: changingLevel ?? level, quietHours: quietHours)
         save.submit(preferences, debounced: debounced) { preferences in
-            try await pushDelegate.updatePreferences(for: connection, preferences: preferences)
+            let synced = try await pushDelegate.updatePreferences(
+                for: connection, preferences: preferences, preservingLevel: changingLevel == nil
+            )
+            level = pushDelegate.preferences(for: connection).level
+            return synced
         }
     }
 

@@ -160,7 +160,8 @@ final class PushNotificationDelegate: NSObject, UIApplicationDelegate, UNUserNot
 
     func updatePreferences(
         for connection: InstallationConnection,
-        preferences: ConnectionPushPreferences
+        preferences: ConnectionPushPreferences,
+        preservingLevel: Bool = false
     ) async throws -> Bool {
         defer { preferencesChanges += 1 }
         guard let syncCoordinator else { return false }
@@ -171,13 +172,14 @@ final class PushNotificationDelegate: NSObject, UIApplicationDelegate, UNUserNot
         // standing.
         if preferences != self.preferences(for: connection) { told.forget(PushPairing(connection)) }
         guard let transport = transports[connection.id] else {
-            _ = try syncCoordinator.savePreferencesLocal(for: connection, preferences: preferences)
+            _ = try syncCoordinator.savePreferencesLocal(for: connection, preferences: preferences, preservingLevel: preservingLevel)
             return false
         }
         guard let taken = try await syncCoordinator.syncConnectionPushReported(
             connection: connection,
             transport: transport,
-            preferencesOverride: preferences
+            preferencesOverride: preferences,
+            preservingLevel: preservingLevel
         ) else { return false }
         told.note(PushPairing(connection), took: taken, at: Date())
         return true

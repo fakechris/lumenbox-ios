@@ -359,18 +359,31 @@ public final class DevicePushSyncCoordinator: Sendable {
     @discardableResult
     public func savePreferencesLocal(
         for connection: InstallationConnection,
-        preferences: ConnectionPushPreferences
+        preferences: ConnectionPushPreferences,
+        preservingLevel: Bool = false
     ) throws -> Bool {
-        try saves.savingOutsideQueue(connection.id) { try write(preferences, for: connection) }
+        try saves.savingOutsideQueue(connection.id) {
+            try write(preferences, for: connection, preservingLevel: preservingLevel)
+        }
     }
 
     /// The store's write itself — made only inside `saves`, under its lock.
     private func write(
         _ preferences: ConnectionPushPreferences,
-        for connection: InstallationConnection
+        for connection: InstallationConnection,
+        preservingLevel: Bool = false
     ) throws -> Bool {
         try store.withOfflineStore(for: connection) { offline in
-            try offline.put(preferences, table: Keys.preferencesTable, key: Keys.preferencesRow)
+            let updated: ConnectionPushPreferences
+            if preservingLevel {
+                let current = try offline.value(ConnectionPushPreferences.self, table: Keys.preferencesTable, key: Keys.preferencesRow)
+                updated = ConnectionPushPreferences(
+                    level: current?.level ?? ConnectionPushPreferences().level, quietHours: preferences.quietHours
+                )
+            } else {
+                updated = preferences
+            }
+            try offline.put(updated, table: Keys.preferencesTable, key: Keys.preferencesRow)
             return true
         } ?? false
     }
@@ -413,7 +426,8 @@ public final class DevicePushSyncCoordinator: Sendable {
     public func syncConnectionPushReported(
         connection: InstallationConnection,
         transport: any APITransport,
-        preferencesOverride: ConnectionPushPreferences? = nil
+        preferencesOverride: ConnectionPushPreferences? = nil,
+        preservingLevel: Bool = false
     ) async throws -> ConnectionPushPreferences? {
         // Its place among the installation's saves, taken before the change joins the queue: a
         // save made for the installation from then until its turn comes is a later one.
@@ -423,7 +437,8 @@ public final class DevicePushSyncCoordinator: Sendable {
                 connection: connection,
                 transport: transport,
                 preferencesOverride: preferencesOverride,
-                joinedAfter: joinedAfter
+                joinedAfter: joinedAfter,
+                preservingLevel: preservingLevel
             )
         }
     }
@@ -432,7 +447,8 @@ public final class DevicePushSyncCoordinator: Sendable {
         connection: InstallationConnection,
         transport: any APITransport,
         preferencesOverride: ConnectionPushPreferences?,
-        joinedAfter: UInt64?
+        joinedAfter: UInt64?,
+        preservingLevel: Bool
     ) async throws -> ConnectionPushPreferences? {
         try Task.checkCancellation()
         guard store.isCurrentInstallation(connection) else { return nil }
@@ -442,7 +458,7 @@ public final class DevicePushSyncCoordinator: Sendable {
             // switch saved every level meanwhile — it is not written: what stands is the later
             // save, and that is what is told below.
             let written = try saves.savingAWaitingChange(connection.id, joinedAfter: joinedAfter) {
-                try write(preferencesOverride, for: connection)
+                try write(preferencesOverride, for: connection, preservingLevel: preservingLevel)
             }
             // False: a store that would not take it. Nil: overtaken.
             if let written, !written { return nil }
