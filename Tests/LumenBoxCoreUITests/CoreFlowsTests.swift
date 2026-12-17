@@ -1,0 +1,133 @@
+import XCTest
+
+@MainActor
+final class CoreFlowsTests: XCTestCase {
+    private let springboard = XCUIApplication(bundleIdentifier: "com.apple.springboard")
+
+    override func setUp() {
+        super.setUp()
+        continueAfterFailure = false
+    }
+
+    func testOrganisationSignInEntry() {
+        let app = launch("sign-in")
+        let signIn = app.buttons["Sign in to an organisation"]
+        XCTAssertTrue(signIn.waitForExistence(timeout: 10))
+        signIn.tap()
+
+        XCTAssertTrue(app.textFields["box.example.com"].waitForExistence(timeout: 10))
+        XCTAssertFalse(app.buttons["Continue"].isEnabled)
+        capture("01-sign-in")
+    }
+
+    func testEmptyRosterStartsConversationAndOpensAttachmentByID() {
+        let app = launch()
+        let agent = element("roster.agent.studio-agent", in: app)
+        XCTAssertTrue(agent.waitForExistence(timeout: 10))
+        XCTAssertEqual(agent.value as? String, "No conversation yet")
+        capture("02-empty-roster")
+        agent.tap()
+
+        let input = element("startConversation.input", in: app)
+        XCTAssertTrue(input.waitForExistence(timeout: 10))
+        capture("03-new-conversation")
+        input.tap()
+        input.typeText("Please check the studio notes.")
+        app.buttons["startConversation.send"].tap()
+
+        XCTAssertTrue(app.staticTexts["I’m checking the studio notes."].waitForExistence(timeout: 10))
+        capture("04-live-conversation")
+        let attachment = app.buttons["conversation.file.studio-attachment"]
+        if !attachment.isHittable { app.swipeDown() }
+        XCTAssertTrue(attachment.waitForExistence(timeout: 10))
+        attachment.tap()
+        XCTAssertTrue(app.staticTexts["Session notes.txt"].waitForExistence(timeout: 10))
+        capture("05-message-attachment")
+    }
+
+    func testNeedsYouAnswerProducesHandledReceipt() {
+        let app = launch()
+        app.tabBars.buttons["Matters"].tap()
+        let title = app.staticTexts["Choose a review day"]
+        XCTAssertTrue(title.waitForExistence(timeout: 10))
+        title.tap()
+        let answer = app.buttons["Friday"]
+        XCTAssertTrue(answer.waitForExistence(timeout: 10))
+        capture("06-needs-you")
+        answer.tap()
+        XCTAssertTrue(title.waitForNonExistence(timeout: 10))
+
+        app.buttons["needsyou.handled"].tap()
+        XCTAssertTrue(app.navigationBars["Handled"].waitForExistence(timeout: 10))
+        let receipt = app.descendants(matching: .any).matching(NSPredicate(
+            format: "label CONTAINS %@ AND label CONTAINS %@", "Choose a review day", "Friday"
+        )).firstMatch
+        XCTAssertTrue(receipt.waitForExistence(timeout: 10))
+        capture("07-handled-receipt")
+    }
+
+    func testBoardDeliverableCanBePreviewedAndSaved() {
+        let app = launch()
+        app.tabBars.buttons["Matters"].tap()
+        app.segmentedControls["matters.segments"].buttons["Tasks"].tap()
+        app.segmentedControls["tasks.shown"].buttons["Board"].tap()
+
+        let task = app.staticTexts["Publish the release brief"]
+        XCTAssertTrue(task.waitForExistence(timeout: 10))
+        capture("08-board")
+        task.tap()
+        let deliverable = app.buttons["Release brief.txt"]
+        XCTAssertTrue(deliverable.waitForExistence(timeout: 10))
+        deliverable.tap()
+        let share = element("deliverable.saveOrShare", in: app)
+        XCTAssertTrue(share.waitForExistence(timeout: 10), app.debugDescription)
+        capture("09-deliverable-preview")
+        share.tap()
+        let saveToFiles = app.descendants(matching: .any).matching(NSPredicate(
+            format: "label == %@ AND (elementType == %d OR elementType == %d)",
+            "Save to Files", XCUIElement.ElementType.cell.rawValue, XCUIElement.ElementType.button.rawValue
+        )).firstMatch
+        XCTAssertTrue(saveToFiles.waitForExistence(timeout: 10), app.debugDescription)
+        saveToFiles.tap()
+        let save = app.buttons["Save"]
+        XCTAssertTrue(save.waitForExistence(timeout: 10), app.debugDescription)
+        capture("10-deliverable-save")
+        save.tap()
+        let replace = app.buttons["Replace"]
+        if replace.waitForExistence(timeout: 3) { replace.tap() }
+        XCTAssertTrue(save.waitForNonExistence(timeout: 10))
+        XCTAssertTrue(share.isHittable)
+    }
+
+    func testCompletedTaskNotificationOpensTheTask() {
+        let app = launch("notification")
+        let banner = springboard.staticTexts["Studio task completed"]
+        XCTAssertTrue(banner.waitForExistence(timeout: 10))
+        capture("11-completion-notification")
+        banner.tap()
+
+        XCTAssertTrue(app.staticTexts["Release brief.txt"].waitForExistence(timeout: 10))
+        capture("12-notification-opened-task")
+    }
+
+    private func launch(_ mode: String = "studio") -> XCUIApplication {
+        let app = XCUIApplication()
+        app.launchArguments += ["-AppleLanguages", "(en)", "-AppleLocale", "en_US"]
+        app.launchEnvironment["LUMENBOX_CORE_UI_FIXTURE"] = mode
+        app.launch()
+        let allow = springboard.alerts.buttons["Allow"]
+        if allow.waitForExistence(timeout: 2) { allow.tap() }
+        return app
+    }
+
+    private func element(_ identifier: String, in app: XCUIApplication) -> XCUIElement {
+        app.descendants(matching: .any).matching(identifier: identifier).firstMatch
+    }
+
+    private func capture(_ name: String) {
+        let screenshot = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
+        screenshot.name = name
+        screenshot.lifetime = .keepAlways
+        add(screenshot)
+    }
+}

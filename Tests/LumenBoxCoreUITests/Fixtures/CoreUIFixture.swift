@@ -1,0 +1,219 @@
+#if DEBUG && targetEnvironment(simulator)
+import CryptoKit
+import Foundation
+import LumenBoxContract
+import LumenBoxPush
+import LumenBoxStorage
+import LumenBoxTransport
+import UserNotifications
+
+enum CoreUIFixture {
+    static let mode = ProcessInfo.processInfo.environment["LUMENBOX_CORE_UI_FIXTURE"]
+    static let connection = InstallationConnection(
+        id: "core-ui-fixture", connId: "c_core_ui_fixture", kind: .organisation,
+        displayName: "Studio Fixture", serverOriginOrRelayURL: "https://studio.invalid"
+    )
+
+    @MainActor
+    static func model(for mode: String) throws -> AppModel {
+        let directory = URL.applicationSupportDirectory.appendingPathComponent("CoreUIFixture", isDirectory: true)
+        if FileManager.default.fileExists(atPath: directory.path) {
+            try FileManager.default.removeItem(at: directory)
+        }
+        let model = try AppModel(
+            container: directory,
+            keychain: SystemKeychainStore(servicePrefix: "com.lumenopen.lumenbox.core-ui-fixture")
+        )
+        if mode != "sign-in" {
+            try model.store.addConnection(connection)
+            model.coreUITransport = CoreUITransport()
+        }
+        return model
+    }
+
+    static func scheduleNotification() async throws {
+        let content = UNMutableNotificationContent()
+        content.title = "Studio task completed"
+        content.body = "Tap to open the completed task."
+        content.userInfo = WakeNotificationReference(
+            connId: connection.connId, seq: 1, itemId: "studio-task", kind: "work"
+        ).objectUserInfo
+        try await UNUserNotificationCenter.current().add(UNNotificationRequest(
+            identifier: "core-ui-completed-task", content: content,
+            trigger: UNTimeIntervalNotificationTrigger(timeInterval: 3, repeats: false)
+        ))
+    }
+}
+
+actor CoreUITransport: StreamingTransport {
+    private static let root = "/api/v1"
+    private static let chat = "/api/v1/conversations/studio-chat"
+    private static let attachment = "/api/v1/attachments/studio-attachment"
+    private static let attachmentContent = attachment + "/content?link=fixture"
+    private static let deliverableContent = "/api/v1/deliverables/studio-deliverable/content?link=fixture"
+    private static let timestamp = "2026-12-17T12:00:00Z"
+    private static let attachmentBytes = Data("These are the message attachment bytes.".utf8)
+    private static let deliverableBytes = Data("Studio delivery is ready for review.".utf8)
+
+    private var opener: Message?
+    private var answered = false
+
+    private let conversation = Conversation(
+        id: "studio-chat", agentId: "studio-agent", agentName: "Studio Assistant",
+        kind: .known(.main), title: "Studio conversation", running: false, canWrite: true
+    )
+
+    func send(_ request: TransportRequest) async throws -> TransportResponse {
+        let path = request.path.split(separator: "?", maxSplits: 1).first.map(String.init) ?? request.path
+        switch (request.method, path) {
+        case ("GET", Self.root + "/agents"):
+            return try json(AgentPage(items: [
+                Agent(id: "studio-agent", name: "Studio Assistant", boxId: "studio-box",
+                      boxName: "Studio", teams: [], status: .known(.idle), isHome: true)
+            ]))
+        case ("GET", Self.root + "/boxes"):
+            return raw(#"{"items":[]}"#)
+        case ("GET", Self.root + "/me"):
+            return try json(Me(
+                id: "studio-person", name: "Studio Member", role: .known(.driver), homeAgentId: "studio-agent",
+                credential: Credential(id: "studio-device", kind: .known(.device), label: "Simulator",
+                                       scopes: ["chat:write"], createdAt: Self.timestamp, expiresAt: Self.timestamp)
+            ))
+        case ("GET", Self.root + "/conversations"):
+            return try json(ConversationPage(items: opener == nil ? [] : [conversation]))
+        case ("POST", Self.root + "/conversations"):
+            let value = try input(StartConversation.self, request)
+            guard value.agentId == conversation.agentId, !value.text.isEmpty,
+                  value.clientMessageId == request.idempotencyKey else { return TransportResponse(statusCode: 400) }
+            opener = Message(
+                id: "studio-opening", conversationId: conversation.id, kind: .known(.person),
+                text: value.text, sentIds: ["studio-opening"]
+            )
+            return raw(
+                #"{"conversation":\#(try string(conversation)),"sent":\#(try string(MessageSent(messageId: "studio-opening", clientMessageId: value.clientMessageId, conversationId: conversation.id, acceptedAt: Self.timestamp)))}"#,
+                status: 201
+            )
+        case ("GET", Self.chat):
+            return try json(conversation)
+        case ("GET", Self.chat + "/messages"):
+            guard let opener else { return try json(MessagePage(items: [])) }
+            let attachment = try JSONDecoder().decode(MessageAttachment.self, from: Data(
+                #"{"id":"studio-attachment","name":"Session notes.txt","mimeType":"text/plain"}"#.utf8
+            ))
+            return try json(MessagePage(items: [
+                Message(id: "studio-notes", conversationId: conversation.id, kind: .known(.agent),
+                        text: "Here are the session notes.", attachments: [attachment]),
+                opener
+            ]))
+        case ("POST", Self.chat + "/read"):
+            return TransportResponse(statusCode: 204)
+        case ("GET", Self.root + "/changes"):
+            return try json(Changes(items: [], durableSeq: 0, hasMore: false, reset: false))
+        case ("GET", Self.attachment):
+            return raw(#"{"id":"studio-attachment","conversationId":"studio-chat","name":"Session notes.txt","mimeType":"text/plain","sizeBytes":\#(Self.attachmentBytes.count),"sha256":"\#(digest(Self.attachmentBytes))","url":"\#(Self.attachmentContent)","urlExpiresAt":"\#(Self.timestamp)"}"#)
+        case ("GET", Self.attachment + "/content") where request.path == Self.attachmentContent && !request.requiresCredential:
+            return TransportResponse(statusCode: 200, body: Self.attachmentBytes)
+        case ("GET", Self.root + "/inbox"):
+            return raw(answered ? #"{"items":[]}"# : #"{"items":[{"id":"studio-question","kind":"question","title":"Choose a review day","detail":"Which day works for the studio?","decision":true,"actions":["answer"],"stepUpRequired":false,"question":{"options":["Friday","Monday"]}}]}"#)
+        case ("POST", Self.root + "/inbox/studio-question/answer"):
+            let value = try input(InboxAnswer.self, request)
+            guard value.action == .answer, value.text == "Friday" else {
+                return TransportResponse(statusCode: 400)
+            }
+            answered = true
+            return try json(DecisionAck(id: "studio-question", outcome: .known(.answered), at: Self.timestamp))
+        case ("GET", Self.root + "/inbox/receipts"):
+            let items = answered ? #"{"id":"studio-receipt","itemId":"studio-question","kind":"question","outcome":"answered","at":"\#(Self.timestamp)","by":{"kind":"person","you":true},"title":"Choose a review day","text":"Friday"}"# : ""
+            return raw(#"{"items":[\#(items)],"durableSeq":\#(answered ? 1 : 0),"hasMore":false,"reset":false}"#)
+        case ("GET", Self.root + "/board"):
+            return try json(Board(columns: [
+                BoardColumn(id: .known(.done), title: "Done", total: 1, cards: [work])
+            ]))
+        case ("GET", Self.root + "/work"):
+            return try json(WorkPage(items: request.path.contains("state=doing") ? [] : [work]))
+        case ("GET", Self.root + "/work/studio-task"):
+            return try json(work)
+        case ("GET", Self.root + "/work/studio-task/history"):
+            return try json(WorkChangePage(items: []))
+        case ("GET", Self.root + "/deliverables/studio-deliverable"):
+            return try json(Deliverable(
+                id: "studio-deliverable", workId: "studio-task", name: "Release brief.txt",
+                mimeType: "text/plain", sizeBytes: Int64(Self.deliverableBytes.count),
+                sha256: digest(Self.deliverableBytes), at: Self.timestamp, url: Self.deliverableContent,
+                urlExpiresAt: Self.timestamp
+            ))
+        case ("GET", Self.root + "/deliverables/studio-deliverable/content") where request.path == Self.deliverableContent:
+            return TransportResponse(statusCode: 200, body: Self.deliverableBytes)
+        default:
+            return TransportResponse(statusCode: 404)
+        }
+    }
+
+    func openEvents(_ request: TransportRequest) async throws -> any ServerEventStream {
+        switch request.path {
+        case Self.chat + "/stream":
+            let events = try ["I’m checking ", "the studio notes."].map { delta in
+                ServerEvent(name: "text", data: try string(
+                    ConversationEvent(kind: .known(.text), text: StreamText(delta: delta, turnId: "studio-turn"))
+                ))
+            }
+            return CoreUIEventStream(events)
+        case Self.root + "/events":
+            return CoreUIEventStream([])
+        default:
+            throw StreamRefusal(status: 404, body: "")
+        }
+    }
+
+    private let work = Work(
+        id: "studio-task", title: "Publish the release brief", state: .known(.done), topLevelId: "studio-task",
+        agentId: "studio-agent", agentName: "Studio Assistant", waitsOnMe: false,
+        summary: "Studio delivery is ready for review.", deliverableIds: ["studio-deliverable"],
+        deliverables: [DeliverableRef(id: "studio-deliverable", name: "Release brief.txt",
+                                      sizeBytes: Int64(deliverableBytes.count), at: timestamp)],
+        createdAt: timestamp, updatedAt: timestamp
+    )
+
+    private func json<Value: Encodable>(_ value: Value) throws -> TransportResponse {
+        TransportResponse(statusCode: 200, body: try JSONEncoder().encode(value))
+    }
+
+    private func raw(_ value: String, status: Int = 200) -> TransportResponse {
+        TransportResponse(statusCode: status, body: Data(value.utf8))
+    }
+
+    private func string<Value: Encodable>(_ value: Value) throws -> String {
+        String(decoding: try JSONEncoder().encode(value), as: UTF8.self)
+    }
+
+    private func input<Value: Decodable>(_ type: Value.Type, _ request: TransportRequest) throws -> Value {
+        try JSONDecoder().decode(type, from: request.body ?? Data())
+    }
+
+    private func digest(_ bytes: Data) -> String {
+        SHA256.hash(data: bytes).map { String(format: "%02x", $0) }.joined()
+    }
+}
+
+private actor CoreUIEventStream: ServerEventStream {
+    private var events: [ServerEvent]
+    private var closed = false
+
+    init(_ events: [ServerEvent]) {
+        self.events = events
+    }
+
+    func next() async throws -> ServerEvent? {
+        guard !closed else { return nil }
+        if !events.isEmpty { return events.removeFirst() }
+        while !closed {
+            try await Task.sleep(for: .seconds(1))
+        }
+        return nil
+    }
+
+    func close() {
+        closed = true
+    }
+}
+#endif

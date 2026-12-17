@@ -52,20 +52,40 @@ To add a screen:
 
 ## Verification
 
+The first iOS release targets iOS 17.4 or later for a small-group organisation trial via TestFlight.
+Before that trial, configure the HTTPS redirect on the server, add its Associated Domains
+entitlement and matching AASA file, and verify the callback, shared Keychain and production APNs
+on a signed device. Then archive and upload the signed build to App Store Connect for the trial.
+
 ```bash
-swift test
+python3 Scripts/check-public-repo.py && swift test
 ```
+
+The core UI suite uses the real app screens with a Debug-only Simulator fixture instead of an
+organisation server. Use an available iPhone Simulator ID from `xcrun simctl list devices available`:
+
+```bash
+xcodegen generate
+xcodebuild -project LumenBox.xcodeproj -scheme LumenBox \
+  -destination "id=<iPhone Simulator ID>" -parallel-testing-enabled NO test
+```
+
+The XCTest result includes screenshots of the sign-in form, a new conversation and its streamed
+reply and attachment, Needs you and its receipt, the board and its deliverable, and the task opened
+from a local notification banner. This suite does not exercise live enterprise sign-in or the
+push gateway. Production APNs, shared Keychain entitlements, and HTTPS Associated Domains still
+need verification on a signed physical device.
 
 The app screens (`App/`) are not part of the package tests. Type-check them against the iOS Simulator, in Swift 6 mode, once XcodeGen has not been run:
 
 ```bash
 SDK="$(xcrun --sdk iphonesimulator --show-sdk-path)"
-swift build --triple arm64-apple-ios17.0-simulator --sdk "$SDK"
-xcrun swiftc -typecheck -sdk "$SDK" -target arm64-apple-ios17.0-simulator -swift-version 6 \
+swift build --triple arm64-apple-ios17.4-simulator --sdk "$SDK"
+xcrun swiftc -typecheck -sdk "$SDK" -target arm64-apple-ios17.4-simulator -swift-version 6 \
   -I .build/arm64-apple-ios-simulator/debug/Modules App/*.swift
 ```
 
-The type-check is quick and stops short of a build: it let `AppModel.init` read a computed property before every stored property had its value, which Xcode refuses, so from INV-2244 to INV-2524 the app did not build. Before a pull request that touches `App/`, build it once, as CI does:
+The type-check is quick and stops short of a build: it let `AppModel.init` read a computed property before every stored property had its value, which Xcode refuses, so from INV-2244 to INV-2524 the app did not build. Before a pull request that touches `App/`, run the Simulator suite above as CI does, or build the app with:
 
 ```bash
 xcodegen generate
@@ -77,11 +97,11 @@ xcodebuild -project LumenBox.xcodeproj -scheme LumenBox -destination 'generic/pl
 Without XcodeGen, what a build adds over the type-check can be had by compiling each target's module whole, to an object file and in the language mode `project.yml` gives the targets (Swift 5). The checks a build makes and a type-check does not run there — a bare `return` from a failable initialiser of a structure, which is not `return nil`, went through the type-check and failed the build (`INV-2687`):
 
 ```bash
-xcrun swiftc -wmo -emit-object -sdk "$SDK" -target arm64-apple-ios17.0-simulator -swift-version 5 \
+xcrun swiftc -wmo -emit-object -sdk "$SDK" -target arm64-apple-ios17.4-simulator -swift-version 5 \
   -I .build/arm64-apple-ios-simulator/debug/Modules -o /tmp/lumenbox-app.o App/*.swift
-xcrun swiftc -wmo -emit-object -sdk "$SDK" -target arm64-apple-ios17.0-simulator -swift-version 5 \
+xcrun swiftc -wmo -emit-object -sdk "$SDK" -target arm64-apple-ios17.4-simulator -swift-version 5 \
   -I .build/arm64-apple-ios-simulator/debug/Modules -o /tmp/lumenbox-service.o Extensions/NotificationService/*.swift
-xcrun swiftc -wmo -emit-object -sdk "$SDK" -target arm64-apple-ios17.0-simulator -swift-version 5 \
+xcrun swiftc -wmo -emit-object -sdk "$SDK" -target arm64-apple-ios17.4-simulator -swift-version 5 \
   -I .build/arm64-apple-ios-simulator/debug/Modules -o /tmp/lumenbox-share.o Extensions/ShareExtension/*.swift
 ```
 

@@ -2,16 +2,25 @@ name: LumenBox
 options:
   bundleIdPrefix: com.lumenopen
   deploymentTarget:
-    iOS: "17.0"
+    iOS: "17.4"
 packages:
   LumenBoxKit:
     path: .
+schemes:
+  LumenBox:
+    build:
+      targets:
+        LumenBox: all
+    test:
+      targets:
+        - LumenBoxCoreUITests
 targets:
   LumenBox:
     type: application
     platform: iOS
     sources:
       - App
+      - Tests/LumenBoxCoreUITests/Fixtures
     entitlements:
       path: App/LumenBox.entitlements
       properties:
@@ -44,6 +53,18 @@ targets:
         embed: true
       - target: LumenBoxShareExtension
         embed: true
+  LumenBoxCoreUITests:
+    type: bundle.ui-testing
+    platform: iOS
+    sources:
+      - path: Tests/LumenBoxCoreUITests
+        excludes:
+          - Fixtures
+    settings:
+      base:
+        GENERATE_INFOPLIST_FILE: YES
+    dependencies:
+      - target: LumenBox
   LumenBoxShareExtension:
     type: app-extension
     platform: iOS
@@ -64,6 +85,7 @@ targets:
     info:
       path: Extensions/ShareExtension/Info.plist
       properties:
+        CFBundleDisplayName: LumenBox
         LumenBoxSharedKeychainAccessGroup: "$(AppIdentifierPrefix)com.lumenopen.LumenBox"
         NSExtension:
           NSExtensionPointIdentifier: com.apple.share-services

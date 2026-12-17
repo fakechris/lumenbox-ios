@@ -719,6 +719,7 @@ struct DeliverablePreviewSheet: View {
                     ShareLink(item: file.url) {
                         Label("Save or share…", systemImage: "square.and.arrow.down")
                     }
+                    .accessibilityIdentifier("deliverable.saveOrShare")
                 }
                 .padding(.horizontal, 16)
                 .padding(.vertical, 10)

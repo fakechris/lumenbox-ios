@@ -48,7 +48,7 @@ public final class ASWebAuthenticationSessionPresenter: WebAuthPresenter {
                 keeper.anchor = nil
             }
             let session: ASWebAuthenticationSession
-            if #available(iOS 17.4, macOS 14.4, *) {
+            if #available(macOS 14.4, *) {
                 let expected: ASWebAuthenticationSession.Callback
                 switch callback {
                 case .customScheme(let scheme):
@@ -62,7 +62,7 @@ public final class ASWebAuthenticationSessionPresenter: WebAuthPresenter {
                 case .customScheme(let scheme):
                     session = ASWebAuthenticationSession(url: url, callbackURLScheme: scheme, completionHandler: handler)
                 case .https:
-                    // Before 17.4 only a custom scheme can be awaited; an https app link cannot.
+                    // Before macOS 14.4 only a custom scheme can be awaited.
                     continuation.resume(throwing: WebAuthError.failedToStart)
                     return
                 }
