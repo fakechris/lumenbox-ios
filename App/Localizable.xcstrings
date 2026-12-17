@@ -1470,6 +1470,17 @@
         }
       }
     },
+    "File unavailable": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "文件不可用"
+          }
+        }
+      }
+    },
     "Files can be at most %@. Choose a smaller one.": {
       "extractionState": "manual",
       "localizations": {
@@ -2516,17 +2527,6 @@
           "stringUnit": {
             "state": "translated",
             "value": "打开设置"
-          }
-        }
-      }
-    },
-    "Open file": {
-      "extractionState": "manual",
-      "localizations": {
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "打开文件"
           }
         }
       }
@@ -4573,6 +4573,28 @@
           "stringUnit": {
             "state": "translated",
             "value": "这台设备的相机无法识别二维码。请在下方输入链接。"
+          }
+        }
+      }
+    },
+    "This file is no longer available.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "此文件已不可用。"
+          }
+        }
+      }
+    },
+    "This file is too large to open.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "此文件太大，无法打开。"
           }
         }
       }
