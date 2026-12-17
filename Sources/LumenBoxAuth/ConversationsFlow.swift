@@ -597,6 +597,10 @@ public final class ConversationsFlow {
                 openedStream = events
                 watcher = events
                 attempt = 0
+                restorePendingStartsIfNeeded()
+                if !pendingStarts.isEmpty {
+                    Task { await self.flushPendingStarts(over: transport) }
+                }
                 while let event = try await events.next() {
                     guard watching, number == watchRun else { break }
                     switch event.name {
