@@ -728,19 +728,16 @@ struct DeliverablePreviewSheet: View {
     }
 }
 
-/// An image the agent handed over, drawn as itself in the stream (`INV-2698`): its bytes read once
-/// through the deliverable's link and kept small, so a large photograph costs the page no more
-/// than a thumbnail. Until they come, the card holds its shape; if they do not, it stays a card.
+/// An image drawn as itself in the stream, with a thumbnail rather than a full decode.
 struct InlineImageCard: View {
-    let deliverable: DeliverableRef
-    let load: (DeliverableRef) async throws -> BoardFlow.File
+    let attachment: MessageAttachment
+    let load: () async throws -> BoardFlow.File
     let open: () -> Void
 
     @State private var image: UIImage?
 
     /// The most a drawn image is on its longest side, in pixels.
     static let longestAtMost: CGFloat = 1_200
-    private static let drawn = NSCache<NSString, UIImage>()
 
     var body: some View {
         Button(action: open) {
@@ -751,22 +748,18 @@ struct InlineImageCard: View {
                         .scaledToFit()
                         .frame(maxHeight: 260)
                 } else {
-                    AttachmentCardShape(name: deliverable.name)
+                    AttachmentCardShape(name: attachment.name, sizeBytes: attachment.sizeBytes)
                 }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .task(id: deliverable.id) {
+        .task(id: attachment.id) {
             guard image == nil else { return }
-            if let known = Self.drawn.object(forKey: deliverable.id as NSString) {
-                image = known
-                return
-            }
-            guard let file = try? await load(deliverable), !Task.isCancelled,
+            guard let file = try? await load(), !Task.isCancelled,
+                  file.data.count <= AgentWork.inlineImageAtMostBytes,
                   let drawn = Self.thumbnail(file.data), !Task.isCancelled else { return }
-            Self.drawn.setObject(drawn, forKey: deliverable.id as NSString)
             image = drawn
         }
     }

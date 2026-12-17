@@ -391,6 +391,11 @@ public actor DeviceSession {
     /// again; `401 access-removed` ends the installation.
     public func sendAuthorized(_ request: TransportRequest) async throws -> TransportResponse {
         try ensureLive()
+        if !request.requiresCredential {
+            let response = try await send(request)
+            try ensureLive()
+            return response
+        }
         var first = request
         first.headers["Authorization"] = "Bearer \(try await accessToken())"
         let response = try endedIfRemoved(await send(first))

@@ -210,7 +210,7 @@ public enum ConversationTimeline {
 
             case .known(.agent):
                 let rawText = message.text ?? ""
-                let hasFiles = !(message.files ?? []).isEmpty
+                let hasFiles = message.attachments?.isEmpty == false || message.files?.isEmpty == false
                 let split = splitThinking(from: rawText)
 
                 // The recorded steps and the reasoning go into the capsule above the answer.
@@ -257,7 +257,8 @@ public enum ConversationTimeline {
                         sentIds: message.sentIds,
                         card: message.card,
                         question: message.question,
-                        steps: nil
+                        steps: nil,
+                        attachments: message.attachments
                     )))
                 }
 
@@ -700,6 +701,7 @@ public enum ConversationSearch {
         if let from = message.from, from.localizedCaseInsensitiveContains(query) { return true }
         if let label = message.label, label.localizedCaseInsensitiveContains(query) { return true }
         if let files = message.files, files.contains(where: { $0.localizedCaseInsensitiveContains(query) }) { return true }
+        if let attachments = message.attachments, attachments.contains(where: { $0.name.localizedCaseInsensitiveContains(query) }) { return true }
         if let question = message.question {
             if question.question.localizedCaseInsensitiveContains(query) { return true }
             if let options = question.options, options.contains(where: { $0.localizedCaseInsensitiveContains(query) }) { return true }

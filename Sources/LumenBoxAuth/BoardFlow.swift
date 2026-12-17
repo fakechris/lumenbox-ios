@@ -20,7 +20,7 @@ public final class BoardFlow {
         case failed(InstallationProblem)
     }
 
-    /// A deliverable's bytes, as its record's link gave them.
+    /// A file's bytes, as its record's link gave them.
     public struct File: Identifiable, Sendable {
         public let id: String
         public let name: String
@@ -44,10 +44,7 @@ public final class BoardFlow {
     /// or a family answered after one began is not the person's to see, while a reading that only
     /// crossed a refresh on the way (`load()`, which moves `generation`) is kept.
     private var revoked = 0
-    /// Deliverables' bytes read in this visit, the oldest first. What was handed over does not
-    /// change (`DeliverableRef`: copied when it was handed over), so bytes once checked against a
-    /// record's digest are that deliverable's — an image drawn inline in a conversation is read
-    /// again each time its row comes back into view. Kept to a short run of them, in memory only.
+    /// Deliverables' bytes read in this visit, the oldest first. Kept in memory only.
     private var fetched: [(id: String, digest: String, file: File)] = []
     private static let fetchedAtMost = 12
 
@@ -407,7 +404,54 @@ public final class BoardFlow {
         phase = .failed(problem)
     }
 
-    // MARK: - Deliverables
+    // MARK: - Files
+
+    private static let attachmentLimit: Int64 = 25 * 1_024 * 1_024
+    private static let attachmentMissing = InstallationProblem.refused(code: "attachment-missing", message: "", status: 404)
+    private static let attachmentTooLarge = InstallationProblem.refused(code: "attachment-too-large", message: "", status: 413)
+
+    /// The copy as sent, or the explicitly linked deliverable if the copy is gone.
+    public func file(of attachment: MessageAttachment, in conversationId: String) async throws -> File {
+        if attachment.unavailable != true {
+            do {
+                return try await sentFile(attachment.id, in: conversationId)
+            } catch {
+                guard case InstallationProblem.refused("attachment-missing", _, 404) = error,
+                      attachment.deliverableId != nil else { throw error }
+            }
+        }
+        guard let id = attachment.deliverableId else { throw Self.attachmentMissing }
+        let record = try await deliverable(id)
+        guard record.id == id, record.sizeBytes >= 0 else { throw InstallationProblem.unexpected }
+        guard record.sizeBytes <= Self.attachmentLimit else { throw Self.attachmentTooLarge }
+        let file = try await file(of: record)
+        guard file.data.count <= Self.attachmentLimit else { throw Self.attachmentTooLarge }
+        return file
+    }
+
+    private func sentFile(_ id: String, in conversationId: String) async throws -> File {
+        let path = "/api/v1/attachments/\(Self.component(id))"
+        do {
+            let transport = try await transportProvider()
+            let record = try JSONDecoder().decode(Attachment.self, from: try await get(path, over: transport))
+            guard record.id == id, record.conversationId == conversationId else { throw InstallationProblem.unexpected }
+            guard record.sizeBytes <= Self.attachmentLimit else { throw Self.attachmentTooLarge }
+            let prefix = path + "/content?link="
+            guard record.url.hasPrefix(prefix), record.sizeBytes >= 0 else { throw InstallationProblem.unexpected }
+            let link = record.url.dropFirst(prefix.count)
+            let linkCharacters = CharacterSet(charactersIn: "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_")
+            guard !link.isEmpty, link.unicodeScalars.allSatisfy(linkCharacters.contains) else { throw InstallationProblem.unexpected }
+            let response = try await transport.send(TransportRequest(method: "GET", path: record.url, requiresCredential: false))
+            if let problem = InstallationProblem.check(response) { throw problem }
+            guard response.body.count <= Self.attachmentLimit else { throw Self.attachmentTooLarge }
+            guard response.body.count == record.sizeBytes, Self.matches(response.body, digest: record.sha256) else {
+                throw InstallationProblem.unexpected
+            }
+            return File(id: id, name: record.name, mimeType: record.mimeType, data: response.body)
+        } catch {
+            throw InstallationProblem.of(error)
+        }
+    }
 
     /// A deliverable's record (`GET /deliverables/{id}`), with the link its bytes are at for five
     /// minutes.
@@ -436,8 +480,7 @@ public final class BoardFlow {
             throw InstallationProblem.of(error)
         }
         if let problem = InstallationProblem.check(response) { throw problem }
-        let digest = SHA256.hash(data: response.body).map { String(format: "%02x", $0) }.joined()
-        guard digest.lowercased() == deliverable.sha256.lowercased() else { throw InstallationProblem.unexpected }
+        guard Self.matches(response.body, digest: deliverable.sha256) else { throw InstallationProblem.unexpected }
         let file = File(id: deliverable.id, name: deliverable.name, mimeType: deliverable.mimeType, data: response.body)
         fetched.append((deliverable.id, deliverable.sha256, file))
         if fetched.count > Self.fetchedAtMost { fetched.removeFirst() }
@@ -445,6 +488,10 @@ public final class BoardFlow {
     }
 
     // MARK: - Inside
+
+    private static func matches(_ bytes: Data, digest: String) -> Bool {
+        SHA256.hash(data: bytes).map { String(format: "%02x", $0) }.joined() == digest.lowercased()
+    }
 
     private func get(_ path: String, over transport: any APITransport) async throws -> Data {
         let response = try await transport.send(TransportRequest(method: "GET", path: path, headers: ["accept": "application/json"]))

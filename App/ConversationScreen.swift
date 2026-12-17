@@ -229,8 +229,7 @@ struct ConversationScreen: View {
         !flow.canWrite || (flow.isPersonalMac && model.personal.isAsleepOrAway)
     }
 
-    /// The agent's work (`RosterFlow.agentWork`): its bar at the top, the deliverables behind the
-    /// files it sent, and the tasks its words name.
+    /// The agent's work (`RosterFlow.agentWork`): its bar at the top and the tasks its words name.
     private var agentWork: [Work] {
         connection.map { model.roster(for: $0) }?.agentWork[agentId ?? ""] ?? []
     }
@@ -273,11 +272,8 @@ struct ConversationScreen: View {
     private var surroundings: ConversationSurroundings {
         ConversationSurroundings(
             work: agentWork,
-            deliverable: { name in
-                AgentWork.handedOver(fileNamed: name, in: self.agentWork, conversation: self.flow.conversationId)
-            },
-            openFile: openDeliverable,
-            loadFile: loadDeliverable
+            openFile: openAttachment,
+            loadFile: loadAttachment
         )
     }
 
@@ -363,7 +359,7 @@ struct ConversationScreen: View {
             markOpened()
             updateWorking()
         }
-        // The agent's work — the bar at the top, the files it sent, the tasks its words name — is
+        // The agent's work — the bar at the top and the tasks its words name — is
         // read now and again with the roster while this conversation is on screen (`RosterFlow.follow`).
         .task(id: agentId) {
             guard let agentId, let roster = connection.map({ model.roster(for: $0) }) else { return }
@@ -508,7 +504,7 @@ struct ConversationScreen: View {
             }
             if !liveProcess.visibleText.isEmpty {
                 AgentWordsView(
-                    text: liveProcess.visibleText, files: nil, from: nil,
+                    text: liveProcess.visibleText, from: nil,
                     incomplete: flow.live.missedWords, surroundings: surroundings
                 )
                 .id("live:text")
@@ -751,16 +747,13 @@ struct ConversationScreen: View {
         )
     }
 
-    /// A file the agent sent that a piece of work handed over (`INV-2698`): its record, then its
-    /// bytes through the record's link, written to a protected file for the system's preview.
-    private func openDeliverable(_ ref: DeliverableRef) {
-        guard let boardFlow, opening == nil else { return }
-        opening = ref.id
+    private func openAttachment(_ attachment: MessageAttachment) {
+        guard opening == nil else { return }
+        opening = attachment.id
         Task {
             defer { opening = nil }
             do {
-                let record = try await boardFlow.deliverable(ref.id)
-                let file = try await boardFlow.file(of: record)
+                let file = try await loadAttachment(attachment)
                 preview = try PreparedPreviewFile(file: file)
             } catch let problem as InstallationProblem {
                 previewProblem = problem
@@ -770,11 +763,9 @@ struct ConversationScreen: View {
         }
     }
 
-    /// The bytes of a deliverable, for a card that draws them as they are (`InlineImageCard`).
-    private func loadDeliverable(_ ref: DeliverableRef) async throws -> BoardFlow.File {
+    private func loadAttachment(_ attachment: MessageAttachment) async throws -> BoardFlow.File {
         guard let boardFlow else { throw InstallationProblem.unexpected }
-        let record = try await boardFlow.deliverable(ref.id)
-        return try await boardFlow.file(of: record)
+        return try await boardFlow.file(of: attachment, in: flow.conversationId)
     }
 
     // MARK: - Who reads it (`INV-2995`)
@@ -1203,7 +1194,8 @@ struct MessageView: View {
             }
         case .known(.agent), .known(.teammate):
             AgentWordsView(
-                text: message.text ?? "", files: message.files ?? [], from: message.from,
+                text: message.text ?? "", from: message.from, attachments: message.attachments,
+                legacyFiles: message.files ?? [],
                 incomplete: flow.incompleteStandIns.contains(message.id), surroundings: surroundings
             )
         case .known(.notice):
@@ -1345,8 +1337,9 @@ struct MessageView: View {
 /// above them says so, until the record's whole ones take their place.
 struct AgentWordsView: View {
     let text: String
-    let files: [String]?
     let from: String?
+    var attachments: [MessageAttachment]? = nil
+    var legacyFiles: [String] = []
     var incomplete = false
     /// The tasks the words may name, and what the files open as (`INV-2698`).
     var surroundings = ConversationSurroundings()
@@ -1366,14 +1359,20 @@ struct AgentWordsView: View {
             if !text.isEmpty {
                 ConversationMarkdownView(text: text, work: surroundings.work)
             }
-            ForEach(files ?? [], id: \.self) { file in
-                let handed = surroundings.deliverable(file)
-                AttachmentCard(
-                    name: file,
-                    deliverable: handed,
-                    open: { if let handed { surroundings.openFile(handed) } },
-                    load: surroundings.loadFile
-                )
+            if let attachments {
+                ForEach(attachments.indices, id: \.self) { index in
+                    let attachment = attachments[index]
+                    AttachmentCard(
+                        attachment: attachment,
+                        open: { surroundings.openFile(attachment) },
+                        load: { try await surroundings.loadFile(attachment) }
+                    )
+                    .id(attachment.id)
+                }
+            } else {
+                ForEach(legacyFiles.indices, id: \.self) { index in
+                    AttachmentCardShape(name: legacyFiles[index], unavailable: true)
+                }
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -1385,10 +1384,8 @@ struct AgentWordsView: View {
 struct ConversationSurroundings {
     /// The agent's work, among which the words' task ids are looked for.
     var work: [Work] = []
-    /// The deliverable a file is, by its name; nil when nothing handed over a file of that name.
-    var deliverable: (String) -> DeliverableRef? = { _ in nil }
-    var openFile: (DeliverableRef) -> Void = { _ in }
-    var loadFile: (DeliverableRef) async throws -> BoardFlow.File = { _ in throw InstallationProblem.unexpected }
+    var openFile: (MessageAttachment) -> Void = { _ in }
+    var loadFile: (MessageAttachment) async throws -> BoardFlow.File = { _ in throw InstallationProblem.unexpected }
 }
 
 /// A task named in the words, tapped: its page opens (`WorkScreen`).
@@ -1459,7 +1456,14 @@ extension View {
         ) { _ in
             Button("OK", role: .cancel) {}
         } message: { problem in
-            problem.message
+            switch problem {
+            case .refused("attachment-too-large", _, _):
+                Text("This file is too large to open.")
+            case .refused("attachment-missing", _, _):
+                Text("This file is no longer available.")
+            default:
+                problem.message
+            }
         }
     }
 }
@@ -1473,33 +1477,29 @@ struct PageHeightKey: PreferenceKey {
     }
 }
 
-/// A file the agent sent, as a card of a fixed shape whatever its name's length (`INV-2698`). A
-/// message carries the name alone; what a phone may open of a file is what a piece of work handed
-/// over (`AgentWork.handedOver`) — such a card opens whole, in the system's preview, and an image
-/// small enough is drawn as itself. A name nothing handed over stays a card that opens nothing.
+/// A file the agent sent, shown inline when it is a small image.
 struct AttachmentCard: View {
-    let name: String
-    var deliverable: DeliverableRef? = nil
-    var open: () -> Void = {}
-    var load: ((DeliverableRef) async throws -> BoardFlow.File)? = nil
+    let attachment: MessageAttachment
+    let open: () -> Void
+    let load: () async throws -> BoardFlow.File
 
     var body: some View {
-        if let deliverable, let load, AgentWork.showsInline(name: name, sizeBytes: deliverable.sizeBytes) {
-            // The card is the deliverable's, not the name's: a newer deliverable handed over under
-            // the same name is another card, with its own image — never one file's image opening
-            // another's.
-            InlineImageCard(deliverable: deliverable, load: load, open: open)
-                .id(deliverable.id)
-        } else if let deliverable {
-            Button(action: open) {
-                AttachmentCardShape(name: name, sizeBytes: deliverable.sizeBytes)
-                    .contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
-            .accessibilityLabel("Open file")
-            .accessibilityIdentifier("conversation.file." + deliverable.id)
+        if attachment.unavailable == true, attachment.deliverableId == nil {
+            AttachmentCardShape(name: attachment.name, sizeBytes: attachment.sizeBytes, unavailable: true)
         } else {
-            AttachmentCardShape(name: name, sizeBytes: nil)
+            Group {
+                if AgentWork.showsInline(attachment) {
+                    InlineImageCard(attachment: attachment, load: load, open: open)
+                } else {
+                    Button(action: open) {
+                        AttachmentCardShape(name: attachment.name, sizeBytes: attachment.sizeBytes)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+            .accessibilityLabel(Text(attachment.name))
+            .accessibilityIdentifier("conversation.file." + attachment.id)
         }
     }
 }
@@ -1508,6 +1508,7 @@ struct AttachmentCard: View {
 struct AttachmentCardShape: View {
     let name: String
     var sizeBytes: Int64? = nil
+    var unavailable = false
 
     private var ext: String {
         (name as NSString).pathExtension.uppercased()
@@ -1525,6 +1526,7 @@ struct AttachmentCardShape: View {
 
     /// Its kind by its name, and how big it is when that is known.
     private var kind: String {
+        if unavailable { return String(localized: "File unavailable") }
         let kind = ext.isEmpty ? String(localized: "File") : ext
         guard let sizeBytes else { return kind }
         return L10n.format("%@ · %@", kind, ByteCountFormatter.string(fromByteCount: sizeBytes, countStyle: .file))

@@ -1,6 +1,8 @@
 import Foundation
 import Testing
+@testable import LumenBoxAuth
 @testable import LumenBoxRelay
+@testable import LumenBoxTransport
 
 /// Thread-safe collector for callbacks fired from the mux actor.
 private final class Collector<Value: Sendable>: @unchecked Sendable {
@@ -72,6 +74,33 @@ private struct Boom: LocalizedError {
 
 @Suite("RelayMux mirrors src/mobile-relay/mux.ts", .timeLimit(.minutes(1)))
 struct RelayMuxTests {
+    @Test("An attachment record and its content link both travel through Relay")
+    @MainActor
+    func conversationAttachment() async throws {
+        let world = try World.make()
+        defer { world.cleanup() }
+        let fixture = AttachmentFixture(id: "at_relay", bytes: Data(repeating: 0xab, count: 96 * 1_024))
+        let record = try fixture.record()
+        let requests = Collector<VirtualHttpRequest>()
+        let pair = try makePair(hostHandlers: RelayMux.HostHandlers(onHttpRequest: { request, _ in
+            requests.append(request)
+            switch (request.method, request.path) {
+            case ("GET", fixture.path): return HostHttpResponse(status: 200, body: .buffered(record))
+            case ("GET", fixture.link): return HostHttpResponse(status: 200, body: .buffered(fixture.bytes))
+            default: return HostHttpResponse(status: 404)
+            }
+        }))
+        let loader = BoardFlow(connectionId: "personal-mac", store: world.store, transportProvider: {
+            RelayMuxTransport(mux: pair.client)
+        })
+        let file = try await loader.file(of: fixture.card(), in: fixture.conversation)
+        #expect(file.data == fixture.bytes)
+        #expect(requests.all.map(\.path) == [fixture.path, fixture.link])
+        #expect(requests.all.last?.headers.isEmpty == true)
+        await pair.client.close()
+        await pair.host.close()
+    }
+
     /// Two multiplexers wired in memory through a real `Noise_IK` session pair.
     private func makePair(
         hostHandlers: RelayMux.HostHandlers,
