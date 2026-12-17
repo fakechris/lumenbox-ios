@@ -497,4 +497,62 @@ struct StartConversationFlowTests {
         #expect(MessageSpeaker.of(mineAfterRestart, on: .organisation, sentFromHere: relaunchedFlow.wasSentFromHere(mineAfterRestart)) == .me)
         #expect(MessageSpeaker.of(theirsAfterRestart, on: .organisation, sentFromHere: relaunchedFlow.wasSentFromHere(theirsAfterRestart)) == .member)
     }
+
+    @Test("Final refusal on retry or automatic replay records failedStart so the sender can recover their text")
+    func refusedReplayPreservesTextForRecovery() async throws {
+        let world = try makeWorld()
+        defer { try? FileManager.default.removeItem(at: world.root) }
+        let list = makeFlow(world)
+
+        world.server.nextStartResponses = [
+            TransportResponse(statusCode: 503, body: Data(envelope("unavailable", message: "Try again").utf8)),
+            TransportResponse(statusCode: 403, body: Data(envelope("api-role-needed", message: "Viewer cannot write").utf8)),
+        ]
+
+        let queued = await list.startConversation(agentId: "ag-1", text: "Important opening draft", canWrite: true)
+        guard case .queued = queued else {
+            Issue.record("expected .queued, got \(queued)")
+            return
+        }
+
+        await list.flushPendingStarts()
+        #expect(list.pendingStarts.isEmpty)
+        let failure = try #require(list.failedStart(for: "ag-1"))
+        #expect(failure.text == "Important opening draft")
+        #expect(failure.problem == .refused(code: "api-role-needed", message: "Viewer cannot write", status: 403))
+
+        list.clearFailedStart(for: "ag-1")
+        #expect(list.failedStart(for: "ag-1") == nil)
+    }
+
+    @Test("Discarding a queued start while another start is flushing skips the discarded agent")
+    func discardedStartIsNotReplayedMidFlush() async throws {
+        let world = try makeWorld()
+        defer { try? FileManager.default.removeItem(at: world.root) }
+        let list = makeFlow(world)
+
+        world.server.nextStartResponses = [
+            TransportResponse(statusCode: 503, body: Data(envelope("unavailable").utf8)),
+            TransportResponse(statusCode: 503, body: Data(envelope("unavailable").utf8)),
+        ]
+        _ = await list.startConversation(agentId: "ag-1", text: "Keep me", canWrite: true)
+        _ = await list.startConversation(agentId: "ag-2", text: "Discard me", canWrite: true)
+        #expect(list.pendingStarts.count == 2)
+
+        let gate = ChatGate()
+        world.server.holdNextStart = gate
+        let flushTask = Task { await list.flushPendingStarts() }
+        try await gate.waitUntilArrived(within: .seconds(2))
+
+        // Discard ag-2 while ag-1 is in flight.
+        list.discardPendingStart(for: "ag-2")
+        await gate.release()
+        await flushTask.value
+
+        #expect(list.conversations.map(\.agentId) == ["ag-1"])
+        #expect(list.pendingStarts.isEmpty)
+        // ag-2 was only sent during the initial 503 attempt, never replayed after discard.
+        let ag2Requests = world.server.startRequests.filter { $0.body.agentId == "ag-2" }
+        #expect(ag2Requests.count == 1)
+    }
 }
