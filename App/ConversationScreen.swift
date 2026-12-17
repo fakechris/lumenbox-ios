@@ -1369,10 +1369,10 @@ struct AgentWordsView: View {
                     )
                     .id(attachment.id)
                 }
-            } else {
-                ForEach(legacyFiles.indices, id: \.self) { index in
-                    AttachmentCardShape(name: legacyFiles[index], unavailable: true)
-                }
+            }
+            let unavailable = ConversationTimeline.unrepresentedFiles(legacyFiles, attachments: attachments ?? [])
+            ForEach(unavailable.indices, id: \.self) { index in
+                AttachmentCardShape(name: unavailable[index], unavailable: true)
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)

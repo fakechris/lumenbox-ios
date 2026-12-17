@@ -95,6 +95,16 @@ public enum ConversationTimelineItem: Identifiable, Equatable, Sendable {
 /// Pure, deterministic transformer that turns raw `Message` history + echoes and live streaming
 /// state into noise-reduced timeline items (`INV-2281`).
 public enum ConversationTimeline {
+    public static func unrepresentedFiles(_ files: [String], attachments: [MessageAttachment]) -> [String] {
+        var counts: [String: Int] = [:]
+        for attachment in attachments { counts[attachment.name, default: 0] += 1 }
+        return files.filter { name in
+            guard counts[name, default: 0] > 0 else { return true }
+            counts[name, default: 0] -= 1
+            return false
+        }
+    }
+
     public struct ThinkingSplit: Equatable, Sendable {
         public let thoughts: [String]
         public let visibleText: String

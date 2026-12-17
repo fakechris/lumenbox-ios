@@ -175,4 +175,17 @@ struct ConversationAttachmentTests {
         let roundTrip = try JSONDecoder().decode(MessagePage.self, from: JSONEncoder().encode(page))
         #expect(roundTrip.items == page.items)
     }
+
+    @Test("Legacy file placeholders cover each missing card, including same-name duplicates")
+    func legacyFilePlaceholders() {
+        let names = ["lost.txt", "picture.png", "other.txt", "picture.png", "kept.png", "other.txt"]
+        let attachments = [
+            AttachmentFixture(id: "at_1").card(),
+            AttachmentFixture(id: "at_2", name: "kept.png").card(),
+        ]
+        #expect(ConversationTimeline.unrepresentedFiles(names, attachments: attachments) == [
+            "lost.txt", "other.txt", "picture.png", "other.txt",
+        ])
+        #expect(ConversationTimeline.unrepresentedFiles(names, attachments: []) == names)
+    }
 }
