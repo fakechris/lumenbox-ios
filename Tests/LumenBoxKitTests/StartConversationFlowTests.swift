@@ -299,25 +299,25 @@ struct StartConversationFlowTests {
             id: "vic",
             name: "Vic",
             role: .known(.viewer),
-            credential: Credential(id: "c-vic", kind: .known(.device), label: "Vic's phone", scopes: ["chat:read", "chat:write"], createdAt: "2026-12-01T00:00:00Z", expiresAt: nil)
+            credential: Credential(id: "c-vic", kind: .known(.device), label: "Vic's phone", scopes: ["chat:read", "chat:write"], createdAt: "2026-12-01T00:00:00Z", expiresAt: "2027-01-01T00:00:00Z")
         )
         let readOnlyDriver = Me(
             id: "sam",
             name: "Sam",
             role: .known(.driver),
-            credential: Credential(id: "c-sam", kind: .known(.device), label: "Sam's phone", scopes: ["chat:read"], createdAt: "2026-12-01T00:00:00Z", expiresAt: nil)
+            credential: Credential(id: "c-sam", kind: .known(.device), label: "Sam's phone", scopes: ["chat:read"], createdAt: "2026-12-01T00:00:00Z", expiresAt: "2027-01-01T00:00:00Z")
         )
         let writer = Me(
             id: "dee",
             name: "Dee",
             role: .known(.driver),
-            credential: Credential(id: "c-dee", kind: .known(.device), label: "Dee's phone", scopes: ["chat:read", "chat:write"], createdAt: "2026-12-01T00:00:00Z", expiresAt: nil)
+            credential: Credential(id: "c-dee", kind: .known(.device), label: "Dee's phone", scopes: ["chat:read", "chat:write"], createdAt: "2026-12-01T00:00:00Z", expiresAt: "2027-01-01T00:00:00Z")
         )
         let admin = Me(
             id: "roy",
             name: "Roy",
             role: .known(.admin),
-            credential: Credential(id: "c-roy", kind: .known(.device), label: "Roy's phone", scopes: ["chat:read", "chat:write"], createdAt: "2026-12-01T00:00:00Z", expiresAt: nil)
+            credential: Credential(id: "c-roy", kind: .known(.device), label: "Roy's phone", scopes: ["chat:read", "chat:write"], createdAt: "2026-12-01T00:00:00Z", expiresAt: "2027-01-01T00:00:00Z")
         )
 
         #expect(!viewer.canWriteConversations)
