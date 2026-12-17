@@ -120,7 +120,7 @@ private final class StartConversationServer: StreamingTransport, @unchecked Send
         }
 
         if request.method == "GET", request.path.hasPrefix("/api/v1/changes") {
-            return try jsonResponse(200, ChangePage(items: [], durableSeq: 0, hasMore: false, reset: false))
+            return try jsonResponse(200, Changes(items: [], durableSeq: 0, hasMore: false, reset: false))
         }
 
         if request.method == "GET", request.path.hasPrefix("/api/v1/conversations?") {
@@ -299,25 +299,25 @@ struct StartConversationFlowTests {
             id: "vic",
             name: "Vic",
             role: .known(.viewer),
-            credential: Credential(id: "c-vic", kind: .known(.device), label: "Vic's phone", scopes: ["chat:read", "chat:write"])
+            credential: Credential(id: "c-vic", kind: .known(.device), label: "Vic's phone", scopes: ["chat:read", "chat:write"], createdAt: "2026-12-01T00:00:00Z", expiresAt: nil)
         )
         let readOnlyDriver = Me(
             id: "sam",
             name: "Sam",
             role: .known(.driver),
-            credential: Credential(id: "c-sam", kind: .known(.device), label: "Sam's phone", scopes: ["chat:read"])
+            credential: Credential(id: "c-sam", kind: .known(.device), label: "Sam's phone", scopes: ["chat:read"], createdAt: "2026-12-01T00:00:00Z", expiresAt: nil)
         )
         let writer = Me(
             id: "dee",
             name: "Dee",
             role: .known(.driver),
-            credential: Credential(id: "c-dee", kind: .known(.device), label: "Dee's phone", scopes: ["chat:read", "chat:write"])
+            credential: Credential(id: "c-dee", kind: .known(.device), label: "Dee's phone", scopes: ["chat:read", "chat:write"], createdAt: "2026-12-01T00:00:00Z", expiresAt: nil)
         )
         let admin = Me(
             id: "roy",
             name: "Roy",
             role: .known(.admin),
-            credential: Credential(id: "c-roy", kind: .known(.device), label: "Roy's phone", scopes: ["chat:read", "chat:write"])
+            credential: Credential(id: "c-roy", kind: .known(.device), label: "Roy's phone", scopes: ["chat:read", "chat:write"], createdAt: "2026-12-01T00:00:00Z", expiresAt: nil)
         )
 
         #expect(!viewer.canWriteConversations)
