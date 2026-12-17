@@ -147,9 +147,14 @@ struct PushPreferencesScreen: View {
             : nil
         let preferences = ConnectionPushPreferences(level: changingLevel ?? level, quietHours: quietHours)
         save.submit(preferences, debounced: debounced) { preferences in
-            let synced = try await pushDelegate.updatePreferences(
-                for: connection, preferences: preferences, preservingLevel: changingLevel == nil
-            )
+            let synced: Bool
+            if changingLevel == nil {
+                synced = try await pushDelegate.updatePreferences(
+                    for: connection, preferences: preferences, preservingLevel: true
+                )
+            } else {
+                synced = try await pushDelegate.updatePreferences(for: connection, preferences: preferences)
+            }
             level = pushDelegate.preferences(for: connection).level
             return synced
         }
