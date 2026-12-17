@@ -83,11 +83,8 @@ public final class BoardFlow {
         generation += 1
         let asked = generation
         let before = clock
-        if board == nil, work.isEmpty {
-            board = cachedBoard()
-            work = cachedWork()
-            phase = board == nil ? .loading : .ready
-        }
+        restoreCacheIfNeeded()
+        if phase == .idle { phase = board == nil ? .loading : .ready }
         let transport: any APITransport
         do {
             transport = try await transportProvider()
@@ -165,6 +162,7 @@ public final class BoardFlow {
     }
 
     private func reread(_ id: String) async -> Work? {
+        restoreCacheIfNeeded()
         let asked = generation
         do {
             let transport = try await transportProvider()
@@ -503,6 +501,12 @@ public final class BoardFlow {
         guard let offline = try? sessionStore.offline() else { return }
         if let board { try? offline.put(board, table: "board", key: "board") }
         try? offline.put(work, table: "work", key: "list")
+    }
+
+    private func restoreCacheIfNeeded() {
+        guard phase == .idle, board == nil, work.isEmpty else { return }
+        board = cachedBoard()
+        work = cachedWork()
     }
 
     private static func component(_ id: String) -> String {

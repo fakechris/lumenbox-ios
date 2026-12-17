@@ -720,6 +720,24 @@ struct BoardFlowTests {
         #expect(flow.lastProblem == .refused(code: "api-not-found", message: "refused for the test", status: 404))
     }
 
+    @Test func refreshingATaskOnColdLaunchPreservesOtherCachedTasks() async throws {
+        let world = try makeWorld()
+        defer { try? FileManager.default.removeItem(at: world.root) }
+        world.server.work = [work("w-1", title: "Before completion"), work("w-2", title: "Other task")]
+        await makeFlow(world).load()
+
+        world.server.work = [work("w-1", title: "Completed")]
+        let cold = makeFlow(world)
+        #expect(cold.work.isEmpty)
+        #expect(await cold.refresh("w-1")?.title == "Completed")
+        #expect(cold.cachedWork().map(\.title) == ["Completed", "Other task"])
+
+        world.server.down = true
+        let offline = makeFlow(world)
+        await offline.load()
+        #expect(offline.work.map(\.id) == ["w-1", "w-2"])
+    }
+
     @Test("A deliverable's record is read, then its bytes through its link, checked against the digest")
     func deliverables() async throws {
         let world = try makeWorld()
