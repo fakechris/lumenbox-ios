@@ -40,6 +40,7 @@ public final class BoardFlow {
     /// while it was on its way — so the card read since is kept (`latest(_:since:)`).
     private var clock = 0
     private var rereadAt: [String: Int] = [:]
+    private var cachedWorkIDs: Set<String> = []
     /// Counts the times the device's access was removed (`emptied`), and nothing else: a history
     /// or a family answered after one began is not the person's to see, while a reading that only
     /// crossed a refresh on the way (`load()`, which moves `generation`) is kept.
@@ -113,6 +114,7 @@ public final class BoardFlow {
             let page = try JSONDecoder().decode(WorkPage.self, from: try await get("/api/v1/work?limit=100", over: transport))
             guard asked == generation else { return }
             work = page.items.map { latest($0, since: before) }
+            cachedWorkIDs.removeAll()
             nextCursor = page.nextCursor
             remember()
         } catch {
@@ -145,10 +147,12 @@ public final class BoardFlow {
         }
     }
 
-    /// One card: as the lists hold it, else read (`GET /work/{id}`), kept with the rest, and cached.
+    /// One card: as this visit read it, else read (`GET /work/{id}`), falling back to disk when offline.
     public func card(_ id: String) async -> Work? {
-        if let known = work.first(where: { $0.id == id }) { return known }
-        return await reread(id)
+        if let known = work.first(where: { $0.id == id }), !cachedWorkIDs.contains(id) { return known }
+        if let read = await reread(id) { return read }
+        guard lastRefreshProblem == .offline, cachedWorkIDs.contains(id) else { return nil }
+        return work.first(where: { $0.id == id })
     }
 
     /// Why the last card read on its own did not go through (`refresh`): the decision it followed
@@ -170,6 +174,7 @@ public final class BoardFlow {
             guard asked == generation else { return nil }
             clock += 1
             rereadAt[id] = clock
+            cachedWorkIDs.remove(id)
             lastRefreshProblem = nil
             if let held = work.firstIndex(where: { $0.id == id }) {
                 work[held] = read
@@ -395,6 +400,7 @@ public final class BoardFlow {
         revoked += 1
         board = nil
         work = []
+        cachedWorkIDs.removeAll()
         nextCursor = nil
         history = [:]
         historyCursor = [:]
@@ -507,6 +513,7 @@ public final class BoardFlow {
         guard phase == .idle, board == nil, work.isEmpty else { return }
         board = cachedBoard()
         work = cachedWork()
+        cachedWorkIDs = Set(work.map(\.id))
     }
 
     private static func component(_ id: String) -> String {

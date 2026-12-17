@@ -726,16 +726,23 @@ struct BoardFlowTests {
         world.server.work = [work("w-1", title: "Before completion"), work("w-2", title: "Other task")]
         await makeFlow(world).load()
 
-        world.server.work = [work("w-1", title: "Completed")]
+        let handedOver = DeliverableRef(id: "file-1", name: "notes.txt", sizeBytes: 10, at: "2026-12-01T11:00:00Z")
+        world.server.work = [
+            work("w-1", title: "Completed"),
+            work("w-2", title: "Other task", deliverables: [handedOver]),
+        ]
         let cold = makeFlow(world)
         #expect(cold.work.isEmpty)
         #expect(await cold.refresh("w-1")?.title == "Completed")
         #expect(cold.cachedWork().map(\.title) == ["Completed", "Other task"])
+        #expect(await cold.card("w-2")?.deliverables?.map(\.id) == ["file-1"])
+        #expect(world.server.reads("/api/v1/work/w-2").count == 1)
 
         world.server.down = true
         let offline = makeFlow(world)
         await offline.load()
         #expect(offline.work.map(\.id) == ["w-1", "w-2"])
+        #expect(await offline.card("w-2")?.deliverables?.map(\.id) == ["file-1"])
     }
 
     @Test("A deliverable's record is read, then its bytes through its link, checked against the digest")
