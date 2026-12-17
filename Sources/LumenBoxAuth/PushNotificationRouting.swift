@@ -21,8 +21,10 @@ public enum PushNotificationRoute: Equatable, Sendable {
     /// The installation is gone from this phone, or was signed in again since the banner was
     /// delivered: nowhere at all.
     case nowhere
-    /// A work ended: the installation's board.
+    /// A completed task could not be opened.
     case board(installationId: String)
+    /// A completion names a task, independently of what is in the inbox.
+    case completedTask(installationId: String, workId: String)
     /// The task's page.
     case task(installationId: String, workId: String)
     /// The conversation whose dock holds the item; it finds and opens it.
@@ -51,7 +53,10 @@ public enum PushNotificationRouting {
             return .nowhere
         }
         if reference.isWork {
-            return .board(installationId: connection.id)
+            guard let workId = reference.itemId, !workId.isEmpty else {
+                return .board(installationId: connection.id)
+            }
+            return .completedTask(installationId: connection.id, workId: workId)
         }
         // A fallback banner names no item: what waits in the installation it came from is the nearest.
         guard let itemId = reference.itemId else {
@@ -76,5 +81,10 @@ public enum PushNotificationRouting {
             return .task(installationId: connection.id, workId: workId)
         }
         return .needsYou(installationId: connection.id, itemId: item.id, gone: false)
+    }
+
+    public static func completionDestination(installationId: String, work: Work?) -> PushNotificationRoute {
+        guard let work else { return .board(installationId: installationId) }
+        return .task(installationId: installationId, workId: work.id)
     }
 }

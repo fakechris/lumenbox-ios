@@ -9,8 +9,8 @@
     },
     "pref_failed" : {
       "localizations" : {
-        "en" : { "stringUnit" : { "state" : "translated", "value" : "Push preferences could not sync; they remain saved locally." } },
-        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "推送偏好同步失败，已保存在这台手机上。" } }
+        "en" : { "stringUnit" : { "state" : "translated", "value" : "Could not sync your notification preferences." } },
+        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "无法同步你的通知偏好。" } }
       }
     },
     "pref_from" : {

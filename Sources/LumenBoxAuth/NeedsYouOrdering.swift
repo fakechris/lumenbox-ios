@@ -5,14 +5,15 @@ import LumenBoxContract
 /// tightest three and the `Needs you` list all read an inbox through here, so none of them works
 /// the order out on its own and the three can never disagree.
 ///
-/// Approvals and drafts to confirm come first, then questions, then the rest — a notice among them,
-/// as the count of what waits has always held everything. Within a level what has a deadline comes
+/// Confirmations come first, then questions and requests, then spend limits and pauses, as on Mac.
+/// A notice still counts among the rest. Within a level what has a deadline comes
 /// before what has none, the sooner first; what is left stands as the server listed it. Raised
 /// incidents go ahead of all of these once the contract can tell of one: no kind does today.
 public enum NeedsYouOrdering {
     public enum Level: Int, Comparable, Sendable {
         case confirmation
         case question
+        case pause
         case rest
 
         public static func < (lhs: Level, rhs: Level) -> Bool {
@@ -40,9 +41,10 @@ public enum NeedsYouOrdering {
     }
 
     public static func level(of item: InboxItem) -> Level {
-        switch item.kind {
-        case .known(.approval), .known(.outbox): .confirmation
-        case .known(.question): .question
+        switch item.kind.rawValue {
+        case "approval", "outbox": .confirmation
+        case "question", "secret", "handover", "credentials": .question
+        case "spend-limit", "paused", "routine-paused": .pause
         default: .rest
         }
     }

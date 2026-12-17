@@ -28,6 +28,7 @@ struct MeScreen: View {
     /// How each installation stands: a personal Mac's from its flow, as it changes; an
     /// organisation's from its server, the last time it was asked (`refreshStandings`).
     @State private var standings: [String: InstallationStanding] = [:]
+    @State private var standingsRefresh = 0
     /// Where each installation's changes were read to, as it stood when 我 was last refreshed.
     @State private var positions: [String: Int64?] = [:]
     @State private var pushOn = false
@@ -134,9 +135,14 @@ struct MeScreen: View {
     }
 
     private func refreshStandings() async {
-        // One at a time, so a server that does not answer does not hold the others back twice over.
-        for installation in model.installations where installation.kind == .organisation {
-            standings[installation.id] = await model.standing(of: installation)
+        standingsRefresh += 1
+        let refresh = standingsRefresh
+        let model = model
+        await InstallationStanding.refreshOrganisations(model.installations, read: { installation in
+            await model.standing(of: installation)
+        }) { installation, standing in
+            guard refresh == standingsRefresh, model.store.isCurrentInstallation(installation) else { return }
+            standings[installation.id] = standing
         }
     }
 

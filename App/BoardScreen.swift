@@ -136,8 +136,7 @@ struct TasksScreen: View {
 
     let flow: BoardFlow
     let conversations: ConversationsFlow
-    /// The list or the board: the person's choice, kept while the tabs stand — and where a tapped
-    /// banner about a work that ended asks to land (`INV-2687`).
+    /// The list or the board: the person's choice, kept while the tabs stand.
     @Binding var shown: Shown
     @State private var scope: TaskList.Scope = .owesMe
     /// Nil for every agent.
@@ -575,8 +574,7 @@ struct WorkScreen: View {
         .task(id: shown.id) { await readRuns() }
         .task(id: shown.topLevelId) { await readFamily() }
         .sheet(item: $preview) { file in
-            QuickLookPreview(file: file)
-                .ignoresSafeArea()
+            DeliverablePreviewSheet(file: file)
         }
         // A stop drops the task and cannot be taken back: confirmed first.
         .confirmationDialog("Stop this task?", isPresented: $confirmingStop, titleVisibility: .visible) {

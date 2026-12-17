@@ -101,4 +101,14 @@ struct XcodeGenProjectTests {
         #expect(screen.contains("selection: quietUntilBinding"))
         #expect(!screen.contains(".onChange(of: quietHoursEnabled)"))
     }
+
+    @Test func boardUsesSharedPreviewWithSaveOrShare() throws {
+        let root = URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+        let board = try String(contentsOf: root.appendingPathComponent("App/BoardScreen.swift"), encoding: .utf8)
+        let preview = try String(contentsOf: root.appendingPathComponent("App/NeedDockView.swift"), encoding: .utf8)
+        #expect(board.contains("DeliverablePreviewSheet(file: file)"))
+        #expect(preview.contains("ShareLink(item: file.url)"))
+        #expect(preview.contains("Label(\"Save or share…\""))
+    }
 }

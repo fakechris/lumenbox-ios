@@ -1,5 +1,15 @@
 import Foundation
 import Testing
+
+@Test func retryOnlyForTransientUploadFailures() {
+    #expect(UploadPolicy.canRetry(InstallationProblem.offline))
+    #expect(UploadPolicy.canRetry(InstallationProblem.refused(code: "api-rate-limited", message: "", status: 429)))
+    #expect(UploadPolicy.canRetry(UploadRefused(reason: .boxNotRunning)))
+    #expect(!UploadPolicy.canRetry(UploadRefused(reason: .typeRefused)))
+    #expect(!UploadPolicy.canRetry(UploadRefused(reason: .tooLarge(kind: .file, limitBytes: 1))))
+    #expect(!UploadPolicy.canRetry(InstallationProblem.accessRemoved))
+    #expect(!UploadPolicy.canRetry(CancellationError()))
+}
 @testable import LumenBoxAuth
 
 /// What may be uploaded, as the contract says of it (`UploadPolicy`, `INV-2666`): an image 10 MB,

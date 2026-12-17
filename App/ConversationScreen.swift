@@ -100,8 +100,14 @@ struct ConversationScreen: View {
     @State private var uploadingCount = 0
     @State private var sending = false
     @State private var problem: InstallationProblem?
-    /// What the server said of an upload, in its own three terms (`UploadRefused`, `INV-2666`).
-    @State private var uploadProblem: UploadRefused.Reason?
+    @State private var failedUploads: [FailedUpload] = []
+
+    private struct FailedUpload: Identifiable {
+        let id: String
+        let name: String
+        let error: any Error
+        let retry: ConversationUpload?
+    }
     /// The files a message refused for good had that the server has let go of since, by name: put
     /// back, the words are, and these are not — the person chooses them again (`INV-2993`).
     @State private var filesGone: [String] = []
@@ -857,10 +863,20 @@ struct ConversationScreen: View {
             if uploadingCount > 0 {
                 ProgressView("Uploading…")
             }
-            if let uploadProblem {
-                uploadProblemText(uploadProblem)
-                    .font(.caption)
-                    .foregroundStyle(.red)
+            ForEach(failedUploads) { failure in
+                VStack(alignment: .leading) {
+                    Label(failure.name, systemImage: "exclamationmark.circle")
+                    uploadProblemText(failure.error)
+                        .font(.caption)
+                    HStack {
+                        if let upload = failure.retry {
+                            Button("Try again") { retryUpload(upload) }
+                                .buttonStyle(.bordered)
+                        }
+                        Button("Remove") { failedUploads.removeAll { $0.id == failure.id } }
+                            .buttonStyle(.bordered)
+                    }
+                }
             }
             if !filesGone.isEmpty {
                 Text(L10n.format("The server no longer keeps %@. Choose the file again.", filesGone.joined(separator: ", ")))
@@ -926,7 +942,7 @@ struct ConversationScreen: View {
                         } label: {
                             Image(systemName: "arrow.up.circle.fill")
                         }
-                        .disabled(sending || uploadingCount > 0 || (trimmed.isEmpty && attachments.isEmpty))
+                        .disabled(sending || uploadingCount > 0 || !failedUploads.isEmpty || (trimmed.isEmpty && attachments.isEmpty))
                         .accessibilityLabel("Send")
                     }
                 }
@@ -937,7 +953,7 @@ struct ConversationScreen: View {
     }
 
     private func send() {
-        guard !sending, uploadingCount == 0 else { return }
+        guard !sending, uploadingCount == 0, failedUploads.isEmpty else { return }
         let words = trimmed
         let sentAttachments = attachments
         let ids = sentAttachments.map(\.id)
@@ -945,7 +961,6 @@ struct ConversationScreen: View {
         drafting = ""
         attachments = []
         problem = nil
-        uploadProblem = nil
         filesGone = []
         Task {
             defer { sending = false }
@@ -998,8 +1013,9 @@ struct ConversationScreen: View {
     }
 
     /// What the server said of an upload, in words for the kind of file (`UploadPolicy`, `INV-2666`).
-    private func uploadProblemText(_ reason: UploadRefused.Reason) -> Text {
-        switch reason {
+    private func uploadProblemText(_ error: any Error) -> Text {
+        guard let refused = error as? UploadRefused else { return InstallationProblem.of(error).message }
+        switch refused.reason {
         case .tooLarge(let kind, let limit):
             let size = ByteCountFormatter.string(fromByteCount: Int64(limit), countStyle: .file)
             switch kind {
@@ -1073,9 +1089,25 @@ struct ConversationScreen: View {
     }
 
     private func put(_ data: Data, name: String, mimeType: String) async {
+        await put(ConversationUpload(data: data, name: name, mimeType: mimeType))
+    }
+
+    private func retryUpload(_ upload: ConversationUpload) {
+        guard failedUploads.contains(where: { $0.id == upload.id }) else { return }
+        failedUploads.removeAll { $0.id == upload.id }
+        uploadingCount += 1
+        Task {
+            defer { uploadingCount -= 1 }
+            await put(upload)
+        }
+    }
+
+    private func put(_ upload: ConversationUpload) async {
         do {
-            let uploaded = try await flow.upload(data, name: name, mimeType: mimeType)
-            attachments.append(uploaded)
+            let uploaded = try await flow.upload(upload)
+            if !attachments.contains(where: { $0.id == uploaded.id }) {
+                attachments.append(uploaded)
+            }
             // Kept here as well as by the observers: an upload can land after the person has left.
             // Off screen, the composer's own words are old news — the person may have written anew
             // since — so only the upload goes to the draft as it stands.
@@ -1084,15 +1116,10 @@ struct ConversationScreen: View {
             } else {
                 model.drafts.attach(uploaded, installation: flow.connectionId, conversation: flow.conversationId)
             }
-            problem = nil
-            uploadProblem = nil
-        } catch let refused as UploadRefused {
-            // Too large, a type not taken, or the box not running: said by what was sent.
-            uploadProblem = refused.reason
-            problem = nil
         } catch {
-            problem = InstallationProblem.of(error)
-            uploadProblem = nil
+            failedUploads.append(FailedUpload(
+                id: upload.id, name: upload.name, error: error, retry: UploadPolicy.retry(upload, after: error)
+            ))
         }
     }
 }

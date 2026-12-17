@@ -102,6 +102,7 @@ struct MainTabsView: View {
     @State private var taskOpening: TaskRoute?
     /// The tasks as the list or as the board: the person's choice, kept while the tabs stand.
     @State private var tasksShown: TasksScreen.Shown = .list
+    @State private var unavailableCompletionInstallation: String?
     /// The tab was turned to 事 for a tapped banner to land: its own rule — what waits, when it is
     /// turned to — does not apply to that turn.
     @State private var tabTurnedForARoute = false
@@ -335,6 +336,7 @@ struct MainTabsView: View {
                     locating: $locating,
                     openingTask: $taskOpening,
                     tasksShown: $tasksShown,
+                    unavailableCompletionInstallation: $unavailableCompletionInstallation,
                     openConversation: { installationId, conversationId, itemId in
                         land(.conversation(installationId: installationId, conversationId: conversationId, itemId: itemId))
                     },
@@ -404,9 +406,20 @@ struct MainTabsView: View {
         guard pushDelegate.sessions.isOfCurrentSession(connection, deliveredAt: tap.deliveredAt) else { return }
         latestTap += 1
         let generation = latestTap
-        // A work that ended goes to the board, and a fallback banner — naming no item — to what
-        // waits: neither is decided by a reading.
-        if tap.reference.isWork || tap.reference.itemId == nil {
+        if tap.reference.isWork {
+            let destination = decided(tap, connection: connection, inbox: .unreadable)
+            if case .completedTask(let installationId, let workId) = destination {
+                let work = await model.board(for: connection).refresh(workId)
+                guard generation == latestTap,
+                      store.isCurrentInstallation(connection),
+                      pushDelegate.sessions.isOfCurrentSession(connection, deliveredAt: tap.deliveredAt) else { return }
+                land(PushNotificationRouting.completionDestination(installationId: installationId, work: work))
+            } else {
+                land(destination)
+            }
+            return
+        }
+        if tap.reference.itemId == nil {
             land(decided(tap, connection: connection, inbox: .unreadable))
             return
         }
@@ -459,12 +472,13 @@ struct MainTabsView: View {
     private func land(_ route: PushNotificationRoute) {
         // A task an earlier tap opened is not left on top of where this one goes.
         taskOpening = nil
+        unavailableCompletionInstallation = nil
         switch route {
-        case .nowhere:
+        case .nowhere, .completedTask:
             break
         case .board(let installationId):
             model.selectInstallation(installationId)
-            // A work that ended: the board, whatever the person last looked at.
+            unavailableCompletionInstallation = installationId
             tasksShown = .board
             turnToMatters(.tasks)
         case .task(let installationId, let workId):

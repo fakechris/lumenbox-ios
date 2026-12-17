@@ -212,14 +212,28 @@ struct RosterTests {
         let sorted = NeedsYouOrdering.sorted([tomorrow, secret, question, notice, later, questionUndated, draft, undated, sooner, unreadable])
         #expect(sorted.map(\.id) == [
             "approval-sooner", "approval-later", "draft", "approval-undated",
-            "question", "question-undated", "unreadable-deadline",
-            "tomorrow", "secret", "notice",
+            "question", "secret", "question-undated", "unreadable-deadline",
+            "tomorrow", "notice",
         ], "within a level: a deadline that can be read first, soonest first; the rest as the server listed them")
         #expect(NeedsYouOrdering.level(of: draft) == .confirmation)
         #expect(NeedsYouOrdering.level(of: notice) == .rest, "a notice is still something that waits")
         #expect(NeedsYouOrdering.tightest(of: [secret, later, question])?.id == "approval-later")
         // Reading the same list again never moves anything.
         #expect(NeedsYouOrdering.sorted(sorted).map(\.id) == sorted.map(\.id))
+    }
+
+    @Test func macUrgencyTiers() {
+        func tagged(_ tag: String) -> InboxItem {
+            InboxItem(id: tag, kind: .other(tag), title: tag, detail: "", decision: true, actions: [], stepUpRequired: false)
+        }
+        let items = [
+            item("notice", .nudged, deadline: "2026-12-01T00:00:00Z"),
+            tagged("spend-limit"), item("paused", .paused), item("routine-paused", .routinePaused),
+            tagged("handover"), tagged("credentials"), item("secret", .secret), item("approval", .approval),
+        ]
+        #expect(NeedsYouOrdering.sorted(items).map(\.id) == [
+            "approval", "handover", "credentials", "secret", "spend-limit", "paused", "routine-paused", "notice",
+        ])
     }
 
     @Test("The box and the list read the same order: what the box counts, item for item, is the list in its order")
@@ -241,7 +255,7 @@ struct RosterTests {
         let box = NeedsYouBox(shares: shares)
         let list = NeedsYouOrdering.sorted(home + work)
         #expect(box.entries.map(\.item) == list, "one function gives both their order")
-        #expect(box.entries.map(\.installationName) == ["Acme", "Personal Mac", "Acme", "Personal Mac", "Acme", "Personal Mac"])
+        #expect(box.entries.map(\.installationName) == ["Acme", "Personal Mac", "Acme", "Personal Mac", "Personal Mac", "Acme"])
     }
 
     // MARK: - The box across installations

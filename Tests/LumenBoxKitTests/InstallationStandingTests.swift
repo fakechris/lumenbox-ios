@@ -3,12 +3,40 @@ import Testing
 @testable import LumenBoxAuth
 @testable import LumenBoxContract
 @testable import LumenBoxRelay
+import LumenBoxStorage
 @testable import LumenBoxTransport
 
 /// How an installation stands, as 我 says it (`INV-2701`): one standing for each way it can be
 /// reached or not, from what the flows know.
 @Suite("How an installation stands")
 struct InstallationStandingTests {
+    @MainActor
+    @Test(.timeLimit(.minutes(1)))
+    func aFastOrganisationPublishesBeforeASlowOrganisationFinishes() async {
+        func installation(_ id: String, kind: InstallationConnection.Kind = .organisation) -> InstallationConnection {
+            InstallationConnection(id: id, connId: id, kind: kind, displayName: id, serverOriginOrRelayURL: "https://org.example")
+        }
+        let (released, gate) = AsyncStream<Void>.makeStream()
+        let slow = installation("slow")
+        let fast = installation("fast")
+        let mac = installation("mac", kind: .personalMac)
+        var states: [String] = []
+        await InstallationStanding.refreshOrganisations([slow, fast, mac], read: { installation in
+            if installation == slow {
+                for await _ in released {}
+                return .unreachable
+            }
+            return .connected(.server)
+        }) { installation, standing in
+            if installation == fast {
+                #expect(standing == .connected(.server))
+                gate.finish()
+            }
+            states.append(installation.id)
+        }
+        #expect(states == ["fast", "slow"])
+    }
+
     @Test("A personal Mac, from its flow: connected on either path, reached for again, asleep; nothing while none is paired")
     func personalMac() {
         #expect(InstallationStanding.of(.online(path: .direct)) == .connected(.ownNetwork))

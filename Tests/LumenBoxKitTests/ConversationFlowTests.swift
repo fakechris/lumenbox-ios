@@ -793,6 +793,35 @@ struct ConversationFlowTests {
         #expect(world.server.answers("POST", "/api/v1/uploads?").count == asked, "asked of no server")
     }
 
+    @Test(arguments: [true, false])
+    func retryPreservesTheFileAndUsesTheRightRequestKey(serverAnswered: Bool) async throws {
+        let world = try makeWorld()
+        defer { try? FileManager.default.removeItem(at: world.root) }
+        let flow = makeFlow(world)
+        let upload = ConversationUpload(data: Data([1, 2, 3]), name: "notes.txt", mimeType: "text/plain")
+        if serverAnswered {
+            world.server.refusalForAnswers = (503, "api-unavailable")
+        } else {
+            world.server.down = true
+        }
+        var retry: ConversationUpload?
+        do {
+            _ = try await flow.upload(upload)
+            Issue.record("The first attempt should fail")
+        } catch {
+            retry = UploadPolicy.retry(upload, after: error)
+        }
+
+        world.server.refusalForAnswers = nil
+        world.server.down = false
+        let saved = try await flow.upload(try #require(retry))
+        let attempts = world.server.answers("POST", "/api/v1/uploads?")
+        #expect(attempts.count == 2)
+        #expect(attempts.allSatisfy { $0.body == upload.data })
+        #expect((attempts.first?.idempotencyKey != attempts.last?.idempotencyKey) == serverAnswered)
+        #expect(saved.name == upload.name)
+    }
+
     @Test("A conversation id that needs encoding travels encoded, and comes back from a queued path")
     func encodedId() {
         #expect(ConversationFlow.conversationPath("c/1") == "/api/v1/conversations/c%2F1")

@@ -1,5 +1,6 @@
 import Foundation
 import LumenBoxRelay
+import LumenBoxStorage
 
 /// How an installation on this phone stands, as 我 says it (`INV-2701`): one standing for each way
 /// it can be reached or not, and the app has a sentence for each that says what to do next — never
@@ -54,6 +55,22 @@ public enum InstallationStanding: Equatable, Sendable {
         case .offline: return .unreachable
         case .notSignedIn, .accessRemoved: return .signInExpired
         default: return .connected(.server)
+        }
+    }
+
+    @MainActor
+    public static func refreshOrganisations(
+        _ installations: [InstallationConnection],
+        read: @escaping @MainActor @Sendable (InstallationConnection) async -> InstallationStanding,
+        publish: (InstallationConnection, InstallationStanding) -> Void
+    ) async {
+        await withTaskGroup(of: (InstallationConnection, InstallationStanding).self) { group in
+            for installation in installations where installation.kind == .organisation {
+                group.addTask { await (installation, read(installation)) }
+            }
+            for await (installation, standing) in group where !Task.isCancelled {
+                publish(installation, standing)
+            }
         }
     }
 
