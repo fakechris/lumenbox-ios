@@ -1063,6 +1063,9 @@ public final class ConversationsFlow {
         let actions = pendingStartActions(in: offline)
         for action in actions {
             guard !sessionStore.isReplaced else { return }
+            guard pendingStartActions(in: offline).contains(where: { $0.clientMessageId == action.clientMessageId }) else {
+                continue
+            }
             guard let decoded = Self.decodeStartPayload(action) else {
                 _ = try? offline.acknowledgeOutboundAction(clientMessageId: action.clientMessageId)
                 pendingStarts.removeAll { $0.id == action.clientMessageId }
