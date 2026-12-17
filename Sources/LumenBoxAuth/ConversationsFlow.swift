@@ -35,8 +35,51 @@ public final class ConversationsFlow {
         public let reset: Bool
     }
 
+    /// A first message to an agent waiting to be delivered (`POST /api/v1/conversations`), kept
+    /// durably in the installation's offline outbound queue under its `clientMessageId` so retries,
+    /// reconnects, and app restarts replay the exact same `Idempotency-Key`.
+    public struct PendingConversationStart: Identifiable, Equatable, Sendable {
+        public enum State: Equatable, Sendable {
+            case sending
+            case queued
+        }
+
+        /// The `clientMessageId` and `Idempotency-Key`, kept across retries.
+        public let id: String
+        public let agentId: String
+        public let text: String
+        public let at: Date
+        public var state: State
+
+        public init(id: String, agentId: String, text: String, at: Date, state: State) {
+            self.id = id
+            self.agentId = agentId
+            self.text = text
+            self.at = at
+            self.state = state
+        }
+    }
+
+    /// Outcome of attempting to start a new conversation with an agent (`POST /api/v1/conversations`).
+    public enum StartConversationOutcome: Equatable, Sendable {
+        case started(ConversationStarted)
+        /// Persisted in the offline queue for retry on reconnect/restart (transient failure or offline).
+        case queued(PendingConversationStart)
+        /// Refused or invalid before/by the server; nothing remains queued.
+        case failed(InstallationProblem)
+    }
+
+    private static let startConversationKind = "start-conversation"
+    private static let startConversationPath = "/api/v1/conversations"
+
     public private(set) var phase: Phase = .idle
     public private(set) var conversations: [Conversation] = []
+    /// Opening messages queued or in-flight to start a new conversation with an agent.
+    public private(set) var pendingStarts: [PendingConversationStart] = []
+    /// Agents with an active `POST /api/v1/conversations` call in flight, preventing duplicate submits.
+    private var startingAgentIds: Set<String> = []
+    /// Whether persisted `start-conversation` actions have been restored into `pendingStarts`.
+    private var restoredPendingStarts = false
     public private(set) var nextCursor: String?
     /// How many times the list's first page was read from the server in this run of the app.
     /// Whether there is a page behind what the list shows is known only after one: what was read
@@ -705,6 +748,7 @@ public final class ConversationsFlow {
     private func failed(_ problem: InstallationProblem) {
         if case .accessRemoved = problem {
             conversations = []
+            pendingStarts = []
             nextCursor = nil
             changed = []
             loadedBehind = false
@@ -884,9 +928,312 @@ public final class ConversationsFlow {
         }
     }
 
+    // MARK: - Starting a new conversation
+
+    /// Any queued or in-flight opening message for `agentId`, restored from the durable offline
+    /// queue after an app restart.
+    public func pendingStart(for agentId: String) -> PendingConversationStart? {
+        restorePendingStartsIfNeeded()
+        return pendingStarts.first { $0.agentId == agentId }
+    }
+
+    /// Whether a `POST /api/v1/conversations` attempt is currently in flight for `agentId`.
+    public func isStartingConversation(for agentId: String) -> Bool {
+        startingAgentIds.contains(agentId)
+    }
+
+    /// Starts a new `main` conversation with `agentId` (`POST /api/v1/conversations`) using the
+    /// `StartConversation` contract and the same `clientMessageId` / `Idempotency-Key` semantics
+    /// as `ShareOutbox`.
+    ///
+    /// - Rejects empty/whitespace-only text (`.wordsMissing`), read-only callers (`.notWritable`),
+    ///   replaced sessions (`.notSignedIn`), and concurrent duplicate submissions (`.busy`).
+    /// - Persists the payload durably in `ConnectionOfflineStore` before sending so transient
+    ///   network failures, reconnects, and app restarts replay under the exact same idempotency key.
+    @discardableResult
+    public func startConversation(
+        agentId: String,
+        text: String,
+        canWrite: Bool = true
+    ) async -> StartConversationOutcome {
+        guard !sessionStore.isReplaced else {
+            lastProblem = .notSignedIn
+            return .failed(.notSignedIn)
+        }
+        guard canWrite else {
+            lastProblem = .notWritable
+            return .failed(.notWritable)
+        }
+        let words = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !words.isEmpty else {
+            return .failed(.wordsMissing)
+        }
+        restorePendingStartsIfNeeded()
+        guard !startingAgentIds.contains(agentId) else {
+            return .failed(.busy)
+        }
+        startingAgentIds.insert(agentId)
+        defer { startingAgentIds.remove(agentId) }
+
+        guard let offline = try? sessionStore.offline() else {
+            lastProblem = .unexpected
+            return .failed(.unexpected)
+        }
+
+        // Reuse any already-queued start for this agent under its existing `clientMessageId` /
+        // `Idempotency-Key` so retrying after a transient failure never creates a duplicate send.
+        let action: PendingOutboundAction
+        if let existing = pendingStartActions(in: offline).first(where: { Self.decodeStartPayload($0)?.agentId == agentId }) {
+            action = existing
+            setPendingStartState(id: existing.clientMessageId, state: .sending)
+        } else {
+            let clientMessageId = "start_\(UUID().uuidString.lowercased())"
+            let body = StartConversation(clientMessageId: clientMessageId, agentId: agentId, text: words)
+            guard let data = try? JSONEncoder().encode(body),
+                  let payload = String(data: data, encoding: .utf8) else {
+                lastProblem = .unexpected
+                return .failed(.unexpected)
+            }
+            let nowDate = Date()
+            do {
+                action = try offline.enqueueOutboundAction(OutboundActionDraft(
+                    idempotencyKey: clientMessageId,
+                    clientMessageId: clientMessageId,
+                    kind: Self.startConversationKind,
+                    path: Self.startConversationPath,
+                    payloadJSON: payload,
+                    enqueuedAtEpochMillis: Int64(nowDate.timeIntervalSince1970 * 1_000)
+                ))
+            } catch {
+                lastProblem = .unexpected
+                return .failed(.unexpected)
+            }
+            upsertPendingStart(PendingConversationStart(
+                id: clientMessageId,
+                agentId: agentId,
+                text: words,
+                at: nowDate,
+                state: .sending
+            ))
+        }
+
+        return await deliverPendingStart(action, over: nil)
+    }
+
+    /// Retries a queued start for `agentId` under its persisted `clientMessageId` /
+    /// `Idempotency-Key`. Returns `nil` when no pending start exists for `agentId`.
+    @discardableResult
+    public func retryPendingStart(for agentId: String) async -> StartConversationOutcome? {
+        guard !sessionStore.isReplaced else {
+            lastProblem = .notSignedIn
+            return .failed(.notSignedIn)
+        }
+        restorePendingStartsIfNeeded()
+        guard !startingAgentIds.contains(agentId) else {
+            return .failed(.busy)
+        }
+        guard let offline = try? sessionStore.offline(),
+              let action = pendingStartActions(in: offline).first(where: { Self.decodeStartPayload($0)?.agentId == agentId }) else {
+            return nil
+        }
+        startingAgentIds.insert(agentId)
+        defer { startingAgentIds.remove(agentId) }
+        setPendingStartState(id: action.clientMessageId, state: .sending)
+        return await deliverPendingStart(action, over: nil)
+    }
+
+    /// Discards a queued (non-in-flight) start for `agentId` from the offline queue.
+    public func discardPendingStart(for agentId: String) {
+        restorePendingStartsIfNeeded()
+        guard !startingAgentIds.contains(agentId) else { return }
+        if let offline = try? sessionStore.offline() {
+            for action in pendingStartActions(in: offline) where Self.decodeStartPayload(action)?.agentId == agentId {
+                _ = try? offline.acknowledgeOutboundAction(clientMessageId: action.clientMessageId)
+            }
+        }
+        pendingStarts.removeAll { $0.agentId == agentId }
+    }
+
+    /// Replays all persisted `start-conversation` actions in FIFO order under their original
+    /// `Idempotency-Key`s (called on reconnect/restart via `load()` and callable directly).
+    public func flushPendingStarts(over preferredTransport: (any APITransport)? = nil) async {
+        guard !sessionStore.isReplaced else { return }
+        restorePendingStartsIfNeeded()
+        guard let offline = try? sessionStore.offline() else { return }
+        let actions = pendingStartActions(in: offline)
+        for action in actions {
+            guard !sessionStore.isReplaced else { return }
+            guard let decoded = Self.decodeStartPayload(action) else {
+                _ = try? offline.acknowledgeOutboundAction(clientMessageId: action.clientMessageId)
+                pendingStarts.removeAll { $0.id == action.clientMessageId }
+                continue
+            }
+            guard !startingAgentIds.contains(decoded.agentId) else { continue }
+            startingAgentIds.insert(decoded.agentId)
+            setPendingStartState(id: action.clientMessageId, state: .sending)
+            _ = await deliverPendingStart(action, over: preferredTransport)
+            startingAgentIds.remove(decoded.agentId)
+        }
+    }
+
+    private func deliverPendingStart(
+        _ action: PendingOutboundAction,
+        over preferredTransport: (any APITransport)?
+    ) async -> StartConversationOutcome {
+        guard let decoded = Self.decodeStartPayload(action) else {
+            if let offline = try? sessionStore.offline() {
+                _ = try? offline.acknowledgeOutboundAction(clientMessageId: action.clientMessageId)
+            }
+            pendingStarts.removeAll { $0.id == action.clientMessageId }
+            lastProblem = .unexpected
+            return .failed(.unexpected)
+        }
+        let queuedPending = PendingConversationStart(
+            id: action.clientMessageId,
+            agentId: decoded.agentId,
+            text: decoded.text,
+            at: Date(timeIntervalSince1970: Double(action.enqueuedAtEpochMillis) / 1_000),
+            state: .queued
+        )
+
+        let transport: any APITransport
+        if let preferredTransport {
+            transport = preferredTransport
+        } else {
+            do {
+                transport = try await transportProvider()
+            } catch {
+                let problem = InstallationProblem.of(error)
+                if case .accessRemoved = problem {
+                    acknowledgePendingStart(action.clientMessageId)
+                    failed(.accessRemoved)
+                    return .failed(.accessRemoved)
+                }
+                lastProblem = problem
+                upsertPendingStart(queuedPending)
+                return .queued(queuedPending)
+            }
+        }
+
+        guard !sessionStore.isReplaced else {
+            upsertPendingStart(queuedPending)
+            return .failed(.notSignedIn)
+        }
+
+        do {
+            let response = try await transport.send(TransportRequest(
+                method: "POST",
+                path: action.path,
+                headers: ["content-type": "application/json", "accept": "application/json"],
+                body: Data(action.payloadJSON.utf8),
+                idempotencyKey: action.idempotencyKey
+            ))
+            if let problem = InstallationProblem.check(response) {
+                if InstallationProblem.isFinal(problem) {
+                    acknowledgePendingStart(action.clientMessageId)
+                    if case .accessRemoved = problem {
+                        failed(.accessRemoved)
+                    } else {
+                        lastProblem = problem
+                    }
+                    return .failed(problem)
+                }
+                lastProblem = problem
+                upsertPendingStart(queuedPending)
+                return .queued(queuedPending)
+            }
+            let started = try JSONDecoder().decode(ConversationStarted.self, from: response.body)
+            guard let offline = try? sessionStore.offline(),
+                  (try? offline.acknowledgeOutboundAction(clientMessageId: action.clientMessageId)) != nil else {
+                upsertPendingStart(queuedPending)
+                return .queued(queuedPending)
+            }
+            pendingStarts.removeAll { $0.id == action.clientMessageId }
+            adoptStarted(started, text: decoded.text)
+            return .started(started)
+        } catch {
+            let problem = InstallationProblem.of(error)
+            if case .accessRemoved = problem {
+                acknowledgePendingStart(action.clientMessageId)
+                failed(.accessRemoved)
+                return .failed(.accessRemoved)
+            }
+            if InstallationProblem.isFinal(problem) {
+                acknowledgePendingStart(action.clientMessageId)
+                lastProblem = problem
+                return .failed(problem)
+            }
+            lastProblem = problem
+            upsertPendingStart(queuedPending)
+            return .queued(queuedPending)
+        }
+    }
+
+    private func adoptStarted(_ started: ConversationStarted, text: String) {
+        let item = started.conversation
+        gone.remove(item.id)
+        conversations.removeAll { $0.id == item.id }
+        conversations.insert(item, at: 0)
+        syncChildren([item])
+        takeUnread(item)
+        keepUnread()
+        phase = .ready
+        lastProblem = nil
+        remember()
+        let flow = conversation(item.id)
+        flow.recordStarted(started.sent, text: text, running: item.running)
+    }
+
+    private func restorePendingStartsIfNeeded() {
+        guard !restoredPendingStarts else { return }
+        guard let offline = try? sessionStore.offline() else { return }
+        restoredPendingStarts = true
+        for action in pendingStartActions(in: offline) {
+            guard let decoded = Self.decodeStartPayload(action) else { continue }
+            if !pendingStarts.contains(where: { $0.id == action.clientMessageId }) {
+                pendingStarts.append(PendingConversationStart(
+                    id: action.clientMessageId,
+                    agentId: decoded.agentId,
+                    text: decoded.text,
+                    at: Date(timeIntervalSince1970: Double(action.enqueuedAtEpochMillis) / 1_000),
+                    state: startingAgentIds.contains(decoded.agentId) ? .sending : .queued
+                ))
+            }
+        }
+    }
+
+    private func pendingStartActions(in offline: ConnectionOfflineStore) -> [PendingOutboundAction] {
+        ((try? offline.pendingOutboundActions()) ?? []).filter { $0.kind == Self.startConversationKind }
+    }
+
+    private func acknowledgePendingStart(_ clientMessageId: String) {
+        if let offline = try? sessionStore.offline() {
+            _ = try? offline.acknowledgeOutboundAction(clientMessageId: clientMessageId)
+        }
+        pendingStarts.removeAll { $0.id == clientMessageId }
+    }
+
+    private func upsertPendingStart(_ item: PendingConversationStart) {
+        if let index = pendingStarts.firstIndex(where: { $0.id == item.id }) {
+            pendingStarts[index] = item
+        } else {
+            pendingStarts.append(item)
+        }
+    }
+
+    private func setPendingStartState(id: String, state: PendingConversationStart.State) {
+        guard let index = pendingStarts.firstIndex(where: { $0.id == id }) else { return }
+        pendingStarts[index].state = state
+    }
+
+    private static func decodeStartPayload(_ action: PendingOutboundAction) -> StartConversation? {
+        try? JSONDecoder().decode(StartConversation.self, from: Data(action.payloadJSON.utf8))
+    }
+
     /// The words kept from before go first, each under its own key, routed through each
     /// conversation's own serialized drain so a stall in one conversation never blocks another.
     private func flushQueued(over transport: any APITransport) async {
+        await flushPendingStarts(over: transport)
         guard let offline = try? sessionStore.offline() else { return }
         var seen: Set<String> = []
         var ids: [String] = []

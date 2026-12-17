@@ -35,6 +35,8 @@ struct RosterScreen: View {
     /// The conversation beside the roster, and the one asked for and not had yet; regular width
     /// only (`ConversationSelection`).
     @State private var selection = ConversationSelection()
+    /// An agent with no `main` conversation yet whose new-conversation screen is open.
+    @State private var startingAgentId: String?
     /// Whether the roster's column stands beside the conversation's; the person may put it away.
     @State private var columnVisibility: NavigationSplitViewVisibility = .all
     /// An agent whose pause is being asked why for (`AgentControlFlow`, `INV-2997`), and a pause
@@ -63,6 +65,9 @@ struct RosterScreen: View {
                         .navigationDestination(for: ConversationRoute.self) { route in
                             destination(route)
                         }
+                        .navigationDestination(item: $startingAgentId) { agentId in
+                            startDestination(agentId)
+                        }
                 }
             }
         }
@@ -88,7 +93,10 @@ struct RosterScreen: View {
         }
         // Another installation is the one shown: what stood beside the roster, and what was asked
         // for, was the one before's.
-        .onChange(of: installation?.id) { _, id in selection.installationChanged(to: id) }
+        .onChange(of: installation?.id) { _, id in
+            selection.installationChanged(to: id)
+            startingAgentId = nil
+        }
         // A conversation gone from the list — archived, or beyond the page's end — stands beside
         // the roster no longer.
         .onChange(of: conversationIds) { _, ids in selection.reconcile(with: ids) }
@@ -178,13 +186,20 @@ struct RosterScreen: View {
     private var chosen: Binding<String?> {
         Binding(
             get: {
-                guard let choice = selection.choice else { return nil }
-                return list?.conversations.first { $0.id == choice.conversationId }?.agentId
+                if let choice = selection.choice {
+                    return list?.conversations.first { $0.id == choice.conversationId }?.agentId
+                }
+                return startingAgentId
             },
             set: { agentId in
-                guard let agentId,
-                      let main = RosterPresentation.mainConversation(of: agentId, in: list?.conversations ?? []) else { return }
-                selection.select(main.id)
+                guard let agentId else { return }
+                if let main = RosterPresentation.mainConversation(of: agentId, in: list?.conversations ?? []) {
+                    startingAgentId = nil
+                    selection.select(main.id)
+                } else if let installation,
+                          let agent = model.roster(for: installation).agents.first(where: { $0.id == agentId }) {
+                    openNewConversation(for: agent)
+                }
             }
         )
     }
@@ -217,6 +232,21 @@ struct RosterScreen: View {
                 .environment(\.rosterBeside, true)
             }
             .id(choice.serial)
+        } else if let installation, let list, let agentId = startingAgentId,
+                  let agent = model.roster(for: installation).agents.first(where: { $0.id == agentId }) {
+            NavigationStack {
+                StartConversationScreen(
+                    agent: agent,
+                    list: list,
+                    onOpenOthers: openOthers,
+                    onStarted: { conversation in
+                        startingAgentId = nil
+                        selection.select(conversation.id)
+                    }
+                )
+                .environment(\.rosterBeside, true)
+            }
+            .id(agent.id)
         } else {
             ContentUnavailableView(
                 "Choose a conversation",
@@ -246,6 +276,7 @@ struct RosterScreen: View {
     /// width goes with it: a change of width landing in the same update as the opening
     /// (`regular`) carries what stood there over, and would carry it over this conversation.
     private func show(_ route: ConversationRoute) {
+        startingAgentId = nil
         if regular {
             selection.installationChanged(to: installation?.id)
             selection.ask(route.conversationId, locating: route.locate, read: conversationIds, moreBehind: moreBehind)
@@ -331,6 +362,26 @@ struct RosterScreen: View {
                 )
             }
         }
+    }
+
+    @ViewBuilder
+    private func startDestination(_ agentId: String) -> some View {
+        if let installation,
+           let agent = model.roster(for: installation).agents.first(where: { $0.id == agentId }) {
+            StartConversationScreen(
+                agent: agent,
+                list: model.conversations(for: installation),
+                onOpenOthers: openOthers
+            )
+        }
+    }
+
+    private func openNewConversation(for agent: Agent) {
+        selection.unask()
+        if regular {
+            selection.clear()
+        }
+        startingAgentId = agent.id
     }
 
     /// The box on the first screen was tapped (`INV-2697`, `INV-2698`): into the conversation whose
@@ -629,7 +680,21 @@ struct RosterScreen: View {
                     }
                 }
             } else {
-                content
+                Button {
+                    openNewConversation(for: row.agent)
+                } label: {
+                    HStack(spacing: 6) {
+                        content
+                        if !regular {
+                            Image(systemName: "chevron.right")
+                                .font(.caption.weight(.semibold))
+                                .foregroundStyle(.tertiary)
+                        }
+                    }
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .tag(row.agent.id)
             }
         }
         // Pausing and resuming, as the Mac's Settings → Team → Agents does.
