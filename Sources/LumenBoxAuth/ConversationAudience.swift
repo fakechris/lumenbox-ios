@@ -33,4 +33,25 @@ public enum ConversationAudience: Equatable, Sendable {
         let inOwnBox = agent.map { heldBoxIds?.contains($0.boxId) ?? false } ?? false
         return .membersWithAccess(agentName: conversation.agentName, inOwnBox: inOwnBox)
     }
+
+    /// Who may read the opening message sent to an agent when starting its `main` conversation
+    /// (`POST /api/v1/conversations`), before a `Conversation` record exists on the phone.
+    public static func forStarting(
+        installation: InstallationConnection.Kind,
+        agent: Agent,
+        heldBoxIds: Set<String>?
+    ) -> ConversationAudience {
+        guard installation == .organisation else { return .owner }
+        let inOwnBox = heldBoxIds?.contains(agent.boxId) ?? false
+        return .membersWithAccess(agentName: agent.name, inOwnBox: inOwnBox)
+    }
+}
+
+public extension Me {
+    /// Whether this member's role and credential scopes allow writing in conversations
+    /// (`POST /conversations` and `POST /conversations/{id}/messages`), matching the server's
+    /// `person.role !== "viewer" && credential.scopes.includes("chat:write")`.
+    var canWriteConversations: Bool {
+        role != .known(.viewer) && credential.scopes.contains("chat:write")
+    }
 }

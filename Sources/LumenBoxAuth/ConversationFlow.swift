@@ -1382,6 +1382,23 @@ public final class ConversationFlow {
         ))
     }
 
+    /// Records the opening message accepted by `POST /api/v1/conversations` so attribution
+    /// (`wasSentFromHere`) persists across restarts and the opening message renders immediately
+    /// while the conversation record and live stream connect.
+    func recordStarted(_ sent: MessageSent, text: String, running: Bool) {
+        rememberSent([sent.messageId, sent.clientMessageId])
+        if (running || live.running), !unreadSentIds.contains(sent.messageId) {
+            unreadSentIds.append(sent.messageId)
+            unconfirmedSentIds.insert(sent.messageId)
+        }
+        guard !messages.contains(where: { $0.id == sent.messageId || ($0.sentIds ?? []).contains(sent.messageId) }),
+              !echoes.contains(where: { $0.id == sent.messageId }) else { return }
+        echoes.append(Message(
+            id: sent.messageId, conversationId: conversationId, kind: .known(.person), at: sent.acceptedAt,
+            text: text
+        ))
+    }
+
     /// This conversation's messages that still wait to be taken. The installation's queue holds
     /// every conversation's, and the list's answers, so only what is `message` and names this
     /// conversation is this flow's, and counted as such.
