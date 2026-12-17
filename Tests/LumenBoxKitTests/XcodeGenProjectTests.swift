@@ -102,6 +102,15 @@ struct XcodeGenProjectTests {
         #expect(!screen.contains(".onChange(of: quietHoursEnabled)"))
     }
 
+    @Test func theComposerOpensAScrollableFailedUploadsSheet() throws {
+        let root = URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+        let screen = try String(contentsOf: root.appendingPathComponent("App/ConversationScreen.swift"), encoding: .utf8)
+        let sheet = try #require(screen.range(of: ".sheet(isPresented: $showingFailedUploads)"))
+        #expect(screen[sheet.upperBound...].contains("List(failedUploads)"))
+        #expect(!screen[..<sheet.lowerBound].contains("ForEach(failedUploads)"))
+    }
+
     @Test func boardUsesSharedPreviewWithSaveOrShare() throws {
         let root = URL(fileURLWithPath: #filePath)
             .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()

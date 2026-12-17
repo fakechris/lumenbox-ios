@@ -101,6 +101,7 @@ struct ConversationScreen: View {
     @State private var sending = false
     @State private var problem: InstallationProblem?
     @State private var failedUploads: [FailedUpload] = []
+    @State private var showingFailedUploads = false
 
     private struct FailedUpload: Identifiable {
         let id: String
@@ -863,19 +864,11 @@ struct ConversationScreen: View {
             if uploadingCount > 0 {
                 ProgressView("Uploading…")
             }
-            ForEach(failedUploads) { failure in
-                VStack(alignment: .leading) {
-                    Label(failure.name, systemImage: "exclamationmark.circle")
-                    uploadProblemText(failure.error)
-                        .font(.caption)
-                    HStack {
-                        if let upload = failure.retry {
-                            Button("Try again") { retryUpload(upload) }
-                                .buttonStyle(.bordered)
-                        }
-                        Button("Remove") { failedUploads.removeAll { $0.id == failure.id } }
-                            .buttonStyle(.bordered)
-                    }
+            if !failedUploads.isEmpty {
+                Button {
+                    showingFailedUploads = true
+                } label: {
+                    Label("Review failed uploads", systemImage: "exclamationmark.circle")
                 }
             }
             if !filesGone.isEmpty {
@@ -950,6 +943,35 @@ struct ConversationScreen: View {
         }
         .padding(8)
         .background(.bar)
+        .sheet(isPresented: $showingFailedUploads) {
+            NavigationStack {
+                List(failedUploads) { failure in
+                    VStack(alignment: .leading) {
+                        Label(failure.name, systemImage: "exclamationmark.circle")
+                        uploadProblemText(failure.error)
+                            .font(.caption)
+                        HStack {
+                            if let upload = failure.retry {
+                                Button("Try again") { retryUpload(upload) }
+                                    .buttonStyle(.bordered)
+                            }
+                            Button("Remove") { failedUploads.removeAll { $0.id == failure.id } }
+                                .buttonStyle(.bordered)
+                        }
+                    }
+                }
+                .navigationTitle("Review failed uploads")
+                .navigationBarTitleDisplayMode(.inline)
+                .toolbar {
+                    ToolbarItem(placement: .confirmationAction) {
+                        Button("Done") { showingFailedUploads = false }
+                    }
+                }
+                .onChange(of: failedUploads.isEmpty) { _, empty in
+                    if empty { showingFailedUploads = false }
+                }
+            }
+        }
     }
 
     private func send() {
