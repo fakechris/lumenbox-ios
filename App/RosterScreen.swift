@@ -93,10 +93,8 @@ struct RosterScreen: View {
         }
         // Another installation is the one shown: what stood beside the roster, and what was asked
         // for, was the one before's.
-        .onChange(of: installation?.id) { _, id in
-            selection.installationChanged(to: id)
-            startingAgentId = nil
-        }
+        .onChange(of: installation?.id) { _, id in selection.installationChanged(to: id) }
+        .onChange(of: installation?.id) { _, _ in startingAgentId = nil }
         // A conversation gone from the list — archived, or beyond the page's end — stands beside
         // the roster no longer.
         .onChange(of: conversationIds) { _, ids in selection.reconcile(with: ids) }

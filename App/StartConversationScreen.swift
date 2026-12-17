@@ -60,7 +60,7 @@ struct StartConversationScreen: View {
     }
 
     private var draftKey: String {
-        "start:\(agent.id)"
+        "start:" + agent.id
     }
 
     private var trimmedDraft: String {
