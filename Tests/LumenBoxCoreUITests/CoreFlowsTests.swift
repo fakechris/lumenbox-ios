@@ -91,12 +91,28 @@ final class CoreFlowsTests: XCTestCase {
         saveToFiles.tap()
         let save = app.buttons["Save"]
         XCTAssertTrue(save.waitForExistence(timeout: 10), app.debugDescription)
+        let localStorage = app.cells.containing(.staticText, identifier: "On My iPhone").firstMatch
+        if localStorage.isHittable {
+            localStorage.tap()
+        } else if !save.isEnabled {
+            let location = app.staticTexts["On My iPhone"].firstMatch
+            XCTAssertTrue(location.waitForExistence(timeout: 10), app.debugDescription)
+            location.tap()
+        }
+        let saveReady = XCTNSPredicateExpectation(
+            predicate: NSPredicate { _, _ in save.isEnabled && save.isHittable }, object: nil
+        )
+        XCTAssertEqual(XCTWaiter.wait(for: [saveReady], timeout: 15), .completed, app.debugDescription)
         capture("10-deliverable-save")
         save.tap()
         let replace = app.buttons["Replace"]
-        if replace.waitForExistence(timeout: 3) { replace.tap() }
-        XCTAssertTrue(save.waitForNonExistence(timeout: 10))
-        XCTAssertTrue(share.isHittable)
+        let saveOrReplace = XCTNSPredicateExpectation(
+            predicate: NSPredicate { _, _ in !save.exists || replace.isHittable }, object: nil
+        )
+        XCTAssertEqual(XCTWaiter.wait(for: [saveOrReplace], timeout: 30), .completed, app.debugDescription)
+        if replace.isHittable { replace.tap() }
+        XCTAssertTrue(save.waitForNonExistence(timeout: 30), app.debugDescription)
+        XCTAssertTrue(share.isHittable, app.debugDescription)
     }
 
     func testCompletedTaskNotificationOpensTheTask() {
