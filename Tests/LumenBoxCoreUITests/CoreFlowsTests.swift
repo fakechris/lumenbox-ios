@@ -424,11 +424,15 @@ final class CoreFlowsTests: XCTestCase {
         XCTAssertTrue(saveToFiles.waitForExistence(timeout: 10), app.debugDescription)
         saveToFiles.tap()
         let save = app.buttons["Save"]
-        XCTAssertTrue(save.waitForExistence(timeout: 10), app.debugDescription)
+        // Files can expose the folder title before its toolbar finishes loading.
+        guard save.waitForExistence(timeout: 30) else {
+            XCTFail(app.debugDescription)
+            return
+        }
         let localStorage = app.cells.containing(.staticText, identifier: "On My iPhone").firstMatch
         if localStorage.isHittable {
             localStorage.tap()
-        } else if !save.isEnabled {
+        } else if !save.isEnabled && !app.navigationBars.staticTexts["On My iPhone"].exists {
             let location = app.staticTexts["On My iPhone"].firstMatch
             XCTAssertTrue(location.waitForExistence(timeout: 10), app.debugDescription)
             location.tap()
