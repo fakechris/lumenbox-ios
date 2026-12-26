@@ -309,6 +309,30 @@ private final class ShareServer: APITransport, @unchecked Sendable {
         #expect(try message(last) == SendMessage(clientMessageId: "files-s-1", text: "", attachmentIds: ["u-1"]))
     }
 
+    @Test func splitShareTracesOnlyTheTwoMessagesAndReusesTheRetry() async throws {
+        let world = try makeWorld()
+        defer { try? FileManager.default.removeItem(at: world.root) }
+        let fixture = JourneyFixture(world.root)
+        fixture.trace()
+        let item = share(world, files: [("photo.png", "image/png", "png-bytes")])
+        fixture.store.submitted(item.record.clientMessageId)
+        fixture.store.submitted(item.record.fileMessageId)
+        try put(world, item)
+        let sender = ShareOutboxFlow(
+            connectionId: "org-acme", store: world.store, transportProvider: { world.server as any APITransport },
+            openingWords: "open", journeys: fixture.store
+        )
+        world.server.refusals = ["/api/v1/conversations/c-opened/messages": (503, "unavailable", "Try again")]
+        _ = await sender.send()
+        world.server.refusals = [:]
+        #expect(await sender.send()?.sent == 1)
+        let traced = world.server.requests.filter { $0.sendTrace != nil }
+        #expect(traced.compactMap(\.idempotencyKey) == ["client-s-1", "files-s-1", "files-s-1"])
+        try #require(traced.count == 3)
+        #expect(traced[0].sendTrace != traced[1].sendTrace)
+        #expect(traced[1].sendTrace == traced[2].sendTrace)
+    }
+
     @Test("Where the person wrote nothing and nothing was shared to open with, the app's own words open it")
     func openingWords() async throws {
         let world = try makeWorld()
