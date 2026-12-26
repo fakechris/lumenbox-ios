@@ -132,6 +132,9 @@ actor CoreUITransport: StreamingTransport {
         case ("GET", Self.root + "/work"):
             return try json(WorkPage(items: request.path.contains("state=doing") ? [] : [work]))
         case ("GET", Self.root + "/work/studio-task"):
+            if CoreUIFixture.mode == "scheduled" {
+                return raw(#"{"id":"studio-task","title":"Publish the release brief","state":"waiting","topLevelId":"studio-task","waitsOnMe":false,"waitReason":"scheduled","waitEndsWhen":"date-arrives","createdAt":"2026-12-17T12:00:00Z","updatedAt":"2026-12-18T12:00:00Z"}"#)
+            }
             return try json(work)
         case ("GET", Self.root + "/work/studio-task/history"):
             return try json(WorkChangePage(items: []))

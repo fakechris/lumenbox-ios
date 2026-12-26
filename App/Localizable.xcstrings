@@ -1,6 +1,61 @@
 {
   "sourceLanguage": "en",
   "strings": {
+    "the condition is met": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "满足等待条件"
+          }
+        }
+      }
+    },
+    "the scheduled date arrives": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "到达指定日期"
+          }
+        }
+      }
+    },
+    "another condition": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "等待其他条件满足"
+          }
+        }
+      }
+    },
+    "a human decision": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "等待人工决定"
+          }
+        }
+      }
+    },
+    "the scheduled date": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "等到指定日期"
+          }
+        }
+      }
+    },
     "Close": {
       "extractionState": "manual",
       "localizations": {

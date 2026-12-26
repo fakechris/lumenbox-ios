@@ -66,6 +66,21 @@ final class CoreFlowsTests: XCTestCase {
         capture("07-handled-receipt")
     }
 
+    func testScheduledWaitInChinese() {
+        let app = launch("scheduled", chinese: true)
+        app.tabBars.buttons["事"].tap()
+        app.segmentedControls["matters.segments"].buttons["任务"].tap()
+        app.segmentedControls["tasks.shown"].buttons["看板"].tap()
+        app.staticTexts["Publish the release brief"].tap()
+        for phrase in ["等到指定日期", "到达指定日期"] {
+            let label = app.descendants(matching: .any).matching(NSPredicate(
+                format: "label CONTAINS %@ OR value CONTAINS %@", phrase, phrase
+            )).firstMatch
+            XCTAssertTrue(label.waitForExistence(timeout: 8), app.debugDescription)
+        }
+        capture("scheduled-wait")
+    }
+
     func testBoardDeliverableCanBePreviewedAndSaved() {
         let app = launch()
         app.tabBars.buttons["Matters"].tap()
@@ -126,9 +141,9 @@ final class CoreFlowsTests: XCTestCase {
         capture("12-notification-opened-task")
     }
 
-    private func launch(_ mode: String = "studio") -> XCUIApplication {
+    private func launch(_ mode: String = "studio", chinese: Bool = false) -> XCUIApplication {
         let app = XCUIApplication()
-        app.launchArguments += ["-AppleLanguages", "(en)", "-AppleLocale", "en_US"]
+        app.launchArguments += ["-AppleLanguages", chinese ? "(zh-Hans)" : "(en)", "-AppleLocale", chinese ? "zh_CN" : "en_US"]
         app.launchEnvironment["LUMENBOX_CORE_UI_FIXTURE"] = mode
         app.launch()
         let allow = springboard.alerts.buttons["Allow"]

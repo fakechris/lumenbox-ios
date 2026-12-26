@@ -332,7 +332,9 @@ enum TaskWords {
         case "empty_output": String(localized: "to be asked again, its last turn saying nothing")
         case "failed": String(localized: "a decision, its last turn having failed")
         case "model_auth_rejected": String(localized: "new credentials")
-        default: reason
+        case "scheduled": String(localized: "the scheduled date")
+        case "handoff": String(localized: "a human decision")
+        default: String(localized: "another condition")
         }
     }
 
@@ -348,7 +350,8 @@ enum TaskWords {
         case "person-asks-again": String(localized: "you ask again")
         case "person-decides": String(localized: "you decide")
         case "credentials-replaced": String(localized: "the credentials are replaced")
-        default: endsWhen
+        case "date-arrives": String(localized: "the scheduled date arrives")
+        default: String(localized: "the condition is met")
         }
     }
 
