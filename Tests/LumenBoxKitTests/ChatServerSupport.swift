@@ -147,6 +147,7 @@ final class ChatServer: StreamingTransport, @unchecked Sendable {
     var workStatus: (status: Int, code: String)?
     /// Optional error thrown on the next `send` call (consumed once).
     var nextSendError: (any Error)?
+    var nextMessageReceipt: MessageSent?
     /// What `POST …/messages/{id}/send-now` answers for a sent id, once; an id it does not name
     /// is taken as asked.
     var sendNowRefusals: [String: (status: Int, code: String)] = [:]
@@ -305,7 +306,11 @@ final class ChatServer: StreamingTransport, @unchecked Sendable {
     private func read(_ request: TransportRequest) throws -> TransportResponse {
         let path = request.path
         let page: Encodable
-        if path.hasPrefix("/api/v1/conversations?") {
+        if path == "/api/v1/me" {
+            page = Me(id: "person", name: "Test", role: .known(.driver), credential: Credential(
+                id: "device", kind: .known(.device), label: "Test", scopes: [], createdAt: "2026-12-01T12:00:00Z", expiresAt: "2027-12-01T12:00:00Z"
+            ))
+        } else if path.hasPrefix("/api/v1/conversations?") {
             if let cursor = Self.value(of: "cursor", in: String(path.dropFirst("/api/v1/conversations?".count))),
                let behind = conversationsByCursor[cursor] {
                 page = ConversationPage(items: behind.items, nextCursor: behind.nextCursor)
@@ -400,7 +405,8 @@ final class ChatServer: StreamingTransport, @unchecked Sendable {
             body = MessageSent(messageId: "m-\(number)", clientMessageId: action.clientMessageId, conversationId: id, acceptedAt: "2026-12-01T12:00:00Z")
         } else if let (id, _) = Self.messagesRequest(request.path) {
             let message = try JSONDecoder().decode(SendMessage.self, from: request.body ?? Data())
-            body = MessageSent(messageId: "m-\(number)", clientMessageId: message.clientMessageId, conversationId: id, acceptedAt: "2026-12-01T12:00:00Z")
+            body = nextMessageReceipt ?? MessageSent(messageId: "m-\(number)", clientMessageId: message.clientMessageId, conversationId: id, acceptedAt: "2026-12-01T12:00:00Z")
+            nextMessageReceipt = nil
         } else if let (id, sentId) = Self.sendNowRequest(request.path) {
             if let refusal = lock.withLock({ sendNowRefusals.removeValue(forKey: sentId) }) {
                 return TransportResponse(statusCode: refusal.status, body: Data(envelope(refusal.code).utf8))
