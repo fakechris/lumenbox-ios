@@ -506,6 +506,48 @@ public enum MarkdownBlockParser {
         case table(headers: [String], rows: [[String]])
     }
 
+    public enum Prose: Equatable, Sendable {
+        case heading(level: Int, text: String)
+        case paragraph(String)
+        case bullet(String)
+    }
+
+    /// Only for prose, after fences and tables are isolated. Keep ordinary line breaks
+    /// together so inline marks and links can span multiple lines.
+    public static func paragraphs(_ prose: String) -> [Prose] {
+        var result: [Prose] = []
+        var lines: [Substring] = []
+        var bullet = false
+        func flush() {
+            guard !lines.isEmpty else { return }
+            let text = lines.joined(separator: "\n")
+            result.append(bullet ? .bullet(text) : .paragraph(text))
+            lines.removeAll(keepingCapacity: true)
+            bullet = false
+        }
+
+        for line in prose.split(separator: "\n", omittingEmptySubsequences: false) {
+            if line.allSatisfy(\.isWhitespace) {
+                flush()
+                continue
+            }
+            let level = line.prefix { $0 == "#" }.count
+            if (1...6).contains(level), line.dropFirst(level).first?.isWhitespace == true {
+                flush()
+                let title = line.dropFirst(level).drop(while: \.isWhitespace)
+                result.append(.heading(level: level, text: String(title)))
+            } else if line.hasPrefix("- ") || line.hasPrefix("* ") || line.hasPrefix("+ ") {
+                flush()
+                bullet = true
+                lines.append(line.dropFirst(2))
+            } else {
+                lines.append(line)
+            }
+        }
+        flush()
+        return result
+    }
+
     /// A code fence: a run of backticks or tildes, three or more, with the block's language
     /// after it. It closes on the same marker, as long, with nothing but whitespace after it
     /// (GFM), so a block that holds a shorter fence keeps it.

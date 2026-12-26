@@ -3,22 +3,36 @@ import LumenBoxContract
 import SwiftUI
 import UIKit
 
+private struct ReadingText: ViewModifier {
+    @ScaledMetric private var leading = 4
+
+    func body(content: Content) -> some View {
+        content.font(.body).lineSpacing(leading)
+    }
+}
+
+extension View {
+    func readingText() -> some View { modifier(ReadingText()) }
+}
+
 /// The agent's words as blocks (`MarkdownBlockParser`, `INV-2281`): prose with its inline marks,
 /// fenced code in a monospaced, lightly highlighted, sideways-scrolled block with a copy button,
 /// and pipe tables as native grids.
 struct ConversationMarkdownView: View {
+    @ScaledMetric private var paragraphGap = 12
+    @ScaledMetric private var tightGap = 6
+    @ScaledMetric private var measure = 600
     let text: String
     /// The agent's work: a task the words name by its id is a link to its page (`AgentWork`).
     var work: [Work] = []
     private var blocks: [MarkdownBlockParser.Block] { MarkdownBlockParser.parse(text) }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
+        VStack(alignment: .leading, spacing: paragraphGap) {
             ForEach(Array(blocks.enumerated()), id: \.offset) { _, block in
                 switch block {
                 case .prose(let prose):
-                    Text(AgentWork.linking(Self.attributed(prose), to: work))
-                        .textSelection(.enabled)
+                    paragraphs(prose)
                 case .code(let language, let code):
                     CodeBlockView(language: language, code: code)
                 case .table(let headers, let rows):
@@ -26,6 +40,45 @@ struct ConversationMarkdownView: View {
                 }
             }
         }
+    }
+
+    private func paragraphs(_ prose: String) -> some View {
+        let parts = MarkdownBlockParser.paragraphs(prose)
+        return VStack(alignment: .leading, spacing: tightGap) {
+            ForEach(Array(parts.enumerated()), id: \.offset) { index, part in
+                switch part {
+                case .heading(let level, let text):
+                    inline(text)
+                        .font(level <= 2 ? .title3.weight(.semibold) : .headline)
+                        .accessibilityAddTraits(.isHeader)
+                        .padding(.top, index == 0 ? 0 : paragraphGap)
+                case .paragraph(let text):
+                    inline(text)
+                        .readingText()
+                        .padding(.top, extraGap(before: index, in: parts))
+                case .bullet(let text):
+                    HStack(alignment: .firstTextBaseline, spacing: tightGap) {
+                        Text(verbatim: "•").accessibilityHidden(true)
+                        inline(text).readingText()
+                    }
+                    .padding(.top, extraGap(before: index, in: parts))
+                }
+            }
+        }
+        .frame(maxWidth: measure, alignment: .leading)
+        .textSelection(.enabled)
+    }
+
+    private func extraGap(before index: Int, in parts: [MarkdownBlockParser.Prose]) -> CGFloat {
+        guard index > 0 else { return 0 }
+        switch (parts[index - 1], parts[index]) {
+        case (.heading, _), (.bullet, .bullet): return 0
+        default: return paragraphGap - tightGap
+        }
+    }
+
+    private func inline(_ text: String) -> Text {
+        Text(AgentWork.linking(Self.attributed(text), to: work))
     }
 
     /// Inline marks only — bold, links, inline code — as the agent wrote them; what cannot be read

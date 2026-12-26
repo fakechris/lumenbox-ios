@@ -644,6 +644,24 @@ struct HonestWorkingStateMachineTests {
 
 @Suite("The agent's Markdown as blocks", .timeLimit(.minutes(1)))
 struct MarkdownBlockParserTests {
+    @Test func proseGroupsKeepInlineSourceAndContinuationLines() {
+        let text = "## 发布前检查\n这次更新解决了LumenBox在弱网下的问题。\n见 `sync-report.json`\n \n### 确认\n- **断网**\n继续\n* [恢复](https://example.org)\n\n如果30秒后仍显示Pending"
+        #expect(MarkdownBlockParser.paragraphs(text) == [
+            .heading(level: 2, text: "发布前检查"),
+            .paragraph("这次更新解决了LumenBox在弱网下的问题。\n见 `sync-report.json`"),
+            .heading(level: 3, text: "确认"),
+            .bullet("**断网**\n继续"),
+            .bullet("[恢复](https://example.org)"),
+            .paragraph("如果30秒后仍显示Pending")
+        ])
+    }
+
+    @Test func incompleteMarkersAndIdentifiersStayLiteral() {
+        let text = "#123\n##\n####### invalid\n-42\n**bold**\n+1"
+        #expect(MarkdownBlockParser.paragraphs(text) == [.paragraph(text)])
+        #expect(MarkdownBlockParser.paragraphs(" \n\n").isEmpty)
+    }
+
     @Test("Prose, a fenced block with its language, and prose again")
     func proseAndCode() {
         let blocks = MarkdownBlockParser.parse("Before\n```swift\nlet x = 1\n```\nAfter")

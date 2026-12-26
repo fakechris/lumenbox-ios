@@ -93,8 +93,9 @@ struct BoardScreen: View {
 
     /// A card: what it is, who is on it, and whether it waits on the person.
     private func card(_ work: Work) -> some View {
-        VStack(alignment: .leading, spacing: 2) {
+        VStack(alignment: .leading, spacing: 5) {
             Text(work.title)
+                .font(.headline)
             HStack(spacing: 6) {
                 if work.waitsOnMe {
                     Text("Waits on you")
@@ -116,9 +117,10 @@ struct BoardScreen: View {
             }
             if let summary = work.summary, !summary.isEmpty {
                 Text(summary)
-                    .font(.caption)
+                    .font(.subheadline)
+                    .lineSpacing(2)
                     .foregroundStyle(.secondary)
-                    .lineLimit(2)
+                    .lineLimit(3)
             }
         }
     }
@@ -526,12 +528,14 @@ struct WorkScreen: View {
             if let summary = shown.summary, !summary.isEmpty {
                 Section("What was done") {
                     Text(summary)
+                        .readingText()
                         .textSelection(.enabled)
                 }
             }
             if let description = shown.description, !description.isEmpty {
                 Section("The request") {
                     Text(description)
+                        .readingText()
                         .textSelection(.enabled)
                 }
             }

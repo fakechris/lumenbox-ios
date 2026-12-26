@@ -1647,6 +1647,7 @@ struct WordsView: View {
                 switch part {
                 case .prose(let prose):
                     Text(Self.attributed(prose))
+                        .readingText()
                         .textSelection(.enabled)
                 case .code(let code):
                     ScrollView(.horizontal, showsIndicators: false) {
