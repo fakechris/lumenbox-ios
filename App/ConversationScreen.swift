@@ -365,6 +365,9 @@ struct ConversationScreen: View {
             list.markRead(flow.conversationId)
             markOpened()
             updateWorking()
+            if let connection, inbox?.items.contains(where: { $0.approval != nil && $0.agentId == agentId }) == true {
+                await model.receipts(for: connection).load()
+            }
         }
         // The agent's work — the bar at the top and the tasks its words name — is
         // read now and again with the roster while this conversation is on screen (`RosterFlow.follow`).
