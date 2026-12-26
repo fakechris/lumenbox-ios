@@ -27,17 +27,19 @@ final class CoreFlowsTests: XCTestCase {
         XCTAssertTrue(reply.isHittable)
         let latest = app.buttons["Back to bottom"]
         XCTAssertTrue(latest.waitForExistence(timeout: 5))
-        let count = latest.value as? String
-        let updated = XCTNSPredicateExpectation(predicate: NSPredicate(format: "value != %@", count ?? ""), object: latest)
+        let count = try XCTUnwrap(latest.value as? String)
+        let updated = XCTNSPredicateExpectation(predicate: NSPredicate(format: "value != %@", count), object: latest)
         XCTAssertEqual(XCTWaiter.wait(for: [updated], timeout: 5), .completed)
         XCTAssertTrue(reply.isHittable)
         capture("ten-turns-back")
+        let position = reply.frame.minY
         element("conversation.input", in: app).tap()
         XCTAssertTrue(reply.isHittable)
         history.tap()
         question.tap()
         app.buttons["Cancel"].tap()
         XCTAssertTrue(reply.isHittable)
+        XCTAssertEqual(reply.frame.minY, position, accuracy: 2)
         app.swipeDown()
         app.buttons["Load earlier messages"].tap()
         history.tap()
@@ -46,6 +48,7 @@ final class CoreFlowsTests: XCTestCase {
         app.buttons["Jump to question"].tap()
         XCTAssertTrue(reply.isHittable)
         latest.tap()
+        XCTAssertTrue(latest.waitForNonExistence(timeout: 5))
         XCTAssertTrue(app.staticTexts["Review number 14"].isHittable)
         capture("latest")
     }
