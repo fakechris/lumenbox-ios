@@ -1,6 +1,7 @@
 import Foundation
 import Testing
 @testable import LumenBoxAuth
+@testable import LumenBoxHealth
 @testable import LumenBoxContract
 @testable import LumenBoxStorage
 @testable import LumenBoxTransport
@@ -217,6 +218,26 @@ private final class ShareServer: APITransport, @unchecked Sendable {
 
     private func shareDirectory(_ world: World, _ id: String) -> URL {
         world.root.appendingPathComponent("org-acme/shared/" + id)
+    }
+
+    @Test func importWaitsForAcceptanceAcrossOfflineRetry() async throws {
+        let world = try makeWorld()
+        defer { try? FileManager.default.removeItem(at: world.root) }
+        let fixture = JourneyFixture(world.root)
+        var item = share(world)
+        item.record.journeyID = fixture.store.begin(.share)
+        try put(world, item)
+        let sender = ShareOutboxFlow(
+            connectionId: "org-acme", store: world.store, transportProvider: { world.server as any APITransport },
+            openingWords: "open", journeys: fixture.store
+        )
+        world.server.down = true
+        _ = await sender.send()
+        #expect(fixture.next?.result == nil)
+        world.server.down = false
+        _ = await sender.send()
+        #expect(fixture.next?.result == .success)
+        #expect(fixture.next?.id == item.record.journeyID)
     }
 
     // MARK: - To an agent

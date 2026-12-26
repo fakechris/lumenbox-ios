@@ -1,3 +1,4 @@
+import LumenBoxHealth
 import Foundation
 import LumenBoxContract
 import LumenBoxStorage
@@ -66,6 +67,7 @@ public final class ShareOutboxFlow: @unchecked Sendable {
     private let store: InstallationStore
     private let sessionID: UUID?
     private let transportProvider: @Sendable () async throws -> any APITransport
+    private let journeys: Journeys
     private let openingWords: String
     private let now: @Sendable () -> Date
     private let lock = NSLock()
@@ -79,12 +81,14 @@ public final class ShareOutboxFlow: @unchecked Sendable {
         store: InstallationStore,
         transportProvider: @escaping @Sendable () async throws -> any APITransport,
         openingWords: String,
+        journeys: Journeys = .shared,
         now: @escaping @Sendable () -> Date = Date.init
     ) {
         self.connectionId = connectionId
         self.store = store
         sessionID = store.connection(byId: connectionId)?.installationSessionID
         self.transportProvider = transportProvider
+        self.journeys = journeys
         self.openingWords = openingWords
         self.now = now
     }
@@ -126,6 +130,7 @@ public final class ShareOutboxFlow: @unchecked Sendable {
         for record in waiting {
             if Task.isCancelled { break }
             if record.sentAt != nil || record.sessionID != sessionID {
+                journeys.finish(record.journeyID, record.sentAt != nil ? .success : .abandoned)
                 // Sent already, and only to be taken away; or put in under another session of the
                 // installation, which is not this one's to send.
                 try? queue.remove(record.id)
@@ -133,9 +138,16 @@ public final class ShareOutboxFlow: @unchecked Sendable {
             }
             switch await carry(record, queue: queue) {
             case .sent:
+                journeys.finish(record.journeyID, .success)
                 came.sent += 1
                 came.sentTo.append(record.target)
             case .dropped(let reason):
+                let result: JourneyResult = switch reason {
+                case .gone: .unavailable
+                case .refused: .other
+                default: .invalid
+                }
+                journeys.finish(record.journeyID, result)
                 came.undelivered.append(ShareOutboxReport.Undelivered(target: record.target.name, reason: reason))
                 try? queue.remove(record.id)
             case .waits:

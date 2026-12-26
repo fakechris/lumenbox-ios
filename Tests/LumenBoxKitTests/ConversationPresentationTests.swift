@@ -27,50 +27,95 @@ struct ConversationTimelineTests {
         #expect(all.last?.id == one.first?.id)
     }
 
-    @Test("Consecutive steps, notices, and status lines fold into one capsule")
+    @Test("Consecutive steps still coalesce, but a turn notice and a failure stay distinct")
     func consecutiveProcessFolds() throws {
         let items = ConversationTimeline.build(from: [
-            message("m-1", .steps, steps: ["Reading the notes", "", "Writing the draft"]),
-            message("m-2", .notice, text: "A turn started"),
-            message("m-3", .status, text: "Halfway"),
-            message("m-4", .agent, text: "Here it is."),
-            message("m-5", .person, text: "Thanks"),
-            message("m-6", .steps, steps: ["Packing up"]),
+            message("m-1", .steps, steps: ["Reading", "", "Writing"]),
+            message("m-2", .steps, steps: ["Checking"]),
+            Message(id: "m-3", conversationId: "c-1", kind: .known(.notice), label: "Turn 2"),
+            message("m-4", .status, text: "Upload failed"),
         ])
-
-        try #require(items.map(\.id) == ["proc:m-1", "msg:m-4", "msg:m-5", "proc:m-6"])
-        guard case .processGroup(let first) = items[0], case .processGroup(let last) = items[3] else {
-            Issue.record("the steps fold into capsules")
+        try #require(items.map(\.id) == ["proc:m-1", "msg:m-3", "msg:m-4"])
+        guard case .processGroup(let group) = items[0] else {
+            Issue.record("Missing steps")
             return
         }
-        #expect(first.sourceMessageIDs == ["m-1", "m-2", "m-3"])
-        #expect(first.entries.map(\.kind) == [.toolStep, .toolStep, .notice, .status], "an empty step line is not an entry")
-        #expect(first.entries.map(\.text) == ["Reading the notes", "Writing the draft", "A turn started", "Halfway"])
-        #expect(first.entries.map(\.id) == ["m-1:step:0", "m-1:step:2", "m-2:notice", "m-3:status"])
-        #expect(first.stepCount == 2)
-        #expect(!first.isActive)
-        #expect(first.latestSummary == "Halfway", "the last line said")
-        #expect(last.sourceMessageIDs == ["m-6"])
-        guard case .message(let answer) = items[1] else {
-            Issue.record("the answer stays a message")
-            return
-        }
-        #expect(answer.id == "m-4")
+        #expect(group.sourceMessageIDs == ["m-1", "m-2"])
+        #expect(group.entries.map(\.id) == ["m-1:step:0", "m-1:step:2", "m-2:step:0"])
+        #expect(group.stepCount == 3)
+        #expect(!group.isActive)
+        #expect(group.latestSummary == "Checking")
     }
 
-    @Test("A notice's label stands in for its words")
-    func noticeLabel() throws {
-        let items = ConversationTimeline.build(from: [
-            Message(id: "m-1", conversationId: "c-1", kind: .known(.notice), text: "ignored", label: "Turn 2"),
-            message("m-2", .notice, text: "   "),
-        ])
-        let first = try #require(items.first)
-        guard case .processGroup(let group) = first else {
-            Issue.record("a notice folds into a capsule")
+    @Test("A folded turn keeps its anchor, answers, failures, requests and files as more steps arrive")
+    func foldingOneTurn() throws {
+        var messages = [
+            message("ask", .person, text: "Draft"),
+            message("read", .steps, steps: ["Read", "", "Write"]),
+            message("draft", .agent, text: "Draft ready", files: ["draft.txt"]),
+            message("review", .agent, text: "<think>Reviewing</think>Done"),
+            message("error", .status, text: "Upload failed"),
+            message("approval", .card),
+            message("question", .question),
+        ]
+        let initial = ConversationTimeline.build(from: messages)
+        try #require(initial.count == 8)
+        guard case .processGroup(let first) = initial[1] else {
+            Issue.record("Missing first capsule")
             return
         }
-        #expect(items.count == 1, "a blank notice is no entry")
-        #expect(group.entries.map(\.text) == ["Turn 2"])
+        #expect(first.entries.map(\.text) == ["Read", "Write"])
+        let collapsed: Set<String> = ["ask"]
+        let before = ProcessTurns(initial).visible(initial, collapsed: collapsed)
+        #expect(before.map(\.id) == ["msg:ask", "msg:draft", "msg:review", "msg:error", "msg:approval", "msg:question"])
+        messages.append(message("later", .steps, steps: ["Retry"]))
+        let appended = ConversationTimeline.build(from: messages)
+        #expect(ProcessTurns(appended).visible(appended, collapsed: collapsed) == before)
+        messages += [
+            message("next", .person, text: "Continue"),
+            message("fetch", .steps, steps: ["Fetch"]),
+            message("answer", .agent, text: "Answer"),
+            message("finish", .steps, steps: ["Finish"]),
+        ]
+        let items = ConversationTimeline.build(from: messages)
+        let turns = ProcessTurns(items)
+        #expect(turns.groups == ["ask": ["read", "review", "later"], "next": ["fetch", "finish"]])
+        #expect(turns.visible(items, collapsed: collapsed) == before + Array(items.suffix(4)))
+        #expect(turns.visible(items, collapsed: []) == items)
+        #expect(ConversationSearch.matches(query: "Retry", in: items).first?.processGroupID == "later")
+    }
+
+    @Test("Unattributed settled stream steps neither join nor inherit the preceding turn")
+    func settledStepsStaySeparate() {
+        let items = ConversationTimeline.build(from: [
+            message("ask", .person),
+            message("first", .steps, steps: ["Read"]),
+            message("reply", .agent, text: "Notes"),
+            message("last", .steps, steps: ["Review"]),
+            message("live-stub", .agent, steps: ["Unattributed"]),
+            message("later", .steps, steps: ["More"]),
+        ])
+        let turns = ProcessTurns(items)
+        #expect(turns.visible(items, collapsed: ["ask"]).map(\.id) == [
+            "msg:ask", "msg:reply", "proc:live-stub", "proc:later",
+        ])
+    }
+
+    @Test("Partial history, notices, teammates and unknown triggers never bridge turns")
+    func ambiguousProcess() {
+        let items = ConversationTimeline.build(from: [
+            message("old", .steps, steps: ["Read"]),
+            message("a", .person),
+            message("one", .steps, steps: ["One"]),
+            message("b", .notice, text: "Scheduled"),
+            message("two", .steps, steps: ["Two"]),
+            message("peer", .teammate),
+            message("three", .steps, steps: ["Three"]),
+            message("c", .person),
+            Message(id: "unknown", conversationId: "c-1", kind: .other("future")),
+            message("four", .steps, steps: ["Four"]),
+        ])
+        #expect(ProcessTurns(items).owner == ["one": "a", "two": "b"])
     }
 
     @Test("Reasoning in the agent's words goes into the capsule above the answer, which keeps only what was said")
@@ -358,6 +403,20 @@ struct ConversationTimelineTests {
 @Suite("The scroll anchor", .timeLimit(.minutes(1)))
 @MainActor
 struct ConversationScrollAnchorTests {
+    @Test("A search jump pauses following before the next layout callback")
+    func searchJumpPausesFollowing() {
+        for direction in [-1, 1] {
+            let anchor = ConversationScrollAnchor()
+            #expect(ConversationSearch.selectIndex(current: nil, count: 0, direction: direction, anchor: anchor) == nil)
+            #expect(anchor.isPinnedToBottom)
+            #expect(ConversationSearch.selectIndex(current: nil, count: 2, direction: direction, anchor: anchor) != nil)
+            #expect(!anchor.recordIncomingUpdate())
+            #expect(anchor.unreadUpdateCount == 1)
+            anchor.userReachedBottom()
+            #expect(anchor.recordIncomingUpdate())
+        }
+    }
+
     @Test("Preview cancellation preserves position and only explicit return ends question reading")
     func historyNavigation() {
         let anchor = ConversationScrollAnchor()

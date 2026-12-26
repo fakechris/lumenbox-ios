@@ -1,5 +1,6 @@
 import CryptoKit
 import Foundation
+import LumenBoxHealth
 import LumenBoxContract
 import LumenBoxRelay
 import LumenBoxStorage
@@ -116,6 +117,7 @@ public final class PersonalMacFlow {
     private var reachingRun: Int?
     /// A scan under way from the camera to the code standing to be confirmed: one at a time.
     private var scanning = false
+    @ObservationIgnored private var pairingJourney: UUID?
     /// The link whose code stands to be confirmed; what `confirmPairing()` pairs with.
     private var pendingPairingLink: String?
     private var keeper: Task<Void, Never>?
@@ -199,6 +201,9 @@ public final class PersonalMacFlow {
     public func scan(_ text: String, now: Date = Date()) async {
         // One code at a time: another read while the first is pairing would find no Mac yet.
         guard !scanning, !isPairing else { return }
+        let journey = Journeys.shared.begin(.login)
+        var failure: JourneyResult? = .invalid
+        defer { if let failure { Journeys.shared.finish(journey, failure) } }
         scanning = true
         defer { scanning = false }
         let link = text.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -216,11 +221,15 @@ public final class PersonalMacFlow {
             return
         }
         guard await session.state == .unpaired else {
+            failure = .unavailable
             report(.alreadyPaired)
             return
         }
         // Confirmed from elsewhere while this one was being read: this one is dropped.
         guard !isPairing else { return }
+        Journeys.shared.finish(pairingJourney, .abandoned)
+        pairingJourney = journey
+        failure = nil
         pendingPairingLink = link
         phase = .confirming(PairingConfirmation(offer: offer))
     }
@@ -229,15 +238,25 @@ public final class PersonalMacFlow {
     /// refuses leaves nothing half-paired (`PersonalRelaySession.pair`), and the camera looks again.
     public func confirmPairing() async {
         guard case .confirming = phase, !isPairing, let link = pendingPairingLink else { return }
+        let journey = pairingJourney
+        pairingJourney = nil
         phase = .pairing
         pendingPairingLink = nil
         do {
             try await session.pair(offerURI: link, displayName: macDisplayName, deviceName: deviceName, stepUp: stepUp)
         } catch {
-            phase = .scanning(problem: Self.problem(from: error))
+            let problem = Self.problem(from: error)
+            let result: JourneyResult = switch problem {
+            case .expiredCode: .invalid
+            case .macRefused: .auth
+            default: .failure(error)
+            }
+            Journeys.shared.finish(journey, result)
+            phase = .scanning(problem: problem)
             return
         }
         needsYouCount = 0
+        Journeys.shared.finish(journey, .success)
         // Paired; the first session is opened from here, and again whenever one closes.
         phase = .reconnecting(lastSeenAt: nil)
         startReadingSleep()
@@ -247,6 +266,8 @@ public final class PersonalMacFlow {
     /// From the confirmation: the code is not spent, and the camera looks again.
     public func cancelPairing() {
         guard case .confirming = phase else { return }
+        Journeys.shared.finish(pairingJourney, .cancelled)
+        pairingJourney = nil
         pendingPairingLink = nil
         phase = .scanning(problem: nil)
     }

@@ -1,5 +1,6 @@
 import CryptoKit
 import Foundation
+import LumenBoxHealth
 import LumenBoxContract
 import LumenBoxStorage
 import LumenBoxTransport
@@ -99,6 +100,7 @@ public final class OrganisationSignInFlow {
     public private(set) var server: OrganisationServer?
 
     private let transport: (URL) -> any APITransport
+    @ObservationIgnored var journeys = Journeys.shared
     private let webAuth: any WebAuthPresenter
     private let deviceName: String
     private let stepUp: StepUpKeyRegistration?
@@ -160,16 +162,20 @@ public final class OrganisationSignInFlow {
     /// `POST /api/v1/auth/oauth/start`, the sign-in browser, `POST /api/v1/auth/oauth/exchange`.
     public func signIn(through provider: AuthProvider) async {
         guard let server, case .chooseProvider = phase else { return }
+        let journey = journeys.begin(.login)
         phase = .signingIn(.oauth(provider))
         let session = makeSession(server)
         do {
             let pending = try await session.startOAuth(provider: provider)
             let callback = try await webAuth.openSignIn(pending.authorizationURL, callback: pending.webAuthCallback)
             try await finish(pending, callback: callback, session: session)
+            finishLogin(journey)
         } catch WebAuthError.cancelled {
+            journeys.finish(journey, .cancelled)
             // The person closed the browser; they are back at the channels.
             phase = .chooseProvider
         } catch {
+            journeys.finish(journey, .failure(error))
             fail(error, cancelled: { self.phase = .chooseProvider })
         }
     }
@@ -184,6 +190,10 @@ public final class OrganisationSignInFlow {
     /// The QR code a signed-in page showed (`lumenbox://pair#…`): the code signs the device in,
     /// with no browser (`POST /api/v1/auth/pair`).
     public func signIn(with offer: OrganisationPairingOffer) async {
+        await signIn(with: offer, journey: journeys.begin(.login))
+    }
+
+    public func signIn(with offer: OrganisationPairingOffer, journey: UUID?) async {
         phase = .discovering(address: offer.serverOrigin.host ?? offer.serverOrigin.absoluteString)
         do {
             let found = try await OrganisationSignIn.discover(serverOrigin: offer.serverOrigin, transport: transport(offer.serverOrigin))
@@ -194,9 +204,16 @@ public final class OrganisationSignInFlow {
             phase = signIn.authenticated == nil
                 ? .askedToJoin(message: signIn.askedToJoin ?? "")
                 : .signedIn(connectionId: session.connectionId, me: signIn.me)
+            finishLogin(journey)
         } catch {
+            journeys.finish(journey, .failure(error))
             fail(error, cancelled: { self.phase = .address(problem: nil) })
         }
+    }
+
+    private func finishLogin(_ id: UUID?) {
+        if case .signedIn = phase { journeys.finish(id, .success) }
+        else { journeys.finish(id, .auth) }
     }
 
     // MARK: - Again

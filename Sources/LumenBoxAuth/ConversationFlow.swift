@@ -1,5 +1,6 @@
 import CryptoKit
 import Foundation
+import LumenBoxHealth
 import LumenBoxContract
 import LumenBoxStorage
 import LumenBoxTransport
@@ -88,7 +89,7 @@ public final class ConversationFlow {
 
     /// What a stand-in for the message that keeps a turn's words is named, until the server says
     /// that message is kept and the record shows it.
-    public static let standInPrefix = "live-"
+    nonisolated public static let standInPrefix = "live-"
 
     public private(set) var phase: Phase = .idle
     public private(set) var messages: [Message] = []
@@ -526,6 +527,7 @@ public final class ConversationFlow {
     private func prepend(_ page: MessagePage) {
         let known = Set(messages.map(\.id))
         messages = page.items.filter { !known.contains($0.id) } + messages
+        checkReply()
         olderCursor = page.nextCursor
         hasOlder = page.nextCursor != nil
         loadedOlder = true
@@ -611,6 +613,25 @@ public final class ConversationFlow {
         }
     }
 
+    @ObservationIgnored private var firstReply: FirstReply?
+
+    func awaitReply(_ reply: FirstReply) {
+        finishReply(.abandoned)
+        firstReply = reply
+        checkReply()
+    }
+
+    private func checkReply() {
+        guard firstReply != nil else { return }
+        if let result = firstReply?.read(messages) { finishReply(result) }
+    }
+
+    private func finishReply(_ result: JourneyResult) {
+        guard let reply = firstReply else { return }
+        firstReply = nil
+        reply.store.finish(reply.id, result)
+    }
+
     private func merge(_ page: MessagePage, preserveExistingCursor: Bool) {
         let fetched = page.items
         let fetchedIds = Set(fetched.map(\.id))
@@ -624,6 +645,7 @@ public final class ConversationFlow {
         let standIns = standInBaselineIds != nil ? messages.filter { $0.id.hasPrefix(Self.standInPrefix) } : []
         let older = messages.filter { !$0.id.hasPrefix(Self.standInPrefix) && !fetchedIds.contains($0.id) }
         messages = older + fetched + standIns
+        checkReply()
         if !preserveExistingCursor {
             olderCursor = page.nextCursor
             hasOlder = page.nextCursor != nil
@@ -644,6 +666,7 @@ public final class ConversationFlow {
     }
 
     private func clearForAccessRemoved() {
+        finishReply(.auth)
         // Invalidate every in-flight record read (including public `refreshNewest()` calls that
         // began before access removal) so no older response can restore revoked messages or cache.
         generation += 1
@@ -691,6 +714,7 @@ public final class ConversationFlow {
     }
 
     public func stop() {
+        finishReply(.abandoned)
         endStreamRun()
     }
 
@@ -895,6 +919,7 @@ public final class ConversationFlow {
             guard let text = change.text, isOfTheTurn(text.turnId) else { break }
             if let id = text.turnId, live.turnId != id { live.turnId = id }
             live.text += text.delta
+            if firstReply?.sawQuestion == true, !text.delta.isEmpty { finishReply(.success) }
             if !live.running { live.running = true }
         case .known(.step):
             guard let step = change.step, isOfTheTurn(step.turnId) else { break }
@@ -929,6 +954,10 @@ public final class ConversationFlow {
                 return .readQueued
             case .known(.ended), .known(.failed), .known(.stopped):
                 guard isOfTheTurn(turn.turnId) else { break }
+                if firstReply?.sawQuestion == true {
+                    if case .known(.failed) = turn.state { finishReply(.other) }
+                    if case .known(.stopped) = turn.state { finishReply(.cancelled) }
+                }
                 live.running = false
                 return .turnEnded
             case .other:

@@ -78,13 +78,13 @@
         }
       }
     },
-    "Launch diagnostics": {
+    "Launch and activity diagnostics": {
       "extractionState": "manual",
       "localizations": {
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "启动诊断"
+            "value": "启动和操作诊断"
           }
         }
       }
@@ -133,46 +133,134 @@
         }
       }
     },
-    "Keep launch diagnostics": {
+    "Keep launch and activity diagnostics": {
       "extractionState": "manual",
       "localizations": {
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "保留启动诊断"
+            "value": "保留启动和操作诊断"
           }
         }
       }
     },
-    "Your administrator disabled launch diagnostics.": {
+    "Your administrator disabled launch and activity diagnostics.": {
       "extractionState": "manual",
       "localizations": {
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "管理员已关闭启动诊断。"
+            "value": "管理员已关闭启动和操作诊断。"
           }
         }
       }
     },
-    "Send future launch diagnostics to your organisation": {
+    "Send future launch and activity diagnostics to your organisation": {
       "extractionState": "manual",
       "localizations": {
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "将今后的启动诊断发送给组织"
+            "value": "将今后的启动和操作诊断发送给组织"
           }
         }
       }
     },
-    "Includes build, system version, startup and crash status, and a crash fingerprint. No messages or screenshots.": {
+    "Off. Nothing is recorded or sent. Turn on to keep diagnostics on this device only.": {
       "extractionState": "manual",
       "localizations": {
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "包含构建版本、系统版本、启动和崩溃状态以及崩溃指纹。不包含消息或截图。"
+            "value": "已关闭，不记录也不发送。开启后，诊断数据仅保存在这台设备。"
+          }
+        }
+      }
+    },
+    "On this device only. Nothing is sent.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "仅保存在这台设备，不会发送。"
+          }
+        }
+      }
+    },
+    "New diagnostics are sent to your organisation at %@": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "新增诊断数据将发送到组织的服务器：%@"
+          }
+        }
+      }
+    },
+    "If you share, new diagnostics will go to %@": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "开启发送后，新增诊断数据将发送至 %@"
+          }
+        }
+      }
+    },
+    "What gets recorded": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "开启后会记录什么"
+          }
+        }
+      }
+    },
+    "App version, build, channel, system version, launch and crash status, safe mode and crash fingerprints.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "应用版本、构建号、发布渠道、系统版本、启动和崩溃状态、安全模式及崩溃指纹。"
+          }
+        }
+      }
+    },
+    "Sign-in, first replies, notification wakes and sharing: outcomes, time ranges and error categories. No messages or screenshots.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "登录、首次回复、通知唤醒和分享的结果、耗时区间和错误类别。不包含消息正文或截图。"
+          }
+        }
+      }
+    },
+    "When you turn diagnostics off": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "关闭诊断后"
+          }
+        }
+      }
+    },
+    "This clears local launch, crash and activity records and cancels pending uploads. It does not delete reports already sent to your organisation.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "清除这台设备的启动、崩溃和操作诊断记录，取消待上传的报告。已发送给组织的报告不会被删除。"
           }
         }
       }
@@ -2016,6 +2104,28 @@
           "stringUnit": {
             "state": "translated",
             "value": "有可观看的桌面"
+          }
+        }
+      }
+    },
+    "Show this turn’s steps": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "展开本轮过程"
+          }
+        }
+      }
+    },
+    "Hide this turn’s steps": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "收起本轮过程"
           }
         }
       }

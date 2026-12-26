@@ -84,7 +84,7 @@ actor CoreUITransport: StreamingTransport {
     private var received: Message?
     private var answered = false
     private var otherDeviceDecided = false
-    private var showsApproval: Bool { ["approval", "remote", "markdown"].contains(CoreUIFixture.mode ?? "") }
+    private var showsApproval: Bool { ["approval", "remote", "markdown", "turns", "turns-zh", "turns-en"].contains(CoreUIFixture.mode ?? "") }
     private var enabled = true
     private var held = true
 
@@ -173,10 +173,29 @@ actor CoreUITransport: StreamingTransport {
             }
             if CoreUIFixture.mode == "remote" { otherDeviceDecided = true }
             if let received { return try json(MessagePage(items: [received])) }
-            guard let opener else { return try json(MessagePage(items: [])) }
             let attachment = try JSONDecoder().decode(MessageAttachment.self, from: Data(
                 #"{"id":"studio-attachment","name":"Session notes.txt","mimeType":"text/plain"}"#.utf8
             ))
+            if CoreUIFixture.mode?.hasPrefix("turns") == true || CoreUIFixture.mode == "markdown" {
+                let draft = switch CoreUIFixture.mode {
+                case "turns-zh": "会议纪要已经整理好了，附件中列出了各项决定的负责人、交付日期和仍需确认的两个问题。请在发布前核对。"
+                case "turns-en": "The meeting notes are ready. The attachment lists the owners, deadlines and two questions to confirm before publishing the final version."
+                default: "Draft ready."
+                }
+                let chat = conversation.id
+                return try json(MessagePage(items: [
+                    Message(id: "first", conversationId: chat, kind: .known(.person), text: "Draft the notes"),
+                    Message(id: "read", conversationId: chat, kind: .known(.steps), steps: ["Reading notes"]),
+                    Message(id: "draft", conversationId: chat, kind: .known(.agent), text: draft, attachments: [attachment]),
+                    Message(id: "check", conversationId: chat, kind: .known(.steps), steps: ["Checking links"]),
+                    Message(id: "failure", conversationId: chat, kind: .known(.status), text: "Upload failed"),
+                    Message(id: "second", conversationId: chat, kind: .known(.person), text: "Try again"),
+                    Message(id: "retry", conversationId: chat, kind: .known(.steps), steps: ["Retrying upload"]),
+                    Message(id: "reply", conversationId: chat, kind: .known(.agent), text: "Uploaded."),
+                    Message(id: "verify", conversationId: chat, kind: .known(.steps), steps: ["Verifying upload"]),
+                ]))
+            }
+            guard let opener else { return try json(MessagePage(items: [])) }
             return try json(MessagePage(items: [
                 Message(id: "studio-notes", conversationId: conversation.id, kind: .known(.agent),
                         text: "Here are the session notes.", attachments: [attachment]),
@@ -191,11 +210,19 @@ actor CoreUITransport: StreamingTransport {
         case ("GET", Self.attachment + "/content") where request.path == Self.attachmentContent && !request.requiresCredential:
             return TransportResponse(statusCode: 200, body: Self.attachmentBytes)
         case ("GET", Self.root + "/inbox"):
+            if ["turns", "markdown"].contains(CoreUIFixture.mode ?? ""), answered { return raw(#"{"items":[]}"#) }
+            if ["turns-zh", "turns-en"].contains(CoreUIFixture.mode ?? "") { return raw(#"{"items":[]}"#) }
             if showsApproval {
                 // This replica keeps serving the old page after the other phone decides.
                 return raw(#"{"items":[{"id":"approval:publish","kind":"approval","agentId":"studio-agent","agentName":"Studio Assistant","conversationId":"studio-chat","title":"Publish release notes","detail":"Publish to the public site","decision":true,"actions":["allow","deny"],"stepUpRequired":false,"approval":{"id":"publish","description":"Publish to the public site","tier":"reach","scopes":["once"],"requestedAt":"\#(Self.timestamp)"}}]}"#)
             }
             return raw(answered ? #"{"items":[]}"# : #"{"items":[{"id":"studio-question","kind":"question","title":"Choose a review day","detail":"Which day works for the studio?","decision":true,"actions":["answer"],"stepUpRequired":false,"question":{"options":["Friday","Monday"]}}]}"#)
+        case ("POST", Self.root + "/approvals/publish") where ["turns", "markdown"].contains(CoreUIFixture.mode ?? ""):
+            guard try input(ApprovalDecision.self, request).decision == .allow else {
+                return TransportResponse(statusCode: 400)
+            }
+            answered = true
+            return try json(DecisionAck(id: "approval:publish", outcome: .known(.allowed), at: Self.timestamp))
         case ("POST", Self.root + "/inbox/studio-question/answer"):
             let value = try input(InboxAnswer.self, request)
             guard value.action == .answer, value.text == "Friday" else {
@@ -236,6 +263,7 @@ actor CoreUITransport: StreamingTransport {
     func openEvents(_ request: TransportRequest) async throws -> any ServerEventStream {
         switch request.path {
         case Self.chat + "/stream":
+            if CoreUIFixture.mode?.hasPrefix("turns") == true { return CoreUIEventStream([]) }
             if CoreUIFixture.mode == "delivery" { return CoreUIEventStream([]) }
             if CoreUIFixture.mode == "markdown" {
                 let rows = (1...60).map { "| 文件\($0) | 完成 | \($0) |" }.joined(separator: "\n")

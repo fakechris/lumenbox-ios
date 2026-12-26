@@ -28,7 +28,7 @@ public struct ProcessEntry: Identifiable, Equatable, Sendable {
     }
 }
 
-/// Consecutive reasoning (`thinking` / `aside`), tool steps, notices, and status lines merged into
+/// Consecutive reasoning (`thinking` / `aside`), tool steps merged into
 /// one low-contrast single-line capsule that defaults to collapsed and expands smoothly on tap.
 public struct ProcessGroup: Identifiable, Equatable, Sendable {
     public let id: String
@@ -88,6 +88,42 @@ public enum ConversationTimelineItem: Identifiable, Equatable, Sendable {
             "msg:\(message.id)"
         case .processGroup(let group):
             "proc:\(group.id)"
+        }
+    }
+}
+
+/// Only recorded starts can own multiple capsules. A partial page or an unrecognised
+/// trigger stays segment-only; live events have no shared turn key with the record.
+public struct ProcessTurns {
+    public private(set) var owner: [String: String] = [:]
+    public private(set) var groups: [String: [String]] = [:]
+
+    public init(_ items: [ConversationTimelineItem]) {
+        var start: Message?
+        for item in items {
+            switch item {
+            case .message(let message):
+                if message.conversationId != start?.conversationId || message.id.hasPrefix(ConversationFlow.standInPrefix) {
+                    start = nil
+                }
+                switch message.kind {
+                case .known(.person), .known(.notice): start = message
+                case .known(.teammate), .other: start = nil
+                default: break
+                }
+            case .processGroup(let group):
+                if group.id.hasPrefix(ConversationFlow.standInPrefix) { start = nil }
+                guard let start else { continue }
+                owner[group.id] = start.id
+                groups[start.id, default: []].append(group.id)
+            }
+        }
+    }
+
+    public func visible(_ items: [ConversationTimelineItem], collapsed: Set<String>) -> [ConversationTimelineItem] {
+        items.filter { item in
+            guard case .processGroup(let group) = item, let turn = owner[group.id] else { return true }
+            return !collapsed.contains(turn)
         }
     }
 }
@@ -182,7 +218,7 @@ public enum ConversationTimeline {
         }
     }
 
-    /// Coalesces consecutive reasoning/tool/notice/status messages into single collapsed process
+    /// Coalesces consecutive reasoning/tool messages into single collapsed process
     /// capsules while keeping conversation answers, cards, questions, and user messages distinct.
     public static func build(from messages: [Message], echoes: [Message] = []) -> [ConversationTimelineItem] {
         var items: [ConversationTimelineItem] = []
@@ -214,25 +250,18 @@ public enum ConversationTimeline {
 
         let all = messages + echoes
         for message in all {
+            // Stand-ins have no recorded turn ID. Isolate even a steps-only stand-in.
+            let standIn = message.id.hasPrefix(ConversationFlow.standInPrefix)
+            if standIn { flushBuffer() }
+            defer { if standIn { flushBuffer() } }
             switch message.kind {
             case .known(.steps):
                 appendToBuffer(messageID: message.id, entries: stepEntries(of: message))
 
-            case .known(.notice):
-                let label = (message.label ?? message.text ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-                if !label.isEmpty {
-                    appendToBuffer(messageID: message.id, entries: [
-                        ProcessEntry(id: "\(message.id):notice", kind: .notice, text: label, finished: true),
-                    ])
-                }
-
-            case .known(.status):
-                let status = (message.text ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-                if !status.isEmpty {
-                    appendToBuffer(messageID: message.id, entries: [
-                        ProcessEntry(id: "\(message.id):status", kind: .status, text: status, finished: true),
-                    ])
-                }
+            case .known(.notice), .known(.status):
+                // Notices delimit turns (even without a label); status may be a failure reason.
+                flushBuffer()
+                items.append(.message(message))
 
             case .known(.agent):
                 let rawText = message.text ?? ""
@@ -771,6 +800,15 @@ public enum ConversationSearch {
             }
         }
         return found
+    }
+
+    @MainActor
+    public static func selectIndex(current: Int?, count: Int, direction: Int, anchor: ConversationScrollAnchor) -> Int? {
+        let index = direction > 0
+            ? nextIndex(current: current, count: count)
+            : previousIndex(current: current, count: count)
+        if index != nil { anchor.userScrolledAwayFromBottom() }
+        return index
     }
 
     public static func nextIndex(current: Int?, count: Int) -> Int? {

@@ -116,7 +116,7 @@ model and starting notification sync. **Try normal launch** retries without
 deleting accounts or resetting the app lock. Only reaching the main screen
 resets the counter. The counter is independent of diagnostics.
 
-**Me → Keep launch diagnostics** (also available before sign-in and in safe
+**Me → Keep launch and activity diagnostics** (also available before sign-in and in safe
 mode) keeps the last 20 results locally, excluded from backup. Turning it off
 deletes the journal and fault marker and cancels uploads. Enabling takes effect
 for future cold starts. No diagnostic traffic by default. For managed devices,
@@ -136,6 +136,21 @@ session, safeMode and null anr; only stackHash is optional. A storage failure or
 confirmed crash before ready counts as failed. The app records clean only on
 willTerminate; background suspension, force quit, watchdog, memory pressure and
 unobserved exits without positive evidence remain unknown, not clean or crash.
+
+The same controls cover login (organisation OAuth/QR and personal Mac pairing),
+first reply to a new conversation, actual notification service wakes (not taps),
+and share import through acceptance by the server. Extensions only write locally.
+The app drains up to 64 retained attempts on launch, activation and new events.
+Changing consent, origin or credential clears the previous queue. No local
+history is promoted to shared. Incomplete app-only attempts are interrupted
+on relaunch; extension attempts may span launches and expire after a day.
+
+Each POST /v1/journeys contains schema 1, a fresh lowercase UUIDv4 per attempt,
+platform ios, version, build, osMajor, channel, event, outcome, duration bucket
+and code. A started record precedes its terminal record with the same UUID.
+Only a 204 acknowledges delivery; network errors, 429 and 5xx retain the same
+payload for retry. No message, device or account identifiers, raw errors,
+notification references, exact timestamps or share material are uploaded.
 
 For distribution pass MARKETING_VERSION, CURRENT_PROJECT_VERSION and
 RELEASE_CHANNEL=testflight or appstore to xcodebuild archive (default dev).

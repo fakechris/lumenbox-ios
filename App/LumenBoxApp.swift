@@ -1,3 +1,4 @@
+import LumenBoxHealth
 import LumenBoxAuth
 import LumenBoxContract
 import LumenBoxPush
@@ -20,6 +21,7 @@ struct LumenBoxApp: App {
 
     init() {
         let health = LaunchHealth.shared
+        _ = LaunchHealth.journeys
         let model: AppModel?
         if health.safeMode {
             model = nil
@@ -86,7 +88,7 @@ struct LumenBoxApp: App {
                         if retryFailed { LaunchHealth.shared.failed() }
                     }
                     if retryFailed { Text("Storage still unavailable. Check free space and retry.") }
-                    HealthControls()
+                    HealthButton()
                 }
             } else {
                 unavailableStorage.onAppear { LaunchHealth.shared.failed() }
@@ -97,9 +99,14 @@ struct LumenBoxApp: App {
         }
         .onReceive(NotificationCenter.default.publisher(for: UserDefaults.didChangeNotification)) { _ in
             LaunchHealth.shared.policyChanged()
+            LaunchHealth.journeys.policyChanged()
+        }
+        .onReceive(NotificationCenter.default.publisher(for: Journeys.changed).receive(on: RunLoop.main)) { _ in
+            LaunchHealth.journeys.reconcile()
         }
         .onReceive(NotificationCenter.default.publisher(for: UIApplication.didBecomeActiveNotification)) { _ in
             LaunchHealth.shared.policyChanged()
+            LaunchHealth.journeys.reconcile(foreground: true)
         }
     }
 
@@ -157,11 +164,11 @@ struct MainTabsView: View {
     @State private var latestTap = 0
     @State private var signInSheet: SignInSheet?
     @State private var pairingMac = false
-    @State private var showHealth = false
     /// A sign-in's callback arrived with no sign-in under way (`INV-2666`).
     @State private var staleSignIn = false
     @State private var linkGate = OrganisationLinkConfirmationGate()
     @State private var confirmingLink: LinkSheet?
+    @State private var pairingJourney: UUID?
     /// The link the person continued: sign-in opens with it once the confirmation sheet has gone.
     @State private var handedOff: OrganisationLink?
 
@@ -192,8 +199,7 @@ struct MainTabsView: View {
                     Button(action: signIn) {
                         Label("Sign in to an organisation", systemImage: "building")
                     }
-                    Button("Launch diagnostics") { showHealth = true }
-                        .sheet(isPresented: $showHealth) { Form { HealthControls() }.presentationDetents([.medium]) }
+                    HealthButton()
                 }
             } else {
                 tabs
@@ -209,7 +215,7 @@ struct MainTabsView: View {
         }
         .sheet(item: $signInSheet) { sheet in
             NavigationStack {
-                OrganisationSignInScreen(flow: sheet.flow, pairing: sheet.pairing) {
+                OrganisationSignInScreen(flow: sheet.flow, pairing: sheet.pairing, journey: sheet.journey) {
                     model.reload()
                 }
             }
@@ -221,7 +227,10 @@ struct MainTabsView: View {
             if let link = handedOff {
                 handedOff = nil
                 signInSheet = opening(link)
+            } else {
+                Journeys.shared.finish(pairingJourney, .cancelled)
             }
+            pairingJourney = nil
         }) { sheet in
             NavigationStack {
                 OrganisationLinkConfirmSheet(
@@ -291,6 +300,9 @@ struct MainTabsView: View {
             switch model.open(url) {
             case .organisation(let link):
                 handedOff = nil
+                Journeys.shared.finish(pairingJourney, .abandoned)
+                pairingJourney = nil
+                if case .pairing = link { pairingJourney = Journeys.shared.begin(.login) }
                 linkGate.offer(link)
                 confirmingLink = LinkSheet(link: link)
             case .personalMac(let link):
@@ -595,7 +607,10 @@ struct MainTabsView: View {
     /// link carries one. Nothing is contacted until the sign-in screen runs with it.
     private func opening(_ link: OrganisationLink) -> SignInSheet {
         var sheet = SignInSheet(flow: model.makeFlow(initialAddress: link.serverOrigin.absoluteString))
-        if case .pairing(let offer) = link { sheet.pairing = offer }
+        if case .pairing(let offer) = link {
+            sheet.pairing = offer
+            sheet.journey = pairingJourney
+        }
         return sheet
     }
 }
