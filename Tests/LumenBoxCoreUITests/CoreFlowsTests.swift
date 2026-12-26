@@ -141,6 +141,8 @@ final class CoreFlowsTests: XCTestCase {
         let edit = app.buttons["Put the words back"]
         XCTAssertTrue(edit.waitForExistence(timeout: 5))
         capture("refused")
+        if !edit.isHittable { app.collectionViews.firstMatch.swipeUp() }
+        XCTAssertTrue(edit.wait(for: \.isHittable, toEqual: true, timeout: 5))
         edit.tap()
         XCTAssertEqual(input.value as? String, "Please publish")
         capture("editing")
@@ -286,10 +288,8 @@ final class CoreFlowsTests: XCTestCase {
         XCTAssertEqual(first.label, "Show this turn’s steps")
         XCTAssertFalse(app.staticTexts["Reading notes"].exists)
         XCTAssertFalse(app.staticTexts["Checking links"].exists)
-        XCTAssertTrue(app.staticTexts["Retrying upload"].exists)
         XCTAssertTrue(app.staticTexts["Upload failed"].exists)
         XCTAssertTrue(app.staticTexts["Draft ready."].exists)
-        XCTAssertEqual(app.buttons["conversation.turn.second"].label, "Hide this turn’s steps")
         capture("turns-folded")
         let y = first.frame.minY
         first.tap()
@@ -303,6 +303,12 @@ final class CoreFlowsTests: XCTestCase {
         XCTAssertTrue(app.staticTexts["approval.receipt"].label.contains("Allowed"))
         XCTAssertEqual(first.label, "Show this turn’s steps")
         capture("turns-allowed")
+        let list = app.collectionViews.firstMatch
+        let retry = app.staticTexts["Retrying upload"]
+        if !retry.exists { list.swipeUp() }
+        XCTAssertTrue(retry.waitForExistence(timeout: 5))
+        XCTAssertEqual(app.buttons["conversation.turn.second"].label, "Hide this turn’s steps")
+        if !app.buttons["conversation.file.studio-attachment"].isHittable { list.swipeDown() }
         app.buttons["conversation.file.studio-attachment"].tap()
         XCTAssertTrue(app.staticTexts["Session notes.txt"].waitForExistence(timeout: 10))
         capture("turns-preview")
@@ -418,11 +424,15 @@ final class CoreFlowsTests: XCTestCase {
         XCTAssertTrue(saveToFiles.waitForExistence(timeout: 10), app.debugDescription)
         saveToFiles.tap()
         let save = app.buttons["Save"]
-        XCTAssertTrue(save.waitForExistence(timeout: 10), app.debugDescription)
+        // Files can expose the folder title before its toolbar finishes loading.
+        guard save.waitForExistence(timeout: 30) else {
+            XCTFail(app.debugDescription)
+            return
+        }
         let localStorage = app.cells.containing(.staticText, identifier: "On My iPhone").firstMatch
         if localStorage.isHittable {
             localStorage.tap()
-        } else if !save.isEnabled {
+        } else if !save.isEnabled && !app.navigationBars.staticTexts["On My iPhone"].exists {
             let location = app.staticTexts["On My iPhone"].firstMatch
             XCTAssertTrue(location.waitForExistence(timeout: 10), app.debugDescription)
             location.tap()
