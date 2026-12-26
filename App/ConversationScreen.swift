@@ -669,7 +669,10 @@ struct ConversationScreen: View {
             Button {
                 ChatHaptics.tap()
                 anchor.jumpToBottom()
-                scrollProxy?.scrollTo("bottom", anchor: .bottom)
+                // Removing the jump row resizes the list before the sentinel is resolved.
+                DispatchQueue.main.async {
+                    if anchor.isPinnedToBottom { scrollProxy?.scrollTo("bottom", anchor: .bottom) }
+                }
             } label: {
                 Text(anchor.unreadUpdateCount == 0
                      ? String(localized: "Back to bottom")
@@ -678,9 +681,10 @@ struct ConversationScreen: View {
                     .padding(.horizontal, 12)
                     .padding(.vertical, 7)
                     .background(.regularMaterial, in: Capsule())
+                    .frame(minHeight: 44)
+                    .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
-            .padding(.bottom, 8)
             .transition(.opacity.combined(with: .move(edge: .bottom)))
             .accessibilityLabel("Back to bottom")
             .accessibilityValue(Text(anchor.unreadUpdateCount.formatted()))
