@@ -119,6 +119,46 @@ struct ConversationFlowTests {
 
     // MARK: - The stream
 
+    @Test("Composing samples long text, never steps, terminal text or the next turn")
+    func composing() async throws {
+        let world = try makeWorld()
+        defer { try? FileManager.default.removeItem(at: world.root) }
+        let flow = makeFlow(world)
+        await flow.start()
+        defer { flow.stop() }
+        try await waitUntil { world.server.opened.count == 1 }
+        let stream = try #require(world.server.opened.first)
+        flow.setComposing(true)
+        let start = String(repeating: "中文", count: 200)
+        await stream.push(textEvent(start))
+        try await waitUntil { flow.displayedLive.text == start }
+        await stream.push(textEvent("甲"))
+        await stream.push(textEvent("乙"))
+        try await waitUntil { flow.live.text == start + "甲乙" }
+        #expect(flow.displayedLive.text == start)
+        try await waitUntil { flow.displayedLive == flow.live }
+
+        await stream.push(textEvent("丙"))
+        try await waitUntil { flow.live.text.hasSuffix("丙") }
+        flow.setComposing(false)
+        #expect(flow.displayedLive == flow.live)
+        flow.setComposing(true)
+        await stream.push(textEvent("丁"))
+        await stream.push(stepEvent("Reading", .started))
+        try await waitUntil { flow.live.steps.count == 1 }
+        #expect(flow.displayedLive == flow.live)
+        await stream.push(textEvent("完成"))
+        await stream.push(turnEvent(.stopped))
+        try await waitUntil { !flow.live.running && !flow.messages.isEmpty }
+        #expect(flow.messages.last?.text == start + "甲乙丙丁完成")
+        #expect(flow.displayedLive == ConversationFlow.Live())
+        await stream.push(textEvent("新一轮"))
+        try await waitUntil { flow.displayedLive.text == "新一轮" }
+        await stream.push(turnEvent(.failed))
+        try await waitUntil { !flow.live.running }
+        #expect(flow.displayedLive == ConversationFlow.Live())
+    }
+
     @Test("The agent's words show as they come, and stand in for the message that keeps them until the server says it is kept")
     func streaming() async throws {
         let world = try makeWorld()

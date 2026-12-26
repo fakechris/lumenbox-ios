@@ -144,6 +144,12 @@ struct ConversationScreen: View {
     /// up, the words have the room: the dock is one line and the bar of the agent's work is put
     /// away (`NeedDockLayout`).
     @FocusState private var composing: Bool
+    @State private var editor = ComposerEditor()
+
+    private final class ComposerEditor {
+        weak var field: UITextView?
+    }
+
     @FocusState private var searchFocused: Bool
     /// The height on show, as an open card is measured against it (`NeedDockLayout.openAtMost`).
     @State private var pageHeight: CGFloat = 0
@@ -182,7 +188,7 @@ struct ConversationScreen: View {
     }
 
     private var liveProcess: (group: ProcessGroup?, visibleText: String) {
-        var result = ConversationTimeline.liveProcessGroup(from: flow.live, isWorking: working.phase == .working)
+        var result = ConversationTimeline.liveProcessGroup(from: flow.displayedLive, isWorking: working.phase == .working)
         // Out of reach, nothing is under way: the steps are shown as they stood, without the breath.
         if !hostIsReachable { result.group = result.group?.asItStood() }
         return result
@@ -302,8 +308,8 @@ struct ConversationScreen: View {
             .task(id: RunsReading(
                 conversation: flow.conversationId,
                 changes: list.durableSeq,
-                turn: flow.live.turnId,
-                running: flow.live.running,
+                turn: flow.displayedLive.turnId,
+                running: flow.displayedLive.running,
                 connected: flow.streamConnected
             )) {
                 await readRuns()
@@ -394,7 +400,9 @@ struct ConversationScreen: View {
         }
         .onChange(of: drafting) { _, _ in keepDraft() }
         .onChange(of: attachments) { _, _ in keepDraft() }
+        .onChange(of: composing, initial: true) { _, editing in flow.setComposing(editing) }
         .onDisappear {
+            flow.setComposing(false)
             onScreen = false
             voice.cancel()
             working.stop()
@@ -495,7 +503,8 @@ struct ConversationScreen: View {
     private static let timelineSpace = "timeline"
 
     private func timelineList(_ proxy: ScrollViewProxy, viewportHeight: CGFloat) -> some View {
-        List {
+        let liveProcess = self.liveProcess
+        return List {
             if flow.hasOlder {
                 Section {
                     Button("Load earlier messages") { Task { await flow.loadOlder() } }
@@ -521,7 +530,7 @@ struct ConversationScreen: View {
             if !liveProcess.visibleText.isEmpty {
                 AgentWordsView(
                     text: liveProcess.visibleText, from: nil,
-                    incomplete: flow.live.missedWords, surroundings: surroundings
+                    incomplete: flow.displayedLive.missedWords, surroundings: surroundings
                 )
                 .id("live:text")
             }
@@ -555,14 +564,14 @@ struct ConversationScreen: View {
             if new.count > old.count { anchor.userSentMessage() }
             follow(proxy)
         }
-        .onChange(of: flow.live.text) { old, new in
+        .onChange(of: flow.displayedLive.text) { old, new in
             if old.isEmpty, !new.isEmpty, !feltFirstWord {
                 feltFirstWord = true
                 ChatHaptics.firstWord()
             }
             follow(proxy)
         }
-        .onChange(of: flow.live.running) { _, running in
+        .onChange(of: flow.displayedLive.running) { _, running in
             if !running { feltFirstWord = false }
             updateWorking()
         }
@@ -626,7 +635,7 @@ struct ConversationScreen: View {
         working.update(
             isHostReachable: hostIsReachable,
             isHostSleeping: hostIsSleeping,
-            isTurnRunning: flow.live.running
+            isTurnRunning: flow.displayedLive.running
         )
     }
 
@@ -634,7 +643,10 @@ struct ConversationScreen: View {
     /// new is counted for the capsule instead, and the scroll is never taken from them.
     private func follow(_ proxy: ScrollViewProxy) {
         if anchor.recordIncomingUpdate() {
-            proxy.scrollTo("bottom", anchor: .bottom)
+            // Let List apply the live-to-record row replacement before resolving the sentinel.
+            DispatchQueue.main.async {
+                if anchor.isPinnedToBottom { proxy.scrollTo("bottom", anchor: .bottom) }
+            }
         }
     }
 
@@ -936,7 +948,11 @@ struct ConversationScreen: View {
                     .textFieldStyle(.roundedBorder)
                     .focused($composing)
                     .disabled(!flow.canWrite)
-                    .modifier(ComposerLines(one: oneLine))
+                    // Changing the modifier's identity would discard the active input session.
+                    .lineLimit(1...(oneLine ? 1 : 6))
+                    .onReceive(NotificationCenter.default.publisher(for: UITextView.textDidBeginEditingNotification)) {
+                        editor.field = $0.object as? UITextView
+                    }
                 if flow.canWrite {
                     Menu {
                         PhotosPicker(selection: $photos, matching: .images) {
@@ -956,7 +972,7 @@ struct ConversationScreen: View {
                         Image(systemName: "paperclip")
                     }
                     .accessibilityLabel("Attach")
-                    if flow.live.running {
+                    if flow.displayedLive.running {
                         Button {
                             Task { await flow.stopTurn() }
                         } label: {
@@ -1010,6 +1026,8 @@ struct ConversationScreen: View {
 
     private func send() {
         guard !sending, uploadingCount == 0, failedUploads.isEmpty else { return }
+        // A tap while picking a candidate must not submit even the already committed prefix.
+        if composing, let field = editor.field, field.isFirstResponder, field.markedTextRange != nil { return }
         let words = trimmed
         let sentAttachments = attachments
         let ids = sentAttachments.map(\.id)
@@ -1474,20 +1492,6 @@ struct ConversationSurroundings {
 /// A task named in the words, tapped: its page opens (`WorkScreen`).
 struct WorkRoute: Hashable {
     let id: String
-}
-
-/// The composer's field: one line while an open card has the room (`NeedDockLayout`), else as
-/// many as the words need.
-struct ComposerLines: ViewModifier {
-    let one: Bool
-
-    func body(content: Content) -> some View {
-        if one {
-            content.lineLimit(1)
-        } else {
-            content.lineLimit(1...6)
-        }
-    }
 }
 
 extension View {

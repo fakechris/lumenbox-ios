@@ -157,6 +157,39 @@ final class CoreFlowsTests: XCTestCase {
         capture("composer-options")
     }
 
+    func testTypingDuringMarkdownStream() {
+        let app = launch("markdown")
+        app.tabBars.buttons["Matters"].tap()
+        let title = app.staticTexts["Publish release notes"]
+        XCTAssertTrue(title.waitForExistence(timeout: 10))
+        title.tap()
+        let allow = app.buttons["conversation.dock.allow:once"]
+        XCTAssertTrue(allow.waitForExistence(timeout: 10))
+
+        let input = element("conversation.input", in: app)
+        input.tap()
+        let composed = NSPredicate(format: "value == %@", "你好")
+        let draft = XCTNSPredicateExpectation(predicate: composed, object: input)
+        XCTAssertEqual(XCTWaiter.wait(for: [draft], timeout: 10), .completed)
+        capture("composed-during-stream")
+        title.tap()
+        XCTAssertTrue(allow.waitForExistence(timeout: 5))
+        XCTAssertTrue(allow.isHittable)
+        capture("approval-during-stream")
+        app.buttons["Stop"].tap()
+        XCTAssertTrue(app.buttons["Send"].waitForExistence(timeout: 5))
+        XCTAssertEqual(input.value as? String, "你好")
+        XCTAssertTrue(app.staticTexts["本轮已停止"].waitForExistence(timeout: 5))
+        capture("stopped-with-draft")
+
+        input.tap()
+        let marked = XCTNSPredicateExpectation(predicate: NSPredicate(format: "value == %@", "你好ma"), object: input)
+        XCTAssertEqual(XCTWaiter.wait(for: [marked], timeout: 5), .completed)
+        app.buttons["Send"].tap()
+        XCTAssertEqual(input.value as? String, "你好ma")
+        capture("unconfirmed-pinyin")
+    }
+
     func testApprovalOpensInDock() {
         let app = launch("approval")
         let matters = app.tabBars.buttons["Matters"]
