@@ -9,6 +9,47 @@ final class CoreFlowsTests: XCTestCase {
         continueAfterFailure = false
     }
 
+    func testQuestionHistory() throws {
+        let app = launch("history")
+        element("roster.agent.studio-agent", in: app).tap()
+        let history = app.buttons["conversation.questions"]
+        XCTAssertTrue(history.waitForExistence(timeout: 10))
+        history.tap()
+        let question = element("question.msg:ask-4", in: app)
+        XCTAssertTrue(question.waitForExistence(timeout: 5))
+        try app.performAccessibilityAudit(for: .sufficientElementDescription)
+        capture("loaded-questions")
+        question.tap()
+        capture("question-preview")
+        app.buttons["Jump to question"].tap()
+        let reply = app.staticTexts["Review number 4"]
+        XCTAssertTrue(reply.waitForExistence(timeout: 5))
+        XCTAssertTrue(reply.isHittable)
+        let latest = app.buttons["Back to bottom"]
+        XCTAssertTrue(latest.waitForExistence(timeout: 5))
+        let count = latest.value as? String
+        let updated = XCTNSPredicateExpectation(predicate: NSPredicate(format: "value != %@", count ?? ""), object: latest)
+        XCTAssertEqual(XCTWaiter.wait(for: [updated], timeout: 5), .completed)
+        XCTAssertTrue(reply.isHittable)
+        capture("ten-turns-back")
+        element("conversation.input", in: app).tap()
+        XCTAssertTrue(reply.isHittable)
+        history.tap()
+        question.tap()
+        app.buttons["Cancel"].tap()
+        XCTAssertTrue(reply.isHittable)
+        app.swipeDown()
+        app.buttons["Load earlier messages"].tap()
+        history.tap()
+        XCTAssertTrue(element("question.msg:ask-1", in: app).waitForExistence(timeout: 5))
+        question.tap()
+        app.buttons["Jump to question"].tap()
+        XCTAssertTrue(reply.isHittable)
+        latest.tap()
+        XCTAssertTrue(app.staticTexts["Review number 14"].isHittable)
+        capture("latest")
+    }
+
     func testOrganisationSignInEntry() {
         let app = launch("sign-in")
         let signIn = app.buttons["Sign in to an organisation"]

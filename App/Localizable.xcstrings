@@ -1,6 +1,83 @@
 {
   "sourceLanguage": "en",
   "strings": {
+    "Question history": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "提问目录"
+          }
+        }
+      }
+    },
+    "No questions in loaded messages": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已加载的消息中没有提问"
+          }
+        }
+      }
+    },
+    "Question %lld": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "第 %lld 个提问"
+          }
+        }
+      }
+    },
+    "Message without text": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "无文字消息"
+          }
+        }
+      }
+    },
+    "Jump to question": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "跳转到提问"
+          }
+        }
+      }
+    },
+    "Loaded messages · oldest first": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已加载的消息 · 从早到晚"
+          }
+        }
+      }
+    },
+    "Load earlier messages at the top of the conversation to see more questions.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "在对话顶部加载更早的消息，即可查看更多提问。"
+          }
+        }
+      }
+    },
     "Skills unavailable": {
       "extractionState": "manual",
       "localizations": {
