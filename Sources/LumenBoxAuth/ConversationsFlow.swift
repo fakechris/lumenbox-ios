@@ -759,6 +759,34 @@ public final class ConversationsFlow {
 
     // MARK: - Inside
 
+    public func starterPrompts(for agentId: String) async throws -> [StarterPrompt] {
+        let data = try await composerOptions("/api/v1/templates")
+        return try StarterPrompt.options(from: data, for: agentId)
+    }
+
+    public func skills(for agentId: String) async throws -> [Skill] {
+        let data = try await composerOptions("/api/v1/skills?agentId=\(ConversationFlow.query(agentId))")
+        return try JSONDecoder().decode(SkillPage.self, from: data).items
+    }
+
+    private func composerOptions(_ path: String) async throws -> Data {
+        guard !sessionStore.isReplaced else { throw InstallationProblem.accessRemoved }
+        do {
+            let transport = try await transportProvider()
+            let response = try await transport.send(TransportRequest(
+                method: "GET", path: path,
+                headers: ["accept": "application/json", "accept-language": Locale.preferredLanguages.first ?? "en"]
+            ))
+            guard !sessionStore.isReplaced else { throw InstallationProblem.accessRemoved }
+            if let problem = InstallationProblem.check(response) { throw problem }
+            return response.body
+        } catch {
+            guard !sessionStore.isReplaced else { throw InstallationProblem.accessRemoved }
+            if InstallationProblem.of(error) == .accessRemoved { failed(.accessRemoved) }
+            throw error
+        }
+    }
+
     private func get(_ path: String, over transport: any APITransport) async throws -> Data {
         let response = try await transport.send(TransportRequest(method: "GET", path: path, headers: ["accept": "application/json"]))
         if let problem = InstallationProblem.check(response) { throw problem }

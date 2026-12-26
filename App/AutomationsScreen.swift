@@ -8,9 +8,9 @@ import SwiftUI
 enum AutomationWords {
     /// How an automation stands, as its row says it: a run going now, paused — by its file or by
     /// the server —, or how it is allowed to act.
-    static func state(_ routine: Routine) -> String {
+    static func state(_ routine: Routine, held: Bool) -> String {
         if routine.running { return String(localized: "Running") }
-        if routine.hold != nil || !routine.enabled { return String(localized: "Paused") }
+        if held || !routine.enabled { return String(localized: "Paused") }
         switch routine.mode {
         case "observe": return String(localized: "Observing")
         case "off": return String(localized: "Off")
@@ -79,7 +79,7 @@ enum AutomationWords {
 }
 
 /// The 自动化 segment of the 事 tab (`INV-2996`): the installation's automations as the Mac's page
-/// lists them, each to its own page. Read-only: turning one on or off is not done from here.
+/// lists them, each to its own page.
 struct AutomationsScreen: View {
     let flow: AutomationsFlow
     let conversations: ConversationsFlow
@@ -141,7 +141,7 @@ struct AutomationRow: View {
                 .font(.caption)
                 .foregroundStyle(.secondary)
             HStack(spacing: 6) {
-                Text(AutomationWords.state(routine))
+                Text(AutomationWords.state(routine, held: routine.hold != nil))
                     .foregroundStyle(routine.enabled || routine.running ? AnyShapeStyle(.secondary) : AnyShapeStyle(.tint))
                 if let agent = routine.agentName {
                     Text(agent)
@@ -159,7 +159,6 @@ struct AutomationRow: View {
 /// One automation (`INV-2996`): when it runs and how it stands; what stops it — the server's pause
 /// on it, and the windows it has not run, with what stands in the way and what ends that; its
 /// latest windows, each to the conversation it ran in; and what came for it, each to its own.
-/// Read-only.
 struct AutomationScreen: View {
     let routine: Routine
     let automations: AutomationsFlow
@@ -174,12 +173,7 @@ struct AutomationScreen: View {
     /// How the last reading of its windows went, and what was read of them.
     private var reading: AutomationsFlow.Reading { automations.readings[routine.id] ?? .idle }
     private var history: AutomationsFlow.History? { automations.histories[routine.id] }
-    /// The server's pause on it: once its history is read, that word stands even when nil (turning
-    /// the automation on elsewhere clears the hold); before then, the list's snapshot stands.
-    private var hold: RoutineHold? {
-        if let history { return history.hold }
-        return shown.hold
-    }
+    private var hold: RoutineHold? { automations.currentHold(for: shown) }
 
     /// Whether nothing of it is the person's to see: the device's access is gone — said by the
     /// list, its history or its events — and what was read of it was taken along.
@@ -201,13 +195,49 @@ struct AutomationScreen: View {
         .navigationTitle(emptied ? "" : shown.name)
         .navigationBarTitleDisplayMode(.inline)
         .task { await read() }
-        .refreshable { await read() }
+        .refreshable { await refresh() }
+    }
+
+    private var identity: IdentityFlow? {
+        guard let connection = model.currentInstallation, connection.id == conversations.connectionId else { return nil }
+        return model.identity(for: connection)
+    }
+
+    @ViewBuilder private var controls: some View {
+        if let problem = automations.changeProblems[routine.id] {
+            if problem == .offline || problem == .unexpected {
+                Text("Change not confirmed. Refresh before trying again.")
+            } else {
+                readProblem(problem)
+            }
+            Button("Refresh") { Task { await refresh() } }
+        } else if case .failed(let problem) = automations.phase {
+            readProblem(problem)
+            Button("Try again") { Task { await refresh() } }
+        } else if AutomationsFlow.mayChange(identity?.me), automations.routines.contains(where: { $0.id == routine.id }) {
+            let resume = !shown.enabled || hold != nil
+            Button {
+                Task { await automations.setEnabled(resume, for: routine.id, as: identity?.me) }
+            } label: {
+                if automations.changing == routine.id {
+                    ProgressView()
+                } else {
+                    Label(resume ? "Resume automation" : "Pause automation", systemImage: resume ? "play" : "pause")
+                }
+            }
+            .disabled(automations.changing != nil || automations.phase != .ready || reading == .loading)
+        }
+    }
+
+    private func refresh() async {
+        await automations.reload()
+        if !emptied { await read() }
     }
 
     private var page: some View {
         Group {
             Section {
-                LabeledContent("State") { Text(AutomationWords.state(shown)) }
+                LabeledContent("State") { Text(AutomationWords.state(shown, held: hold != nil)) }
                 LabeledContent("When") { Text(verbatim: shown.described) }
                 if let agent = shown.agentName {
                     LabeledContent("Agent") { Text(agent) }
@@ -225,6 +255,7 @@ struct AutomationScreen: View {
                     LabeledContent("Since") { Text(AutomationWords.when(hold.at)) }
                 }
             }
+            Section { controls }
             if let stall = history?.stall {
                 Section("Not running") {
                     LabeledContent("Windows skipped") {
@@ -357,6 +388,7 @@ struct AutomationScreen: View {
     }
 
     private func read() async {
+        if let identity { await identity.load() }
         await automations.loadHistory(of: routine.id)
         if let events {
             await events.reload()

@@ -175,6 +175,12 @@ public struct Work: Codable, Sendable, Equatable, Identifiable {
         conversationId: String? = nil,
         waitsOnMe: Bool,
         waitKind: OpenEnum<WaitKind>? = nil,
+        stage: String? = nil,
+        needsPerson: Bool? = nil,
+        waitReason: String? = nil,
+        waitEndsWhen: String? = nil,
+        settled: String? = nil,
+        settledAt: String? = nil,
         summary: String? = nil,
         description: String? = nil,
         deliverableIds: [String],
@@ -193,6 +199,12 @@ public struct Work: Codable, Sendable, Equatable, Identifiable {
         self.conversationId = conversationId
         self.waitsOnMe = waitsOnMe
         self.waitKind = waitKind
+        self.stage = stage
+        self.needsPerson = needsPerson
+        self.waitReason = waitReason
+        self.waitEndsWhen = waitEndsWhen
+        self.settled = settled
+        self.settledAt = settledAt
         self.summary = summary
         self.description = description
         self.deliverableIds = deliverableIds

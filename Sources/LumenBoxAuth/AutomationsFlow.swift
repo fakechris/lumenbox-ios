@@ -3,8 +3,7 @@ import LumenBoxContract
 import LumenBoxTransport
 
 /// The automations the person may see (`GET /routines`, `INV-2996`), and what each did: its latest
-/// windows, with what stops it now (`GET /routines/{id}/runs`). Read-only: turning one on or off
-/// is not done from here.
+/// windows, with what stops it now (`GET /routines/{id}/runs`).
 @MainActor
 @Observable
 public final class AutomationsFlow {
@@ -77,16 +76,70 @@ public final class AutomationsFlow {
         self.transportProvider = transportProvider
     }
 
+    public private(set) var changing: String?
+    public private(set) var changeProblems: [String: InstallationProblem] = [:]
+
+    public static func mayChange(_ me: Me?) -> Bool {
+        guard let me, me.credential.scopes.contains("work:decide") else { return false }
+        return me.role == .known(.driver) || me.role == .known(.admin)
+    }
+
+    /// A lost response does not mean the change failed. Never queue or replay the write.
+    public func setEnabled(_ enabled: Bool, for id: String, as me: Me?) async {
+        guard Self.mayChange(me), changing == nil, phase == .ready,
+              routines.contains(where: { $0.id == id }) else { return }
+        let generation = revoked
+        changing = id
+        changeProblems[id] = nil
+        defer { if generation == revoked { changing = nil } }
+        do {
+            let transport = try await transportProvider()
+            guard generation == revoked else { return }
+            let response = try await transport.send(TransportRequest(
+                method: "PATCH", path: "/api/v1/routines/\(ConversationFlow.component(id))",
+                headers: ["content-type": "application/json", "accept": "application/json"],
+                body: try JSONEncoder().encode(RoutineUpdate(enabled: enabled)),
+                idempotencyKey: UUID().uuidString.lowercased()
+            ))
+            if let problem = InstallationProblem.check(response) { throw problem }
+            let updated = try JSONDecoder().decode(Routine.self, from: response.body)
+            guard generation == revoked, let index = routines.firstIndex(where: { $0.id == id }) else { return }
+            guard updated.id == id, updated.enabled == enabled, !enabled || updated.hold == nil else {
+                throw InstallationProblem.unexpected
+            }
+            routines[index] = updated
+            histories[id] = nil
+            await loadHistory(of: id)
+        } catch {
+            guard generation == revoked else { return }
+            let problem = InstallationProblem.of(error)
+            if problem == .accessRemoved { invalidate() } else { changeProblems[id] = problem }
+        }
+    }
+
+    private var listSnapshot = 0
+    private var historySnapshots: [String: Int] = [:]
+
+    public func currentHold(for routine: Routine) -> RoutineHold? {
+        if (historySnapshots[routine.id] ?? 0) > listSnapshot, let history = histories[routine.id] {
+            return history.hold
+        }
+        return routine.hold
+    }
+
     // MARK: - The list
 
     /// The automations (`GET /routines`). A 404 leaves nothing to show, and nothing the matter.
     public func load() async {
+        guard changing == nil else { return }
         let asked = begin(.list)
         phase = .loading
         do {
             let page = try JSONDecoder().decode(RoutinePage.self, from: try await get("/api/v1/routines"))
             guard stands(asked) else { return }
+            listSnapshot = asked.number
             routines = page.items
+            changeProblems = [:]
             lastProblem = nil
             phase = .ready
         } catch {
@@ -119,6 +172,7 @@ public final class AutomationsFlow {
         do {
             let page = try JSONDecoder().decode(RoutineRunPage.self, from: try await get(path))
             guard stands(asked) else { return }
+            historySnapshots[routineId] = asked.number
             histories[routineId] = History(
                 runs: page.items, stall: page.stall, hold: page.hold, failures: page.failures, doneMeans: page.doneMeans
             )
@@ -156,7 +210,10 @@ public final class AutomationsFlow {
         }
         if case .accessRemoved = problem {
             revoked += 1
+            changing = nil
+            changeProblems = [:]
             routines = []
+            historySnapshots = [:]
             histories = [:]
             readings = [:]
             lastProblem = nil

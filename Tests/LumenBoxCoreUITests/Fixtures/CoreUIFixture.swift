@@ -57,6 +57,16 @@ actor CoreUITransport: StreamingTransport {
 
     private var opener: Message?
     private var answered = false
+    private var enabled = true
+    private var held = true
+
+    private var hold: String {
+        held ? #"{"at":"2026-12-17T12:00:00Z","by":"host","code":"failures","reason":"Three runs failed."}"# : "null"
+    }
+
+    private var routine: String {
+        #"{"id":"digest@studio","name":"Weekly digest","kind":"schedule","schedule":"0 9 * * 1","described":"Mondays at 9","enabled":\#(enabled),"hold":\#(hold),"mode":"auto","running":false,"lastRunAt":"2026-12-17T12:00:00Z","failures":0}"#
+    }
 
     private let conversation = Conversation(
         id: "studio-chat", agentId: "studio-agent", agentName: "Studio Assistant",
@@ -66,6 +76,19 @@ actor CoreUITransport: StreamingTransport {
     func send(_ request: TransportRequest) async throws -> TransportResponse {
         let path = request.path.split(separator: "?", maxSplits: 1).first.map(String.init) ?? request.path
         switch (request.method, path) {
+        case ("GET", Self.root + "/templates"):
+            return raw(#"{"items":[{"kind":"expert","id":"reporter","name":"Reporter","skills":[],"connectors":[],"routines":[]}]}"#)
+        case ("GET", Self.root + "/skills"):
+            guard request.path == Self.root + "/skills?agentId=studio-agent" else { return TransportResponse(statusCode: 404) }
+            return raw(#"{"items":[{"slug":"digest","name":"Digest","description":"Write a digest","useText":"Use the Digest skill."}]}"#)
+        case ("GET", Self.root + "/routines"):
+            return raw(#"{"items":[\#(routine)]}"#)
+        case ("GET", Self.root + "/routines/digest%40studio/runs"):
+            return raw(#"{"routineId":"digest@studio","hold":\#(hold),"items":[{"startedAt":"2026-12-17T12:00:00Z","outcome":"failed","reason":"Missing report"}],"failures":0,"doneMeans":"A run ended."}"#)
+        case ("PATCH", Self.root + "/routines/digest%40studio"):
+            enabled = try input(RoutineUpdate.self, request).enabled
+            if enabled { held = false }
+            return raw(routine)
         case ("GET", Self.root + "/agents"):
             return try json(AgentPage(items: [
                 Agent(id: "studio-agent", name: "Studio Assistant", boxId: "studio-box",
@@ -75,9 +98,9 @@ actor CoreUITransport: StreamingTransport {
             return raw(#"{"items":[]}"#)
         case ("GET", Self.root + "/me"):
             return try json(Me(
-                id: "studio-person", name: "Studio Member", role: .known(.driver), homeAgentId: "studio-agent",
+                id: "studio-person", name: "Studio Member", role: .known(CoreUIFixture.mode == "viewer" ? .viewer : .driver), homeAgentId: "studio-agent",
                 credential: Credential(id: "studio-device", kind: .known(.device), label: "Simulator",
-                                       scopes: ["chat:write"], createdAt: Self.timestamp, expiresAt: Self.timestamp)
+                                       scopes: ["chat:write", "agents:read", "work:decide"], createdAt: Self.timestamp, expiresAt: Self.timestamp)
             ))
         case ("GET", Self.root + "/conversations"):
             return try json(ConversationPage(items: opener == nil ? [] : [conversation]))
@@ -127,7 +150,7 @@ actor CoreUITransport: StreamingTransport {
             return raw(#"{"items":[\#(items)],"durableSeq":\#(answered ? 1 : 0),"hasMore":false,"reset":false}"#)
         case ("GET", Self.root + "/board"):
             return try json(Board(columns: [
-                BoardColumn(id: .known(.done), title: "Done", total: 1, cards: [work])
+                BoardColumn(id: work.state, title: "Studio", total: 1, cards: [work])
             ]))
         case ("GET", Self.root + "/work"):
             return try json(WorkPage(items: request.path.contains("state=doing") ? [] : [work]))
@@ -165,7 +188,18 @@ actor CoreUITransport: StreamingTransport {
         }
     }
 
-    private let work = Work(
+    private var work: Work {
+        if CoreUIFixture.mode == "scheduled" {
+            return Work(
+                id: "studio-task", title: "Publish the release brief", state: .known(.blocked), topLevelId: "studio-task",
+                waitsOnMe: false, waitReason: "scheduled", waitEndsWhen: "date-arrives",
+                deliverableIds: [], createdAt: Self.timestamp, updatedAt: Self.timestamp
+            )
+        }
+        return completedWork
+    }
+
+    private let completedWork = Work(
         id: "studio-task", title: "Publish the release brief", state: .known(.done), topLevelId: "studio-task",
         agentId: "studio-agent", agentName: "Studio Assistant", waitsOnMe: false,
         summary: "Studio delivery is ready for review.", deliverableIds: ["studio-deliverable"],

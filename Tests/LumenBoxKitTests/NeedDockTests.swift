@@ -598,6 +598,20 @@ struct NeedDockTests {
             )
         }
 
+        let waiting = Work(
+            id: "t1", title: "Task", state: .known(.blocked), topLevelId: "t1", waitsOnMe: false,
+            stage: "waiting", needsPerson: true, waitReason: "handoff", waitEndsWhen: "person-decides",
+            settled: "answered", settledAt: at, deliverableIds: [], createdAt: at, updatedAt: at
+        )
+        let combined = AgentWork.reconciled(record(.blocked), with: waiting)
+        #expect(combined.waitReason == "handoff")
+        #expect(combined.waitEndsWhen == "person-decides")
+        #expect(combined.stage == "waiting")
+        #expect(combined.needsPerson == true)
+        #expect(combined.settled == "answered")
+        #expect(combined.settledAt == at)
+        #expect(AgentWork.reconciled(waiting, with: record(.blocked)).waitReason == "handoff")
+
         // The later one is the record, whole, whichever side it is on.
         let ended = record(.done, "2026-12-04T10:00:01Z")
         #expect(AgentWork.reconciled(record(.doing), with: ended) == ended)

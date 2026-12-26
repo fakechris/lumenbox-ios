@@ -45,6 +45,61 @@ final class CoreFlowsTests: XCTestCase {
         capture("05-message-attachment")
     }
 
+    func testReviewResumeAndPauseAutomation() {
+        let app = launch()
+        app.tabBars.buttons["Matters"].tap()
+        app.segmentedControls["matters.segments"].buttons["Automations"].tap()
+        app.staticTexts["Weekly digest"].tap()
+        let reason = app.descendants(matching: .any).matching(NSPredicate(
+            format: "label CONTAINS %@ OR value CONTAINS %@", "Three runs failed.", "Three runs failed."
+        )).firstMatch
+        XCTAssertTrue(reason.waitForExistence(timeout: 8), app.debugDescription)
+        XCTAssertTrue(app.staticTexts["Missing report"].waitForExistence(timeout: 8), app.debugDescription)
+        capture("automation-held")
+        app.buttons["Resume automation"].tap()
+        XCTAssertTrue(app.buttons["Pause automation"].waitForExistence(timeout: 8), app.debugDescription)
+        XCTAssertFalse(reason.exists)
+        capture("automation-resumed")
+        app.buttons["Pause automation"].tap()
+        XCTAssertTrue(app.buttons["Resume automation"].waitForExistence(timeout: 8))
+        capture("automation-paused")
+    }
+
+    func testViewerCanInspectButNotChangeAutomation() {
+        let app = launch("viewer")
+        app.tabBars.buttons["Matters"].tap()
+        app.segmentedControls["matters.segments"].buttons["Automations"].tap()
+        app.staticTexts["Weekly digest"].tap()
+        XCTAssertTrue(app.staticTexts["Missing report"].waitForExistence(timeout: 8))
+        XCTAssertFalse(app.buttons["Resume automation"].exists)
+        XCTAssertFalse(app.buttons["Pause automation"].exists)
+    }
+
+    func testStarterEditsWithoutSending() {
+        let app = launch()
+        element("roster.agent.studio-agent", in: app).tap()
+        let input = element("startConversation.input", in: app)
+        XCTAssertTrue(app.buttons["Daily brief"].waitForExistence(timeout: 8), app.debugDescription)
+        app.buttons["Daily brief"].tap()
+        XCTAssertTrue((input.value as? String)?.contains("priorities") == true)
+        capture("starter-prompt")
+    }
+
+    func testComposerSuggestionsEditWithoutSending() {
+        let app = launch()
+        element("roster.agent.studio-agent", in: app).tap()
+        let input = element("startConversation.input", in: app)
+        input.tap()
+        input.typeText("/dig")
+        XCTAssertTrue(app.buttons["Digest"].waitForExistence(timeout: 5))
+        app.buttons["Digest"].tap()
+        XCTAssertEqual(input.value as? String, "Use the Digest skill.")
+        input.typeText(" @Stu")
+        app.buttons["@Studio Assistant"].tap()
+        XCTAssertEqual(input.value as? String, "Use the Digest skill. @Studio_Assistant ")
+        capture("composer-options")
+    }
+
     func testNeedsYouAnswerProducesHandledReceipt() {
         let app = launch()
         app.tabBars.buttons["Matters"].tap()
@@ -64,6 +119,25 @@ final class CoreFlowsTests: XCTestCase {
         )).firstMatch
         XCTAssertTrue(receipt.waitForExistence(timeout: 10))
         capture("07-handled-receipt")
+    }
+
+    func testScheduledWaitInChinese() {
+        let app = launch("scheduled", chinese: true)
+        app.tabBars.buttons["事"].tap()
+        app.segmentedControls["matters.segments"].buttons["任务"].tap()
+        let switcher = app.segmentedControls["tasks.shown"]
+        XCTAssertTrue(switcher.waitForExistence(timeout: 5))
+        capture("task-switcher")
+        XCTAssertGreaterThan(switcher.frame.width, 88)
+        switcher.buttons["看板"].tap()
+        app.staticTexts["Publish the release brief"].tap()
+        for phrase in ["等到指定日期", "到达指定日期"] {
+            let label = app.descendants(matching: .any).matching(NSPredicate(
+                format: "label CONTAINS %@ OR value CONTAINS %@", phrase, phrase
+            )).firstMatch
+            XCTAssertTrue(label.waitForExistence(timeout: 8), app.debugDescription)
+        }
+        capture("scheduled-wait")
     }
 
     func testBoardDeliverableCanBePreviewedAndSaved() {
@@ -126,9 +200,9 @@ final class CoreFlowsTests: XCTestCase {
         capture("12-notification-opened-task")
     }
 
-    private func launch(_ mode: String = "studio") -> XCUIApplication {
+    private func launch(_ mode: String = "studio", chinese: Bool = false) -> XCUIApplication {
         let app = XCUIApplication()
-        app.launchArguments += ["-AppleLanguages", "(en)", "-AppleLocale", "en_US"]
+        app.launchArguments += ["-AppleLanguages", chinese ? "(zh-Hans)" : "(en)", "-AppleLocale", chinese ? "zh_CN" : "en_US"]
         app.launchEnvironment["LUMENBOX_CORE_UI_FIXTURE"] = mode
         app.launch()
         let allow = springboard.alerts.buttons["Allow"]

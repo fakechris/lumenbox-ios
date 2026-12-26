@@ -1,6 +1,193 @@
 {
   "sourceLanguage": "en",
   "strings": {
+    "Skills unavailable": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "暂时无法读取技能"
+          }
+        }
+      }
+    },
+    "No matching agents": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "没有匹配的智能体"
+          }
+        }
+      }
+    },
+    "No matching skills": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "没有匹配的技能"
+          }
+        }
+      }
+    },
+    "Summarize the key conclusions, disagreements and decisions I need to make:": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "请阅读以下材料，提炼核心结论、关键分歧点以及需要我拍板的事项："
+          }
+        }
+      }
+    },
+    "Find the root cause, suggest a fix and explain how to verify it. Symptoms:": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "请帮我排查以下异常现象，定位根因并给出修复方案与回归验证步骤。现象描述："
+          }
+        }
+      }
+    },
+    "Summarize progress and blockers, then list today’s top three priorities:": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "请帮我盘点当前进行中的任务进展、阻塞风险，并给出今天最优先的 3 件事："
+          }
+        }
+      }
+    },
+    "Digest a long document": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "提炼长文与行动结论"
+          }
+        }
+      }
+    },
+    "Diagnose a failure": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "排查线上或构建异常"
+          }
+        }
+      }
+    },
+    "Daily brief": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "今日进展与待办盘点"
+          }
+        }
+      }
+    },
+    "Pause automation": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "暂停自动化"
+          }
+        }
+      }
+    },
+    "Resume automation": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "恢复自动化"
+          }
+        }
+      }
+    },
+    "Change not confirmed. Refresh before trying again.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "无法确认更改是否生效。请先刷新再试。"
+          }
+        }
+      }
+    },
+    "the condition is met": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "满足等待条件"
+          }
+        }
+      }
+    },
+    "the scheduled date arrives": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "到达指定日期"
+          }
+        }
+      }
+    },
+    "another condition": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "等待其他条件满足"
+          }
+        }
+      }
+    },
+    "a human decision": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "等待人工决定"
+          }
+        }
+      }
+    },
+    "the scheduled date": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "等到指定日期"
+          }
+        }
+      }
+    },
     "Close": {
       "extractionState": "manual",
       "localizations": {
