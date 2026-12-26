@@ -89,6 +89,7 @@ struct ConversationScreen: View {
     /// waits elsewhere.
     var onOpenOthers: () -> Void = {}
     @Environment(AppModel.self) private var model
+    @Environment(\.dynamicTypeSize) private var typeSize
     @Environment(\.scenePhase) private var scenePhase
     /// The roster stands beside this conversation, on an iPad in its regular width (`INV-2688`).
     @Environment(\.rosterBeside) private var rosterBeside
@@ -448,7 +449,9 @@ struct ConversationScreen: View {
             // Handed to the main actor: the change arrives on a sendable closure.
             Task { @MainActor in pageHeight = height }
         }
-        .overlay(alignment: .bottom) { jumpToBottom }
+        .overlay(alignment: .bottom) {
+            if !typeSize.isAccessibilitySize { jumpToBottom }
+        }
         .overlay {
             if flow.phase == .loading {
                 ProgressView()
@@ -478,10 +481,13 @@ struct ConversationScreen: View {
             VStack(spacing: 0) {
                 // Above the composer and outside what scrolls: what the agent waits for, and
                 // — where others read it too — who reads what is about to be sent.
+                if typeSize.isAccessibilitySize { jumpToBottom }
                 needDock
                 if !dockLayout.composerOneLine && !keyboardUp { audienceNotice }
                 composer
             }
+            .frame(maxWidth: .infinity)
+            .background(Color(uiColor: .systemGroupedBackground))
         }
     }
 
@@ -563,14 +569,32 @@ struct ConversationScreen: View {
         .onChange(of: flow.streamConnected) { _, _ in updateWorking() }
         .onChange(of: model.personal.phase) { _, _ in updateWorking() }
         // The person scrolled: at the bottom again, or up in earlier words.
-        .onPreferenceChange(ConversationBottomPreferenceKey.self) { atBottom in
-            // Handed to the main actor: the change arrives on a sendable closure.
-            Task { @MainActor in
-                if atBottom {
-                    anchor.userReachedBottom()
-                } else {
-                    anchor.userScrolledAwayFromBottom()
+        .modifier(BottomTracking(anchor: anchor))
+    }
+
+    private struct BottomTracking: ViewModifier {
+        let anchor: ConversationScrollAnchor
+
+        func body(content: Content) -> some View {
+            if #available(iOS 18, *) {
+                content.onScrollGeometryChange(for: Bool.self) { geometry in
+                    geometry.contentOffset.y + geometry.containerSize.height + 24
+                        >= geometry.contentSize.height + geometry.contentInsets.bottom
+                } action: { _, atBottom in
+                    update(atBottom)
                 }
+            } else {
+                content.onPreferenceChange(ConversationBottomPreferenceKey.self) { atBottom in
+                    Task { @MainActor in update(atBottom) }
+                }
+            }
+        }
+
+        private func update(_ atBottom: Bool) {
+            if atBottom {
+                anchor.userReachedBottom()
+            } else {
+                anchor.userScrolledAwayFromBottom()
             }
         }
     }

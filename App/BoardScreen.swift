@@ -8,6 +8,7 @@ import UniformTypeIdentifiers
 /// its cards, each leading to the work's words and what it handed over — a deliverable's bytes
 /// shown in the system's preview.
 struct BoardScreen: View {
+    @Environment(\.dynamicTypeSize) private var typeSize
     let flow: BoardFlow
     let conversations: ConversationsFlow
     @State private var readingMore = false
@@ -93,10 +94,13 @@ struct BoardScreen: View {
 
     /// A card: what it is, who is on it, and whether it waits on the person.
     private func card(_ work: Work) -> some View {
-        VStack(alignment: .leading, spacing: 5) {
+        let metadata = typeSize.isAccessibilitySize
+            ? AnyLayout(VStackLayout(alignment: .leading, spacing: 4))
+            : AnyLayout(HStackLayout(spacing: 6))
+        return VStack(alignment: .leading, spacing: 5) {
             Text(work.title)
                 .font(.headline)
-            HStack(spacing: 6) {
+            metadata {
                 if work.waitsOnMe {
                     Text("Waits on you")
                         .font(.caption2.weight(.semibold))
@@ -120,7 +124,7 @@ struct BoardScreen: View {
                     .font(.subheadline)
                     .lineSpacing(2)
                     .foregroundStyle(.secondary)
-                    .lineLimit(3)
+                    .lineLimit(typeSize.isAccessibilitySize ? nil : 3)
             }
         }
     }
