@@ -95,6 +95,22 @@ public enum ConversationTimelineItem: Identifiable, Equatable, Sendable {
 /// Pure, deterministic transformer that turns raw `Message` history + echoes and live streaming
 /// state into noise-reduced timeline items (`INV-2281`).
 public enum ConversationTimeline {
+    public struct Question: Identifiable, Equatable, Sendable {
+        public let id: String
+        public let number: Int
+        public let at: String?
+        public let text: String
+    }
+
+    public static func questions(in items: [ConversationTimelineItem]) -> [Question] {
+        var result: [Question] = []
+        for item in items {
+            guard case .message(let message) = item, message.kind == .known(.person) else { continue }
+            result.append(Question(id: item.id, number: result.count + 1, at: message.at, text: message.text ?? ""))
+        }
+        return result
+    }
+
     public static func unrepresentedFiles(_ files: [String], attachments: [MessageAttachment]) -> [String] {
         var counts: [String: Int] = [:]
         for attachment in attachments { counts[attachment.name, default: 0] += 1 }
@@ -335,17 +351,34 @@ public final class ConversationScrollAnchor {
     public private(set) var isPinnedToBottom: Bool = true
     public private(set) var unreadUpdateCount: Int = 0
 
+    private var previewing = false
+    public private(set) var readingQuestionID: String?
+
+    public func beginPreview() {
+        previewing = true
+    }
+
+    public func endPreview(target: String?) {
+        previewing = false
+        if let target { readingQuestionID = target }
+        if target != nil || unreadUpdateCount > 0 {
+            isPinnedToBottom = false
+        }
+    }
+
     public var showsJumpToBottom: Bool { !isPinnedToBottom }
 
     public init() {}
 
     /// The user scrolled away from the bottom to read earlier messages.
     public func userScrolledAwayFromBottom() {
+        guard !previewing else { return }
         isPinnedToBottom = false
     }
 
     /// The user returned to the bottom of the stream.
     public func userReachedBottom() {
+        guard !previewing, readingQuestionID == nil else { return }
         isPinnedToBottom = true
         unreadUpdateCount = 0
     }
@@ -355,7 +388,7 @@ public final class ConversationScrollAnchor {
     /// history so scroll position is never hijacked.
     @discardableResult
     public func recordIncomingUpdate(count: Int = 1) -> Bool {
-        if isPinnedToBottom {
+        if isPinnedToBottom && !previewing {
             return true
         }
         unreadUpdateCount += max(1, count)
@@ -365,6 +398,7 @@ public final class ConversationScrollAnchor {
     /// The user tapped the floating jump-to-bottom capsule.
     @discardableResult
     public func jumpToBottom() -> Bool {
+        readingQuestionID = nil
         isPinnedToBottom = true
         unreadUpdateCount = 0
         return true
@@ -373,12 +407,15 @@ public final class ConversationScrollAnchor {
     /// The user sent a message of their own, re-pinning to the bottom.
     @discardableResult
     public func userSentMessage() -> Bool {
+        guard readingQuestionID == nil, !previewing else { return false }
         isPinnedToBottom = true
         unreadUpdateCount = 0
         return true
     }
 
     public func reset() {
+        previewing = false
+        readingQuestionID = nil
         isPinnedToBottom = true
         unreadUpdateCount = 0
     }

@@ -106,7 +106,7 @@ actor CoreUITransport: StreamingTransport {
                                        scopes: ["chat:write", "agents:read", "work:decide"], createdAt: Self.timestamp, expiresAt: Self.timestamp)
             ))
         case ("GET", Self.root + "/conversations"):
-            return try json(ConversationPage(items: opener == nil && !showsApproval ? [] : [conversation]))
+            return try json(ConversationPage(items: opener == nil && !showsApproval && CoreUIFixture.mode != "history" ? [] : [conversation]))
         case ("POST", Self.root + "/conversations"):
             let value = try input(StartConversation.self, request)
             guard value.agentId == conversation.agentId, !value.text.isEmpty,
@@ -132,6 +132,17 @@ actor CoreUITransport: StreamingTransport {
                                text: value.text, sentIds: [sent])
             throw URLError(.networkConnectionLost)
         case ("GET", Self.chat + "/messages"):
+            if CoreUIFixture.mode == "history" {
+                let older = request.path.contains("cursor=older")
+                let items = (older ? 1...2 : 3...14).flatMap { number in
+                    [Message(id: "ask-\(number)", conversationId: conversation.id, kind: .known(.person),
+                             at: String(format: "2026-12-17T12:%02d:00Z", number),
+                             text: "Can you check the notes?"),
+                     Message(id: "reply-\(number)", conversationId: conversation.id, kind: .known(.agent),
+                             text: "Review number \(number)")]
+                }
+                return try json(MessagePage(items: items, nextCursor: older ? nil : "older"))
+            }
             if CoreUIFixture.mode == "remote" { otherDeviceDecided = true }
             if let received { return try json(MessagePage(items: [received])) }
             guard let opener else { return try json(MessagePage(items: [])) }
@@ -198,12 +209,14 @@ actor CoreUITransport: StreamingTransport {
         switch request.path {
         case Self.chat + "/stream":
             if CoreUIFixture.mode == "delivery" { return CoreUIEventStream([]) }
-            let events = try ["I’m checking ", "the studio notes."].map { delta in
+            let history = CoreUIFixture.mode == "history"
+            let words = history ? Array(repeating: "Checking… ", count: 45) : ["I’m checking ", "the studio notes."]
+            let events = try words.map { delta in
                 ServerEvent(name: "text", data: try string(
                     ConversationEvent(kind: .known(.text), text: StreamText(delta: delta, turnId: "studio-turn"))
                 ))
             }
-            return CoreUIEventStream(events)
+            return CoreUIEventStream(events, paced: history)
         case Self.root + "/events":
             return CoreUIEventStream([])
         default:
@@ -256,13 +269,20 @@ private actor CoreUIEventStream: ServerEventStream {
     private var events: [ServerEvent]
     private var closed = false
 
-    init(_ events: [ServerEvent]) {
+    private let paced: Bool
+
+    init(_ events: [ServerEvent], paced: Bool = false) {
+        self.paced = paced
         self.events = events
     }
 
     func next() async throws -> ServerEvent? {
         guard !closed else { return nil }
-        if !events.isEmpty { return events.removeFirst() }
+        if !events.isEmpty {
+            if paced { try await Task.sleep(for: .seconds(1)) }
+            guard !closed else { return nil }
+            return events.removeFirst()
+        }
         while !closed {
             try await Task.sleep(for: .seconds(1))
         }
