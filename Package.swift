@@ -52,6 +52,7 @@ let package = Package(
         .target(
             name: "LumenBoxAuth",
             dependencies: [
+                "LumenBoxHealth",
                 "LumenBoxContract", "LumenBoxRelay", "LumenBoxStorage", "LumenBoxTransport", "LumenBoxSecurity", "LumenBoxPush"
             ]
         ),

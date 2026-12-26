@@ -39,6 +39,7 @@ final class ShareViewController: UIViewController {
     /// the next share in that installation sweeps away.
     override func viewDidDisappear(_ animated: Bool) {
         super.viewDidDisappear(animated)
+        model?.endImport(.abandoned)
         model?.discardStaged()
     }
 

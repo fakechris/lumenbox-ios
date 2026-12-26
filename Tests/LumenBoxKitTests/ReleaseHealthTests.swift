@@ -126,6 +126,7 @@ struct ReleaseHealthTests {
         }
         let allowed = HealthPolicy(enabled: true, share: true, managed: valid)
         guard case .managed(let collector) = allowed else { Issue.record("Expected HTTPS collector"); return }
+        #expect(collector.destination == "https://example.org/")
         #expect(collector.endpoint.absoluteString == "https://example.org/v1/release-health")
         for status in [0, 429, 503] { #expect(ReleaseHealth.retry(status)) }
         for status in [204, 302, 401, 409] { #expect(!ReleaseHealth.retry(status)) }

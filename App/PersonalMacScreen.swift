@@ -46,6 +46,7 @@ struct PersonalMacPairingScreen: View {
         }
             .onDisappear {
                 // The problem was for this sheet; the next one starts clean.
+                flow.cancelPairing()
                 flow.retry()
             }
             .onChange(of: scenePhase) { _, phase in

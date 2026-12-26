@@ -15,13 +15,28 @@ enum LaunchHealth {
                      share: UserDefaults.standard.bool(forKey: shareKey), managed: managed)
     }
 
-    static let shared: ReleaseHealth = {
-        let info = Bundle.main.infoDictionary
+    static func reconcile() {
+        shared.reconcile()
+        journeys.reconcile()
+    }
+
+    static var channel: String {
         #if DEBUG
         let channel = "dev"
         #else
-        let channel = info?["ReleaseChannel"] as? String ?? "dev"
+        let channel = Bundle.main.infoDictionary?["ReleaseChannel"] as? String ?? "dev"
         #endif
+        return channel
+    }
+
+    static let journeys = JourneyUploader(
+        version: Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "",
+        build: Bundle.main.infoDictionary?["CFBundleVersion"] as? String ?? "",
+        channel: channel, policy: { policy }
+    )
+
+    static let shared: ReleaseHealth = {
+        let info = Bundle.main.infoDictionary
         return ReleaseHealth(directory: URL.applicationSupportDirectory.appending(path: "LaunchHealth"),
                              version: info?["CFBundleShortVersionString"] as? String ?? "",
                              build: info?["CFBundleVersion"] as? String ?? "",
@@ -29,27 +44,77 @@ enum LaunchHealth {
     }()
 }
 
+struct HealthButton: View {
+    @State private var presented = false
+
+    var body: some View {
+        Button("Launch and activity diagnostics") { presented = true }
+            .sheet(isPresented: $presented) {
+                NavigationStack {
+                    Form { HealthControls() }
+                        .navigationTitle("Launch and activity diagnostics")
+                        .navigationBarTitleDisplayMode(.inline)
+                        .toolbar {
+                            ToolbarItem(placement: .confirmationAction) {
+                                Button("Done") { presented = false }
+                            }
+                        }
+                }
+            }
+    }
+}
+
 struct HealthControls: View {
     @AppStorage(LaunchHealth.enabledKey) private var enabled = true
     @AppStorage(LaunchHealth.shareKey) private var share = false
+    @State private var managed = LaunchHealth.managed
 
     var body: some View {
-        if LaunchHealth.managed["HealthEnabled"] as? Bool == false {
-            Text("Your administrator disabled launch diagnostics.")
-        } else {
-            Toggle("Keep launch diagnostics", isOn: $enabled)
-                .onChange(of: enabled) { _, value in
-                    if !value { share = false }
-                    LaunchHealth.shared.reconcile()
-                }
-            if enabled {
-                if case .managed = HealthPolicy(enabled: true, share: true, managed: LaunchHealth.managed) {
-                    Toggle("Send future launch diagnostics to your organisation", isOn: $share)
-                        .onChange(of: share) { LaunchHealth.shared.reconcile() }
-                }
-                Text("Includes build, system version, startup and crash status, and a crash fingerprint. No messages or screenshots.")
-                    .font(.footnote).foregroundStyle(.secondary)
+        let available = HealthPolicy(enabled: true, share: true, managed: managed)
+        let current = HealthPolicy(enabled: enabled, share: share, managed: managed)
+        Group {
+            if available != .off {
+                Toggle("Keep launch and activity diagnostics", isOn: $enabled)
+                    .onChange(of: enabled) { _, value in
+                        if !value { share = false }
+                        LaunchHealth.reconcile()
+                    }
             }
+            switch current {
+            case .off:
+                if available == .off {
+                    Text("Your administrator disabled launch and activity diagnostics.")
+                } else {
+                    Text("Off. Nothing is recorded or sent. Turn on to keep diagnostics on this device only.")
+                }
+            case .local:
+                Label("On this device only. Nothing is sent.", systemImage: "iphone")
+            case .managed(let collector):
+                Label(L10n.format("New diagnostics are sent to your organisation at %@", collector.destination), systemImage: "building.2")
+            }
+            if enabled, case .managed(let collector) = available {
+                Toggle("Send future launch and activity diagnostics to your organisation", isOn: $share)
+                    .onChange(of: share) { LaunchHealth.reconcile() }
+                if !share {
+                    Text(L10n.format("If you share, new diagnostics will go to %@", collector.destination))
+                        .font(.footnote).foregroundStyle(.secondary)
+                }
+            }
+            VStack(alignment: .leading, spacing: 6) {
+                Text("What gets recorded").font(.headline)
+                Text("App version, build, channel, system version, launch and crash status, safe mode and crash fingerprints.")
+                Text("Sign-in, first replies, notification wakes and sharing: outcomes, time ranges and error categories. No messages or screenshots.")
+            }
+            VStack(alignment: .leading, spacing: 6) {
+                Text("When you turn diagnostics off").font(.headline)
+                Text("This clears local launch, crash and activity records and cancels pending uploads. It does not delete reports already sent to your organisation.")
+            }
+        }
+        .onReceive(NotificationCenter.default.publisher(for: UserDefaults.didChangeNotification)) { _ in
+            managed = LaunchHealth.managed
+        }
+        .onReceive(NotificationCenter.default.publisher(for: UIApplication.didBecomeActiveNotification)) { _ in
+            managed = LaunchHealth.managed
         }
     }
 }

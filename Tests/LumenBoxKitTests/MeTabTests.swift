@@ -219,8 +219,10 @@ struct MeTabTests {
         let resolved = "completion.finish(completion.content(for: resolved, of: reference), isFallback: resolved.usedFallback)"
         #expect(service.contains(resolved))
         // The timeout's way, and the expiry's: a fallback by construction.
-        #expect(service.contains("finish(fallback, isFallback: true)"))
-        #expect(service.contains("onFinished(isFallback)"))
+        #expect(service.contains("finish(fallback, isFallback: true, timedOut: timedOut)"))
+        #expect(service.contains("onFinished(isFallback, timedOut)"))
+        #expect(service.contains("reference == nil ? nil : Journeys.shared.begin(.notification)"))
+        #expect(service.contains("Journeys.shared.finish(journey, timedOut ? .timeout : isFallback ? .unavailable : .success)"))
         #expect(!service.contains("content.title == fallback.title"))
     }
 

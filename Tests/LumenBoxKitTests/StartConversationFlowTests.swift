@@ -1,6 +1,7 @@
 import Foundation
 import Testing
 @testable import LumenBoxAuth
+@testable import LumenBoxHealth
 @testable import LumenBoxContract
 @testable import LumenBoxStorage
 @testable import LumenBoxTransport
@@ -207,6 +208,38 @@ struct StartConversationFlowTests {
             status: .known(.idle),
             isHome: false
         )
+    }
+
+    @Test func firstReplyRequiresTheOpeningQuestionAndAnAnswer() async throws {
+        let world = try makeWorld()
+        defer { try? FileManager.default.removeItem(at: world.root) }
+        let list = makeFlow(world)
+        let fixture = JourneyFixture(world.root)
+        list.journeys = fixture.store
+        world.server.down = true
+        _ = await list.startConversation(agentId: "ag-1", text: "private")
+        let attempt = try #require(fixture.next)
+        #expect(attempt.event == .firstReply)
+        world.server.down = false
+        guard case .started(let started) = await list.retryPendingStart(for: "ag-1") else {
+            Issue.record("Expected queued opening to be accepted")
+            return
+        }
+        let id = started.conversation.id
+        let flow = list.conversation(id)
+        world.server.appendMessage(Message(id: "aside", conversationId: id, kind: .known(.agent),
+                                           text: "progress", aside: true), for: id)
+        await flow.load()
+        #expect(fixture.next?.result == nil)
+        world.server.appendMessage(Message(id: "reply", conversationId: id, kind: .known(.agent), text: "answer"), for: id)
+        try await flow.refreshNewest()
+        #expect(fixture.next?.result == .success)
+        #expect(fixture.next?.id == attempt.id)
+        let data = try Data(contentsOf: world.root.appending(path: "journeys/journal"))
+        let journal = String(decoding: data, as: UTF8.self)
+        for value in ["private", "answer", id, started.sent.messageId, started.sent.clientMessageId] {
+            #expect(!journal.contains(value))
+        }
     }
 
     @Test("Zero-conversation member starts a conversation using StartConversation and idempotency key")

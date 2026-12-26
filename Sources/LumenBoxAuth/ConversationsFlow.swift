@@ -1,4 +1,5 @@
 import Foundation
+import LumenBoxHealth
 import LumenBoxContract
 import LumenBoxStorage
 import LumenBoxTransport
@@ -96,6 +97,8 @@ public final class ConversationsFlow {
     private var startingAgentIds: Set<String> = []
     /// Whether persisted `start-conversation` actions have been restored into `pendingStarts`.
     private var restoredPendingStarts = false
+    @ObservationIgnored var journeys = Journeys.shared
+    @ObservationIgnored private var openingJourneys: [String: UUID] = [:]
     public private(set) var nextCursor: String?
     /// How many times the list's first page was read from the server in this run of the app.
     /// Whether there is a page behind what the list shows is known only after one: what was read
@@ -1047,10 +1050,12 @@ public final class ConversationsFlow {
             action = existing
             setPendingStartState(id: existing.clientMessageId, state: .sending)
         } else {
+            let journey = journeys.begin(.firstReply)
             let clientMessageId = "start_\(UUID().uuidString.lowercased())"
             let body = StartConversation(clientMessageId: clientMessageId, agentId: agentId, text: words)
             guard let data = try? JSONEncoder().encode(body),
                   let payload = String(data: data, encoding: .utf8) else {
+                journeys.finish(journey, .invalid)
                 lastProblem = .unexpected
                 return .failed(.unexpected)
             }
@@ -1065,9 +1070,11 @@ public final class ConversationsFlow {
                     enqueuedAtEpochMillis: Int64(nowDate.timeIntervalSince1970 * 1_000)
                 ))
             } catch {
+                journeys.finish(journey, .other)
                 lastProblem = .unexpected
                 return .failed(.unexpected)
             }
+            openingJourneys[clientMessageId] = journey
             upsertPendingStart(PendingConversationStart(
                 id: clientMessageId,
                 agentId: agentId,
@@ -1109,6 +1116,7 @@ public final class ConversationsFlow {
         guard !startingAgentIds.contains(agentId) else { return }
         if let offline = try? sessionStore.offline() {
             for action in pendingStartActions(in: offline) where Self.decodeStartPayload(action)?.agentId == agentId {
+                journeys.finish(openingJourneys.removeValue(forKey: action.clientMessageId), .cancelled)
                 _ = try? offline.acknowledgeOutboundAction(clientMessageId: action.clientMessageId)
             }
         }
@@ -1142,6 +1150,28 @@ public final class ConversationsFlow {
     }
 
     private func deliverPendingStart(
+        _ action: PendingOutboundAction,
+        over preferredTransport: (any APITransport)?
+    ) async -> StartConversationOutcome {
+        let outcome = await submitPendingStart(action, over: preferredTransport)
+        switch outcome {
+        case .queued: break
+        case .failed(let problem):
+            journeys.finish(openingJourneys.removeValue(forKey: action.clientMessageId), .failure(problem))
+        case .started(let started):
+            if let id = openingJourneys.removeValue(forKey: action.clientMessageId) {
+                guard started.sent.clientMessageId == action.clientMessageId,
+                      started.sent.conversationId == started.conversation.id else {
+                    journeys.finish(id, .invalid)
+                    return outcome
+                }
+                conversation(started.conversation.id).awaitReply(FirstReply(id: id, sent: started.sent, store: journeys))
+            }
+        }
+        return outcome
+    }
+
+    private func submitPendingStart(
         _ action: PendingOutboundAction,
         over preferredTransport: (any APITransport)?
     ) async -> StartConversationOutcome {
