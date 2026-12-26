@@ -88,7 +88,7 @@ struct LumenBoxApp: App {
                         if retryFailed { LaunchHealth.shared.failed() }
                     }
                     if retryFailed { Text("Storage still unavailable. Check free space and retry.") }
-                    HealthControls()
+                    HealthButton()
                 }
             } else {
                 unavailableStorage.onAppear { LaunchHealth.shared.failed() }
@@ -164,7 +164,6 @@ struct MainTabsView: View {
     @State private var latestTap = 0
     @State private var signInSheet: SignInSheet?
     @State private var pairingMac = false
-    @State private var showHealth = false
     /// A sign-in's callback arrived with no sign-in under way (`INV-2666`).
     @State private var staleSignIn = false
     @State private var linkGate = OrganisationLinkConfirmationGate()
@@ -200,8 +199,7 @@ struct MainTabsView: View {
                     Button(action: signIn) {
                         Label("Sign in to an organisation", systemImage: "building")
                     }
-                    Button("Launch and activity diagnostics") { showHealth = true }
-                        .sheet(isPresented: $showHealth) { Form { HealthControls() }.presentationDetents([.medium]) }
+                    HealthButton()
                 }
             } else {
                 tabs

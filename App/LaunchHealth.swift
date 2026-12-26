@@ -44,27 +44,77 @@ enum LaunchHealth {
     }()
 }
 
+struct HealthButton: View {
+    @State private var presented = false
+
+    var body: some View {
+        Button("Launch and activity diagnostics") { presented = true }
+            .sheet(isPresented: $presented) {
+                NavigationStack {
+                    Form { HealthControls() }
+                        .navigationTitle("Launch and activity diagnostics")
+                        .navigationBarTitleDisplayMode(.inline)
+                        .toolbar {
+                            ToolbarItem(placement: .confirmationAction) {
+                                Button("Done") { presented = false }
+                            }
+                        }
+                }
+            }
+    }
+}
+
 struct HealthControls: View {
     @AppStorage(LaunchHealth.enabledKey) private var enabled = true
     @AppStorage(LaunchHealth.shareKey) private var share = false
+    @State private var managed = LaunchHealth.managed
 
     var body: some View {
-        if LaunchHealth.managed["HealthEnabled"] as? Bool == false {
-            Text("Your administrator disabled launch and activity diagnostics.")
-        } else {
-            Toggle("Keep launch and activity diagnostics", isOn: $enabled)
-                .onChange(of: enabled) { _, value in
-                    if !value { share = false }
-                    LaunchHealth.reconcile()
-                }
-            if enabled {
-                if case .managed = HealthPolicy(enabled: true, share: true, managed: LaunchHealth.managed) {
-                    Toggle("Send future launch and activity diagnostics to your organisation", isOn: $share)
-                        .onChange(of: share) { LaunchHealth.reconcile() }
-                }
-                Text("Includes build, system version, startup and crash status, and a crash fingerprint. Also includes outcomes, time ranges and error categories for sign-in, first replies, notifications and sharing. No messages or screenshots.")
-                    .font(.footnote).foregroundStyle(.secondary)
+        let available = HealthPolicy(enabled: true, share: true, managed: managed)
+        let current = HealthPolicy(enabled: enabled, share: share, managed: managed)
+        Group {
+            if available != .off {
+                Toggle("Keep launch and activity diagnostics", isOn: $enabled)
+                    .onChange(of: enabled) { _, value in
+                        if !value { share = false }
+                        LaunchHealth.reconcile()
+                    }
             }
+            switch current {
+            case .off:
+                if available == .off {
+                    Text("Your administrator disabled launch and activity diagnostics.")
+                } else {
+                    Text("Off. Nothing is recorded or sent. Turn on to keep diagnostics on this device only.")
+                }
+            case .local:
+                Label("On this device only. Nothing is sent.", systemImage: "iphone")
+            case .managed(let collector):
+                Label(L10n.format("New diagnostics are sent to your organisation at %@", collector.destination), systemImage: "building.2")
+            }
+            if enabled, case .managed(let collector) = available {
+                Toggle("Send future launch and activity diagnostics to your organisation", isOn: $share)
+                    .onChange(of: share) { LaunchHealth.reconcile() }
+                if !share {
+                    Text(L10n.format("If you share, new diagnostics will go to %@", collector.destination))
+                        .font(.footnote).foregroundStyle(.secondary)
+                }
+            }
+            VStack(alignment: .leading, spacing: 6) {
+                Text("What gets recorded").font(.headline)
+                Text("App version, build, channel, system version, launch and crash status, safe mode and crash fingerprints.")
+                Text("Sign-in, first replies, notification wakes and sharing: outcomes, time ranges and error categories. No messages or screenshots.")
+            }
+            VStack(alignment: .leading, spacing: 6) {
+                Text("When you turn diagnostics off").font(.headline)
+                Text("This clears local launch, crash and activity records and cancels pending uploads. It does not delete reports already sent to your organisation.")
+            }
+        }
+        .onReceive(NotificationCenter.default.publisher(for: UserDefaults.didChangeNotification)) { _ in
+            managed = LaunchHealth.managed
+        }
+        .onReceive(NotificationCenter.default.publisher(for: UIApplication.didBecomeActiveNotification)) { _ in
+            managed = LaunchHealth.managed
         }
     }
 }

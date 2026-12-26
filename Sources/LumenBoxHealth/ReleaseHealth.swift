@@ -12,6 +12,9 @@ public enum HealthPolicy: Equatable {
     public struct Collector: Equatable {
         let endpoint: URL
         let token: String
+        public var destination: String {
+            endpoint.deletingLastPathComponent().deletingLastPathComponent().absoluteString
+        }
         var scope: String { digest(endpoint.absoluteString + "|" + token) }
     }
 
