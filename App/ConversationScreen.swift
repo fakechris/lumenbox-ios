@@ -741,6 +741,7 @@ struct ConversationScreen: View {
             entries: dockEntries,
             state: dock,
             inbox: inbox,
+            installationName: connection?.displayName,
             keyboardUp: keyboardUp,
             openAtMost: NeedDockLayout.openAtMost(visibleHeight: pageHeight),
             readOnly: dockReadOnly,

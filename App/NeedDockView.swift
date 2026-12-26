@@ -80,6 +80,7 @@ struct NeedDockView: View {
     /// The installation's inbox: the answers are its. Nil when the installation is gone from this
     /// phone — then nothing is answered, and what was read shows as it stands.
     let inbox: InboxFlow?
+    let installationName: String?
     /// The keyboard is on screen.
     let keyboardUp: Bool
     /// The most an open card takes of the height on show (`NeedDockLayout.openAtMost`).
@@ -137,10 +138,15 @@ struct NeedDockView: View {
     }
 
     var body: some View {
-        Group {
-            if let item = shown.item {
+        VStack(spacing: 0) {
+            if let item = shown.item, inbox?.isVisible(item) == true {
                 card(item)
-            } else if let receipt = shownReceipt {
+            } else if let agentId, let status = inbox?.approvalStatuses.first(where: { $0.item.agentId == agentId }),
+                      shownReceipt?.item.approval != nil || shownReceipt == nil {
+                ApprovalReceiptLine(status: status, installation: installationName)
+                    .padding(.horizontal)
+                    .padding(.vertical, 6)
+            } else if inbox?.accessRemoved == false, let receipt = shownReceipt, receipt.item.approval == nil {
                 settledLine(receipt)
             }
         }
@@ -293,7 +299,7 @@ struct NeedDockView: View {
         case .identity:
             Label("Asks that it is you", systemImage: "faceid")
         case .tier(let tier):
-            Label(tierWord(tier), systemImage: "shield.lefthalf.filled")
+            Label(Self.tierWord(tier), systemImage: "shield.lefthalf.filled")
         case .deadline(let date):
             Label {
                 Text(date, style: .relative)
@@ -305,7 +311,7 @@ struct NeedDockView: View {
 
     /// What a class of action is, in a few words. A class this app was not built with is said as
     /// the server names it.
-    private func tierWord(_ tier: InboxApproval.Tier) -> String {
+    static func tierWord(_ tier: InboxApproval.Tier) -> String {
         switch tier {
         case .reach: String(localized: "Leaves the sandbox")
         case .spend: String(localized: "Spends money")
@@ -325,6 +331,10 @@ struct NeedDockView: View {
                 .frame(height: headAtMost)
             ScrollView {
                 VStack(alignment: .leading, spacing: 10) {
+                    if item.approval != nil {
+                        Text([installationName, item.agentName ?? item.agentId].compactMap { $0 }.joined(separator: " · "))
+                            .font(.caption.weight(.semibold))
+                    }
                     factsRow(item)
                     // Always the one line a person can act on — all an item with nothing to do
                     // from here has, and worth reading before one that has.

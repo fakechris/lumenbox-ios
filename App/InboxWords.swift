@@ -2,6 +2,30 @@ import LumenBoxAuth
 import LumenBoxContract
 import SwiftUI
 
+struct ApprovalReceiptLine: View {
+    let status: InboxFlow.ApprovalStatus
+    let installation: String?
+
+    private var result: String {
+        switch status.result {
+        case .pending: String(localized: "Awaiting confirmation")
+        case .allowed: InboxWords.outcome("allowed")
+        case .denied: InboxWords.outcome("denied")
+        case .unknown: String(localized: "Outcome unavailable")
+        }
+    }
+
+    var body: some View {
+        let item = status.item
+        let parts = [result, status.by.map(InboxWords.who), installation, item.agentName ?? item.agentId, item.title]
+        Label(parts.compactMap { $0 }.joined(separator: " · "),
+              systemImage: status.result == .pending ? "clock" : "doc.text")
+            .font(.footnote)
+            .foregroundStyle(.secondary)
+            .accessibilityIdentifier("approval.receipt")
+    }
+}
+
 /// What the app calls a kind of what waits, what became of it, who did it and from where, and why
 /// the server did not allow one of several (`INV-2997`), in the person's language. The contract's
 /// words (`InboxReceipt.outcome`, `by.kind`, `by.door`) are the server's; one this app was not

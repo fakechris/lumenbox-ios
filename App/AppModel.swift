@@ -253,6 +253,7 @@ final class AppModel {
         flow.onAnswered = { [weak self] at in self?.answered?(at) }
         // Every inbox made here is counted across installations (`needsYouBox`), so it is read whole.
         flow.readsBehindFirstPage = true
+        flow.follow(receipts(for: connection))
         inboxes[key] = flow
         return flow
     }

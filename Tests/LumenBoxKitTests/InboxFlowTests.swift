@@ -35,6 +35,7 @@ struct InboxFlowTests {
         /// What the list is answered with instead of a page, when set.
         var inboxPage: Data?
         var replyOutcome = "sent"
+        var remoteOutcome: String?
         var down = false
 
         func send(_ request: TransportRequest) async throws -> TransportResponse {
@@ -58,6 +59,13 @@ struct InboxFlowTests {
                 await gate.wait()
             }
             if request.method == "GET" {
+                if request.path.contains("/inbox/receipts") {
+                    let receipt = remoteOutcome.map {
+                        #"{"id":"rc-other","itemId":"approval:ap-1","kind":"approval","outcome":"\#($0)","at":"2026-12-01T12:00:00Z","by":{"kind":"person","name":"Alex"}}"#
+                    } ?? ""
+                    let page = #"{"items":[\#(receipt)],"durableSeq":1,"hasMore":false,"reset":false}"#
+                    return TransportResponse(statusCode: 200, body: Data(page.utf8))
+                }
                 if request.path.contains("cursor="), let gate = holdMore {
                     await gate.wait()
                 } else if !request.path.contains("cursor="), let gate = holdNextRead {
@@ -549,6 +557,113 @@ struct InboxFlowTests {
         world.server.refusalForAnswers = (403, "api-not-yours")
         await flow.flushQueued()
         #expect(flow.lastAnswerProblem?.itemId == "question:q|1", "said for its own item")
+    }
+
+    @Test("Another device settles an approval before a stale page arrives", arguments: ["allowed", "denied", "future"])
+    func remoteApproval(_ outcome: String) async throws {
+        let world = try makeWorld()
+        defer { try? FileManager.default.removeItem(at: world.root) }
+        let flow = makeFlow(world)
+        let feed = InboxReceiptsFlow(connectionId: flow.connectionId, store: world.store, transportProvider: { world.server })
+        flow.follow(feed)
+        let item = InboxTools.approval("ap-1")
+        world.server.inbox = [item]
+        await flow.load()
+        #expect(flow.items == [item])
+        world.server.remoteOutcome = outcome
+        world.server.nextCursor = "stale"
+        world.server.more = [item]
+        await flow.load()
+        await flow.loadMore()
+        let expected: InboxFlow.ApprovalStatus.Result = outcome == "allowed" ? .allowed : outcome == "denied" ? .denied : .unknown
+        #expect(flow.approvalStatuses.first?.result == expected)
+        #expect(flow.approvalStatuses.first?.by?.name == "Alex")
+        #expect(flow.items.isEmpty && flow.cachedItems().isEmpty)
+        #expect(world.store.topLevelNeedsYouProjection().first?.needsYouCount == 0)
+        #expect(await flow.deny(item, reason: nil) == .notAllowedHere)
+        _ = await flow.allowTogether([item])
+        #expect(answers(world).isEmpty)
+        world.server.status = 401
+        world.server.refusal = "access-removed"
+        await flow.load()
+        #expect(flow.approvalStatuses.isEmpty && feed.receipts.isEmpty)
+        #expect(flow.phase == .failed(.accessRemoved))
+    }
+
+    @Test("An offline approval is pending until a receipt arrives and never replays over it")
+    func queuedRemoteApproval() async throws {
+        let world = try makeWorld()
+        defer { try? FileManager.default.removeItem(at: world.root) }
+        let flow = makeFlow(world)
+        flow.follow(InboxReceiptsFlow(connectionId: flow.connectionId, store: world.store, transportProvider: { world.server }))
+        let item = approval()
+        world.server.inbox = [item]
+        await flow.load()
+        world.server.down = true
+        await flow.allow(item, scope: .once, prompt: "Allow")
+        #expect(flow.approvalStatuses.first?.result == .pending)
+        #expect(await flow.deny(item, reason: nil) == .notAllowedHere)
+        world.server.down = false
+        world.server.remoteOutcome = "denied"
+        await flow.load()
+        #expect(flow.approvalStatuses.first?.result == .denied)
+        #expect(flow.queued == 0 && flow.items.isEmpty)
+        #expect(answers(world).count == 1)
+    }
+
+    @Test("Relaunching offline cannot queue a conflicting decision for the same approval")
+    func queuedApprovalAfterRelaunch() async throws {
+        let world = try makeWorld()
+        defer { try? FileManager.default.removeItem(at: world.root) }
+        let item = InboxTools.approval("ap-1")
+        await makeFlow(world, online: false).allow(item, scope: .once, prompt: "Allow")
+        let reopened = makeFlow(world, online: false)
+        #expect(!reopened.isVisible(item))
+        #expect(await reopened.deny(item, reason: nil) == .notAllowedHere)
+        let batch = await reopened.allowTogether([item])
+        #expect(batch.leftOut == [item])
+        #expect(try offline(world).pendingOutboundActions().count == 1)
+        #expect(answers(world).isEmpty)
+    }
+
+    @Test("A receipt arriving during step-up prevents the stale approval POST")
+    func remoteDuringProof() async throws {
+        let gate = Gate()
+        let started = Gate()
+        let world = try makeWorld { _ in
+            await started.release()
+            await gate.wait()
+        }
+        defer { try? FileManager.default.removeItem(at: world.root) }
+        let flow = makeFlow(world)
+        let feed = InboxReceiptsFlow(connectionId: flow.connectionId, store: world.store, transportProvider: { world.server })
+        flow.follow(feed)
+        let item = approval(stepUp: true)
+        world.server.inbox = [item]
+        await flow.load()
+        let submission = Task { await flow.allow(item, scope: .once, prompt: "Allow") }
+        await started.wait()
+        #expect(flow.answering == item.id)
+        world.server.remoteOutcome = "denied"
+        await feed.load()
+        await gate.release()
+        #expect(await submission.value == .notAllowedHere)
+        #expect(flow.approvalStatuses.first?.result == .denied)
+        #expect(answers(world).isEmpty && flow.queued == 0)
+    }
+
+    @Test("A receipt cannot retire an identical item ID in another installation")
+    func separateInstallations() async throws {
+        let world = try makeWorld()
+        defer { try? FileManager.default.removeItem(at: world.root) }
+        let flow = makeFlow(world)
+        let feed = InboxReceiptsFlow(connectionId: "elsewhere", store: world.store, transportProvider: { world.server })
+        flow.follow(feed)
+        world.server.inbox = [approval()]
+        world.server.remoteOutcome = "allowed"
+        await flow.load()
+        #expect(flow.items == [approval()])
+        #expect(flow.approvalStatuses.isEmpty)
     }
 
     @Test("The device losing access empties the list")

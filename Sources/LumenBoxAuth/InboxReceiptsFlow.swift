@@ -42,6 +42,8 @@ public final class InboxReceiptsFlow {
     public private(set) var phase = Phase.idle
     /// Newest first.
     public private(set) var receipts: [InboxReceipt] = []
+    var onPage: (([InboxReceipt]) -> Void)?
+    var onAccessRemoved: (() -> Void)?
     /// Whether more follow what was read: read on (`loadMore`) and they come.
     public private(set) var hasMore = false
     /// The server let go of what came before its answer (`reset`): what was kept here of that was
@@ -57,6 +59,9 @@ public final class InboxReceiptsFlow {
     /// Whether a reading is under way: one at a time, so what one reads is not undone by what
     /// another read before it.
     private var reading = false
+    private var revoked = false
+    private var waiters: [CheckedContinuation<Void, Never>] = []
+    let connectionId: String
     private let sessionStore: OfflineStoreOfSession
     private let transportProvider: @Sendable () async throws -> any APITransport
 
@@ -65,23 +70,40 @@ public final class InboxReceiptsFlow {
         store: InstallationStore,
         transportProvider: @escaping @Sendable () async throws -> any APITransport
     ) {
+        self.connectionId = connectionId
         sessionStore = OfflineStoreOfSession(store: store, connectionId: connectionId)
         self.transportProvider = transportProvider
     }
 
     /// What was last read, from the installation's store: shown before anything is asked.
     public func cached() -> [InboxReceipt] {
+        guard !revoked else { return [] }
         readKept()
         return kept.reversed()
+    }
+
+    /// Inbox refresh must not replay an offline answer ahead of a receipt already in flight.
+    func synchronize() async {
+        if reading {
+            await withCheckedContinuation { waiters.append($0) }
+        } else {
+            await load()
+        }
+    }
+
+    private func finishReading() {
+        reading = false
+        for waiter in waiters { waiter.resume() }
+        waiters.removeAll()
     }
 
     /// Brings the list up to date: what was kept is shown at once, then what is new is read from
     /// the place the last reading ended, page by page, until the server has no more or
     /// `pagesAtOnce` are read.
     public func load() async {
-        guard !reading else { return }
+        guard !reading, !revoked else { return }
         reading = true
-        defer { reading = false }
+        defer { finishReading() }
         if kept.isEmpty { readKept() }
         wasReset = false
         lastProblem = nil
@@ -97,8 +119,8 @@ public final class InboxReceiptsFlow {
     public func loadMore() async {
         guard hasMore, !reading, case .ready = phase else { return }
         reading = true
-        defer { reading = false }
-        await readOnePage()
+        defer { finishReading() }
+        _ = await readOnePage()
     }
 
     /// Whether the page came through.
@@ -125,6 +147,7 @@ public final class InboxReceiptsFlow {
                 path: "/api/v1/inbox/receipts?since=\(place ?? 0)&limit=\(Self.pageSize)",
                 headers: ["accept": "application/json"]
             ))
+            guard !revoked else { return false }
             if let problem = Problem.check(response) { throw problem }
             let page = try JSONDecoder().decode(InboxReceiptPage.self, from: response.body)
             guard !sessionStore.isReplaced else {
@@ -145,19 +168,41 @@ public final class InboxReceiptsFlow {
             try? offline.put(kept, table: Self.table, key: Self.listKey)
             try? offline.put(Place(seq: page.durableSeq), table: Self.table, key: Self.placeKey)
             receipts = kept.reversed()
+            onPage?(page.items)
             lastProblem = nil
             phase = .ready
             return true
         } catch let problem as Problem {
-            lastProblem = problem
-            phase = kept.isEmpty ? .failed(problem) : .ready
+            failed(problem)
         } catch {
-            // Not reached, or not understood: what was kept stands.
-            let problem = Problem.of(error)
-            lastProblem = problem
-            phase = kept.isEmpty ? .failed(problem) : .ready
+            failed(Problem.of(error))
         }
         return false
+    }
+
+    func clear() {
+        revoked = true
+        if let offline = try? sessionStore.offline() {
+            try? offline.deleteRow(table: Self.table, key: Self.listKey)
+            try? offline.deleteRow(table: Self.table, key: Self.placeKey)
+        }
+        kept = []
+        receipts = []
+        place = nil
+        hasMore = false
+        lastProblem = .accessRemoved
+        phase = .failed(.accessRemoved)
+    }
+
+    private func failed(_ problem: Problem) {
+        guard !revoked else { return }
+        if problem == .accessRemoved {
+            clear()
+            onAccessRemoved?()
+            return
+        }
+        lastProblem = problem
+        phase = kept.isEmpty ? .failed(problem) : .ready
     }
 
     private func readKept() {
