@@ -56,6 +56,7 @@ actor CoreUITransport: StreamingTransport {
     private static let deliverableBytes = Data("Studio delivery is ready for review.".utf8)
 
     private var opener: Message?
+    private var received: Message?
     private var answered = false
     private var otherDeviceDecided = false
     private var showsApproval: Bool { ["approval", "remote"].contains(CoreUIFixture.mode ?? "") }
@@ -120,8 +121,19 @@ actor CoreUITransport: StreamingTransport {
             )
         case ("GET", Self.chat):
             return try json(conversation)
+        case ("POST", Self.chat + "/messages") where CoreUIFixture.mode == "delivery":
+            let value = try input(SendMessage.self, request)
+            guard received == nil else {
+                return raw(#"{"code":"fork-read-only","error":"Read-only conversation","requestId":"fixture"}"#, status: 403)
+            }
+            let key = "message\nstudio-person\n\(conversation.id)\n\(value.clientMessageId)"
+            let sent = "v1-" + digest(Data(key.utf8)).prefix(40)
+            received = Message(id: "record", conversationId: conversation.id, kind: .known(.person),
+                               text: value.text, sentIds: [sent])
+            throw URLError(.networkConnectionLost)
         case ("GET", Self.chat + "/messages"):
             if CoreUIFixture.mode == "remote" { otherDeviceDecided = true }
+            if let received { return try json(MessagePage(items: [received])) }
             guard let opener else { return try json(MessagePage(items: [])) }
             let attachment = try JSONDecoder().decode(MessageAttachment.self, from: Data(
                 #"{"id":"studio-attachment","name":"Session notes.txt","mimeType":"text/plain"}"#.utf8
@@ -185,6 +197,7 @@ actor CoreUITransport: StreamingTransport {
     func openEvents(_ request: TransportRequest) async throws -> any ServerEventStream {
         switch request.path {
         case Self.chat + "/stream":
+            if CoreUIFixture.mode == "delivery" { return CoreUIEventStream([]) }
             let events = try ["I’m checking ", "the studio notes."].map { delta in
                 ServerEvent(name: "text", data: try string(
                     ConversationEvent(kind: .known(.text), text: StreamText(delta: delta, turnId: "studio-turn"))

@@ -276,13 +276,35 @@
         }
       }
     },
-    "Saved on this phone. It goes when the connection is back.": {
+    "Confirming delivery. Saved on this phone.": {
       "extractionState": "manual",
       "localizations": {
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "已保存在这台手机上，连接恢复后发送。"
+            "value": "发送确认中，消息已保存在这台手机上。"
+          }
+        }
+      }
+    },
+    "Delivery uncertain. Too late to retry safely.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "尚未确认送达。已超过安全重试时限。"
+          }
+        }
+      }
+    },
+    "Check delivery": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "核对发送状态"
           }
         }
       }
