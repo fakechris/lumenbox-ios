@@ -89,7 +89,6 @@ struct ConversationScreen: View {
     /// waits elsewhere.
     var onOpenOthers: () -> Void = {}
     @Environment(AppModel.self) private var model
-    @Environment(\.dynamicTypeSize) private var typeSize
     @Environment(\.scenePhase) private var scenePhase
     /// The roster stands beside this conversation, on an iPad in its regular width (`INV-2688`).
     @Environment(\.rosterBeside) private var rosterBeside
@@ -121,6 +120,7 @@ struct ConversationScreen: View {
     @State private var anchor = ConversationScrollAnchor()
     /// The honest working indicator (`INV-2281`).
     @State private var working = HonestWorkingStateMachine()
+    @State private var collapsedTurns: Set<String> = []
     /// Process capsules opened by hand or by a search hit.
     @State private var expandedGroups: Set<String> = []
     @State private var showingQuestions = false
@@ -449,9 +449,11 @@ struct ConversationScreen: View {
     /// The page itself: the stream, what stands at its edges, and the height on show.
     private var page: some View {
         ScrollViewReader { proxy in
-            // The list's own height, against which the bottom sentinel is measured.
-            GeometryReader { viewport in
-                timelineList(proxy, viewportHeight: viewport.size.height)
+            VStack(spacing: 0) {
+                GeometryReader { viewport in
+                    timelineList(proxy, viewportHeight: viewport.size.height)
+                }
+                jumpToBottom
             }
             .onAppear { scrollProxy = proxy }
         }
@@ -466,9 +468,6 @@ struct ConversationScreen: View {
         .onPreferenceChange(PageHeightKey.self) { height in
             // Handed to the main actor: the change arrives on a sendable closure.
             Task { @MainActor in pageHeight = height }
-        }
-        .overlay(alignment: .bottom) {
-            if !typeSize.isAccessibilitySize { jumpToBottom }
         }
         .overlay {
             if flow.phase == .loading {
@@ -499,7 +498,6 @@ struct ConversationScreen: View {
             VStack(spacing: 0) {
                 // Above the composer and outside what scrolls: what the agent waits for, and
                 // — where others read it too — who reads what is about to be sent.
-                if typeSize.isAccessibilitySize { jumpToBottom }
                 needDock
                 if !dockLayout.composerOneLine && !keyboardUp { audienceNotice }
                 composer
@@ -522,13 +520,15 @@ struct ConversationScreen: View {
     }
 
     private func timelineList(_ proxy: ScrollViewProxy, viewportHeight: CGFloat) -> some View {
-        List {
+        let items = timeline
+        let turns = ProcessTurns(items)
+        return List {
             if flow.hasOlder {
                 Section {
                     Button("Load earlier messages") { Task { await flow.loadOlder() } }
                 }
             }
-            ForEach(timeline) { item in
+            ForEach(turns.visible(items, collapsed: collapsedTurns)) { item in
                 switch item {
                 case .message(let message):
                     MessageView(
@@ -538,6 +538,11 @@ struct ConversationScreen: View {
                         .listRowBackground(anchor.readingQuestionID == item.id ? Color.accentColor.opacity(0.12) : nil)
                         .accessibilityFocused($focusedQuestion, equals: item.id)
                         .id(item.id)
+                    if let groups = turns.groups[message.id], groups.count > 1 || collapsedTurns.contains(message.id) {
+                        turnDisclosure(message.id)
+                            .listRowInsets(EdgeInsets(top: 0, leading: 16, bottom: 0, trailing: 16))
+                            .id("turn:" + message.id)
+                    }
                 case .processGroup(let group):
                     ProcessCapsule(group: group, expandedGroups: $expandedGroups)
                         .id(item.id)
@@ -599,6 +604,26 @@ struct ConversationScreen: View {
         .onChange(of: model.personal.phase) { _, _ in updateWorking() }
         // The person scrolled: at the bottom again, or up in earlier words.
         .modifier(BottomTracking(anchor: anchor))
+    }
+
+    private func turnDisclosure(_ turn: String) -> some View {
+        let collapsed = collapsedTurns.contains(turn)
+        return Button {
+            ChatHaptics.tap()
+            if collapsed {
+                collapsedTurns.remove(turn)
+            } else {
+                collapsedTurns.insert(turn)
+            }
+        } label: {
+            Label(collapsed ? String(localized: "Show this turn’s steps") : String(localized: "Hide this turn’s steps"),
+                  systemImage: collapsed ? "chevron.right" : "chevron.down")
+                .font(.subheadline)
+                .frame(minHeight: 44)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.borderless)
+        .accessibilityIdentifier("conversation.turn." + turn)
     }
 
     private struct BottomTracking: ViewModifier {
@@ -771,19 +796,18 @@ struct ConversationScreen: View {
     /// To the match before or after the current one, wrapping around; a match inside a collapsed
     /// capsule opens the capsule first.
     private func step(_ direction: Int) {
-        let count = searchMatches.count
-        guard count > 0 else { return }
-        let next = direction > 0
-            ? ConversationSearch.nextIndex(current: searchIndex, count: count)
-            : ConversationSearch.previousIndex(current: searchIndex, count: count)
-        guard let next else { return }
+        let matches = searchMatches
+        guard let next = ConversationSearch.selectIndex(
+            current: searchIndex, count: matches.count, direction: direction, anchor: anchor
+        ) else { return }
         searchIndex = next
-        let match = searchMatches[next]
+        let match = matches[next]
         if let groupID = match.processGroupID {
+            if let turn = ProcessTurns(timeline).owner[groupID] { collapsedTurns.remove(turn) }
             expandedGroups.insert(groupID)
         }
         ChatHaptics.tap()
-        scrollProxy?.scrollTo(match.itemID, anchor: .center)
+        DispatchQueue.main.async { scrollProxy?.scrollTo(match.itemID, anchor: .center) }
     }
 
     // MARK: - The dock
@@ -1314,7 +1338,7 @@ struct MessageView: View {
                 incomplete: flow.incompleteStandIns.contains(message.id), surroundings: surroundings
             )
         case .known(.notice):
-            Label(message.label ?? String(localized: "A turn started"), systemImage: "bolt")
+            Label(message.label ?? message.text ?? String(localized: "A turn started"), systemImage: "bolt")
                 .font(.caption)
                 .foregroundStyle(.secondary)
         case .known(.status):

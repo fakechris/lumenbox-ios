@@ -2020,6 +2020,28 @@
         }
       }
     },
+    "Show this turn’s steps": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "展开本轮过程"
+          }
+        }
+      }
+    },
+    "Hide this turn’s steps": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "收起本轮过程"
+          }
+        }
+      }
+    },
     "Hide the steps": {
       "extractionState": "manual",
       "localizations": {

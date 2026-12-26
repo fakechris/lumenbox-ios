@@ -88,7 +88,7 @@ public final class ConversationFlow {
 
     /// What a stand-in for the message that keeps a turn's words is named, until the server says
     /// that message is kept and the record shows it.
-    public static let standInPrefix = "live-"
+    nonisolated public static let standInPrefix = "live-"
 
     public private(set) var phase: Phase = .idle
     public private(set) var messages: [Message] = []

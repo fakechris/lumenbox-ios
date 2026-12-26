@@ -38,15 +38,25 @@ struct ProcessCapsule: View {
                         .lineLimit(1)
                         .truncationMode(.tail)
                     Spacer(minLength: 0)
-                    Text(L10n.format("%lld steps", group.entries.count))
-                        .font(.caption2)
-                        .foregroundStyle(.tertiary)
+                    if group.entries.count > 1 {
+                        Text(L10n.format("%lld steps", group.entries.count))
+                            .font(.caption2)
+                            .foregroundStyle(.tertiary)
+                    }
                 }
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
             .accessibilityLabel(isOpen ? String(localized: "Hide the steps") : String(localized: "Show the steps"))
             .accessibilityValue(summary)
+
+            if !isOpen {
+                ForEach(group.entries.filter { $0.ok == false }) { entry in
+                    Label(entry.text, systemImage: "xmark.circle")
+                        .font(.callout)
+                        .foregroundStyle(.red)
+                }
+            }
 
             if isOpen {
                 VStack(alignment: .leading, spacing: 4) {
@@ -70,7 +80,7 @@ struct ProcessCapsule: View {
         }
         .padding(.horizontal, 10)
         .padding(.vertical, 6)
-        .background(.fill.quaternary.opacity(0.6), in: Capsule(style: .continuous))
+        .background(.fill.quaternary.opacity(0.6), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
         .accessibilityElement(children: .contain)
     }
 
