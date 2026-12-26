@@ -79,6 +79,68 @@ public final class InboxFlow {
     /// where the card stood if the agent's conversation is opened right after and nothing else of
     /// that agent waits.
     public private(set) var lastBannerReceipt: NeedDockState.Receipt?
+
+    public struct ApprovalStatus: Equatable, Sendable {
+        public enum Result: Equatable, Sendable { case pending, allowed, denied, unknown }
+        public let item: InboxItem
+        public let result: Result
+        public let by: InboxReceiptBy?
+    }
+
+    private var receiptFeed: InboxReceiptsFlow?
+    // Unlike retiredInReading, a terminal approval outlives the cursor and the next refresh.
+    private var resolved = Set<String>()
+    public private(set) var approvalStatuses: [ApprovalStatus] = []
+    public private(set) var accessRemoved = false
+
+    public func follow(_ feed: InboxReceiptsFlow) {
+        guard feed.connectionId == connectionId else { return }
+        receiptFeed = feed
+        feed.onPage = { [weak self] page in self?.reconcile(page) }
+        feed.onAccessRemoved = { [weak self] in self?.failedRead(.accessRemoved) }
+        reconcile(feed.cached().reversed())
+    }
+
+    public func isVisible(_ item: InboxItem) -> Bool {
+        !accessRemoved && !resolved.contains(item.id) && !pendingApprovalIDs.contains(item.id)
+    }
+
+    private var pendingApprovalIDs = Set<String>()
+
+    private func record(_ item: InboxItem, _ result: ApprovalStatus.Result, by: InboxReceiptBy? = nil) {
+        guard !accessRemoved, item.kind == .known(.approval) else { return }
+        if result == .pending {
+            pendingApprovalIDs.insert(item.id)
+        } else {
+            pendingApprovalIDs.remove(item.id)
+            resolved.insert(item.id)
+        }
+        approvalStatuses.removeAll {
+            $0.item.id == item.id || ($0.item.agentId == item.agentId && $0.result != .pending)
+        }
+        approvalStatuses.insert(.init(item: item, result: result, by: by), at: 0)
+    }
+
+    private func reconcile(_ page: [InboxReceipt]) {
+        guard !accessRemoved, !sessionStore.isReplaced else { return }
+        for receipt in page where receipt.kind == "approval" {
+            let id = receipt.itemId
+            resolved.insert(id)
+            // Do not surface unrelated historical receipts in an open conversation.
+            guard let item = items.first(where: { $0.id == id })
+                ?? approvalStatuses.first(where: { $0.item.id == id })?.item else { continue }
+            let result: ApprovalStatus.Result = switch receipt.outcome {
+            case "allowed": .allowed
+            case "denied": .denied
+            default: .unknown
+            }
+            record(item, result, by: receipt.by)
+        }
+        let count = items.count
+        items.removeAll { resolved.contains($0.id) }
+        if count != items.count { remember() }
+    }
+
     /// Whether `lastAnswerProblem` came from a failed read before an answer was submitted
     /// (`noteAnswerProblem`), so a subsequent successful fresh read clears it while preserving
     /// unrelated server refusals.
@@ -143,6 +205,11 @@ public final class InboxFlow {
         self.deviceId = deviceId
         self.signer = signer
         self.now = now
+        if let offline = try? sessionStore.offline() {
+            let waiting = ownWaiting(offline)
+            queued = waiting.count
+            pendingApprovalIDs = Set(waiting.filter { $0.kind.hasPrefix("tool_approval|") }.compactMap(Self.item(of:)))
+        }
     }
 
     /// The key the server is asked for, when a step-up is needed.
@@ -154,13 +221,14 @@ public final class InboxFlow {
     /// or is away.
     public func cachedItems() -> [InboxItem] {
         guard let offline = try? sessionStore.offline() else { return [] }
-        return (try? InboxCache.items(in: offline)) ?? []
+        return ((try? InboxCache.items(in: offline)) ?? []).filter(isVisible)
     }
 
     /// Answers kept from before go first, each under its own key; then the list is read anew and
     /// written down, with the count the list of installations shows. With nothing to reach, what was
     /// last read still shows.
     public func load() async {
+        guard !accessRemoved else { return }
         // A reading of the list before this one is not this list: whatever it still has to say —
         // its page, its failure — is dropped once another has begun.
         generation += 1
@@ -172,7 +240,11 @@ public final class InboxFlow {
             items = cachedItems()
             phase = items.isEmpty ? .loading : .ready
         }
-        await flushQueued()
+        await receiptFeed?.synchronize()
+        guard asked == generation, !accessRemoved else { return }
+        if let current = try? store.currentConnection(byId: connectionId) {
+            await flushQueued(expected: current, synchronized: true)
+        }
         guard asked == generation else { return }
         let transport: any APITransport
         do {
@@ -191,7 +263,7 @@ public final class InboxFlow {
             // What was answered since this reading began is left out: the server listed it when the
             // reading was asked (`retiredInReading`).
             let waiting = answeredHere().union(retiredInReading)
-            items = page.items.filter { !waiting.contains($0.id) }
+            items = page.items.filter { !waiting.contains($0.id) && isVisible($0) }
             nextCursor = page.nextCursor
             phase = .ready
             readOnLatestLoading = true
@@ -266,14 +338,14 @@ public final class InboxFlow {
             let page = try JSONDecoder().decode(InboxPage.self, from: try await get("/api/v1/inbox?cursor=\(Self.query(cursor))", over: transport))
             guard asked == generation else { return }
             let known = Set(items.map(\.id)).union(answeredHere()).union(retiredInReading)
-            items += page.items.filter { !known.contains($0.id) }
+            items += page.items.filter { !known.contains($0.id) && isVisible($0) }
             nextCursor = page.nextCursor
             if !readingBehind { remember() }
         } catch let problem as Problem {
             guard asked == generation else { return }
             failedRead(problem)
         } catch {
-            // Asked for again.
+            if asked == generation, Problem.of(error) == .accessRemoved { failedRead(.accessRemoved) }
         }
     }
 
@@ -320,8 +392,10 @@ public final class InboxFlow {
     /// again. Items that may not go together are not asked for, and come back in the report.
     @discardableResult
     public func allowTogether(_ chosen: [InboxItem]) async -> InboxBatchReport {
-        var report = InboxBatchReport(leftOut: InboxBatch.leftOut(chosen))
-        let groups = InboxBatch.groups(of: chosen)
+        let waiting = answeredHere()
+        let available = chosen.filter { isVisible($0) && !waiting.contains($0.id) }
+        var report = InboxBatchReport(leftOut: InboxBatch.leftOut(available) + chosen.filter { !isVisible($0) || waiting.contains($0.id) })
+        let groups = InboxBatch.groups(of: available)
         guard !groups.isEmpty else { return report }
         // One answer at a time, as with one item: a second would take over the first's place.
         guard answering == nil else {
@@ -351,13 +425,15 @@ public final class InboxFlow {
                 report.problem = .notAllowedHere
                 break
             }
+            let eligible = group.filter(isVisible)
+            guard !eligible.isEmpty else { continue }
             do {
                 let response = try await transport.send(TransportRequest(
                     method: "POST",
                     path: "/api/v1/inbox/allow",
                     headers: Self.json,
                     // For this call each: `once` is the contract's own default, and all a batch asks.
-                    body: try JSONEncoder().encode(InboxAllowRequest(items: group.map { item in
+                    body: try JSONEncoder().encode(InboxAllowRequest(items: eligible.map { item in
                         InboxAllowItem(id: item.id, fingerprint: item.approval?.fingerprint ?? "")
                     })),
                     idempotencyKey: UUID().uuidString.lowercased()
@@ -371,6 +447,8 @@ public final class InboxFlow {
                 let result = try JSONDecoder().decode(InboxAllowResult.self, from: response.body)
                 for outcome in result.results {
                     if outcome.outcome == "allowed" {
+                        guard let item = eligible.first(where: { $0.id == outcome.id }) else { continue }
+                        if !resolved.contains(item.id) { record(item, .allowed) }
                         report.allowed.append(outcome.id)
                         // Answered, whether or not it stands in the list read here: an unread list is not
                         // written over from, and a reading on its way does not bring it back.
@@ -385,11 +463,13 @@ public final class InboxFlow {
                     }
                 }
             } catch let problem as Problem {
+                if problem == .accessRemoved { failedRead(problem) }
                 report.problem = problem
                 break
             } catch {
                 // Not sent, or not understood: what it named waits as it was.
                 report.problem = Problem.of(error)
+                if report.problem == .accessRemoved { failedRead(.accessRemoved) }
                 break
             }
         }
@@ -630,8 +710,8 @@ public final class InboxFlow {
         await flushQueued(expected: expected)
     }
 
-    private func flushQueued(expected: InstallationConnection) async {
-        guard !flushing else { return }
+    private func flushQueued(expected: InstallationConnection, synchronized: Bool = false) async {
+        guard !flushing, !accessRemoved else { return }
         flushing = true
         defer { flushing = false }
         guard let offline = try? sessionStore.offline() else { return }
@@ -641,12 +721,21 @@ public final class InboxFlow {
             queued = ownWaiting(offline).count
             return
         }
+        if !synchronized, pending.contains(where: { $0.kind.hasPrefix("tool_approval|") }) {
+            await receiptFeed?.synchronize()
+            guard !accessRemoved, store.isCurrentInstallation(expected) else { return }
+        }
         guard let transport = try? await transportProvider() else {
             queued = pending.count
             return
         }
         for action in pending {
-            guard !Task.isCancelled, store.isCurrentInstallation(expected) else { break }
+            guard !Task.isCancelled, !accessRemoved, store.isCurrentInstallation(expected) else { break }
+            if let id = Self.item(of: action), resolved.contains(id) {
+                pendingApprovalIDs.remove(id)
+                _ = try? offline.acknowledgeOutboundAction(clientMessageId: action.clientMessageId)
+                continue
+            }
             let response: TransportResponse
             do {
                 response = try await transport.send(TransportRequest(
@@ -654,6 +743,7 @@ public final class InboxFlow {
                     body: Data(action.payloadJSON.utf8), idempotencyKey: action.idempotencyKey
                 ))
             } catch {
+                if Problem.of(error) == .accessRemoved { failedRead(.accessRemoved) }
                 break
             }
             guard store.isCurrentInstallation(expected) else { break }
@@ -677,7 +767,16 @@ public final class InboxFlow {
                 }
             }
             // Taken: a reading of the list that began before now does not bring its item back.
-            if taken, let itemId = Self.item(of: action) { retireFromReading(itemId) }
+            if taken, let itemId = Self.item(of: action) {
+                retireFromReading(itemId)
+                if action.kind.hasPrefix("tool_approval|"), !resolved.contains(itemId) {
+                    pendingApprovalIDs.remove(itemId)
+                    resolved.insert(itemId)
+                    if let status = approvalStatuses.first(where: { $0.item.id == itemId }) {
+                        recordAck(try? JSONDecoder().decode(DecisionAck.self, from: response.body), for: status.item)
+                    }
+                }
+            }
             _ = try? offline.acknowledgeOutboundAction(clientMessageId: action.clientMessageId)
         }
         queued = ownWaiting(offline).count
@@ -725,8 +824,10 @@ public final class InboxFlow {
     private func act(_ item: InboxItem, kind: String, path: String, body: Body) async -> Problem? {
         // A kind this app was not built with is not answered here, whatever actions it lists.
         guard case .known = item.kind else { return failed(item, .notAllowedHere) }
+        guard isVisible(item) else { return .notAllowedHere }
         // One answer at a time: a second would take over the first's place, and end its showing.
         guard answering == nil else { return failed(item, .busy) }
+        if item.approval != nil, answeredHere().contains(item.id) { return .notAllowedHere }
         answering = item.id
         lastAnswerProblem = nil
         lastAnswerWaits = false
@@ -743,6 +844,8 @@ public final class InboxFlow {
         let payload: Data
         do {
             payload = try await body()
+            guard isVisible(item) else { return .notAllowedHere }
+            if item.approval != nil, answeredHere().contains(item.id) { return .notAllowedHere }
             guard !Task.isCancelled else { return .offline }
             guard !sessionStore.isReplaced else { return failed(item, .notAllowedHere) }
             guard let taken = try? sessionStore.offline() else {
@@ -764,25 +867,29 @@ public final class InboxFlow {
         } catch {
             return failed(item, .unexpected)
         }
-        guard let transport = try? await transportProvider() else {
-            keptToGo(item)
-            return nil
-        }
         do {
-            let response = try await transport.send(TransportRequest(method: "POST", path: path, headers: Self.json, body: payload, idempotencyKey: idempotencyKey))
-            do {
-                if let problem = InstallationProblem.check(response) { throw problem }
-            } catch let problem as Problem {
-                if InstallationProblem.isFinal(problem) { _ = try? offline.acknowledgeOutboundAction(clientMessageId: clientMessageId) }
-                throw problem
+            let transport = try await transportProvider()
+            guard isVisible(item), !sessionStore.isReplaced else {
+                _ = try? offline.acknowledgeOutboundAction(clientMessageId: clientMessageId)
+                return .notAllowedHere
             }
+            let response = try await transport.send(TransportRequest(method: "POST", path: path, headers: Self.json, body: payload, idempotencyKey: idempotencyKey))
+            guard !accessRemoved, !sessionStore.isReplaced else { return .notAllowedHere }
+            if let problem = InstallationProblem.check(response) { throw problem }
             let outcome = try JSONDecoder().decode(DecisionAck.self, from: response.body)
             _ = try? offline.acknowledgeOutboundAction(clientMessageId: clientMessageId)
             done(item, outcome)
         } catch let problem as Problem {
-            if InstallationProblem.isFinal(problem) { return failed(item, problem) }
+            if InstallationProblem.isFinal(problem) {
+                _ = try? offline.acknowledgeOutboundAction(clientMessageId: clientMessageId)
+                return failed(item, problem)
+            }
             keptToGo(item)
         } catch {
+            if Problem.of(error) == .accessRemoved {
+                _ = try? offline.acknowledgeOutboundAction(clientMessageId: clientMessageId)
+                return failed(item, .accessRemoved)
+            }
             // Not sent, or not understood: it waits here, under the same key.
             keptToGo(item)
         }
@@ -826,7 +933,19 @@ public final class InboxFlow {
     }
 
     private func failedRead(_ problem: Problem) {
-        if case .accessRemoved = problem { items = []; nextCursor = nil }
+        if case .accessRemoved = problem {
+            generation += 1
+            accessRemoved = true
+            items = []
+            nextCursor = nil
+            approvalStatuses = []
+            pendingApprovalIDs = []
+            lastBannerReceipt = nil
+            lastOutcome = nil
+            lastAnswerProblem = nil
+            receiptFeed?.clear()
+            remember()
+        }
         if items.isEmpty { phase = .failed(problem) }
     }
 
@@ -856,8 +975,24 @@ public final class InboxFlow {
         )
     }
 
+    private func recordAck(_ ack: DecisionAck?, for item: InboxItem) {
+        guard let ack, NeedDock.acknowledges(ack, item) else {
+            record(item, .unknown)
+            return
+        }
+        switch ack.outcome {
+        case .known(.allowed): record(item, .allowed)
+        case .known(.denied): record(item, .denied)
+        default: record(item, .unknown)
+        }
+    }
+
     /// The answer went through, or waits to: the item is answered on this phone.
     private func done(_ item: InboxItem, _ outcome: DecisionAck?) {
+        if !resolved.contains(item.id) {
+            if lastAnswerWaits { record(item, .pending) }
+            else { recordAck(outcome, for: item) }
+        }
         retireFromReading(item.id)
         items.removeAll { $0.id == item.id }
         lastAnswerProblem = nil
@@ -883,9 +1018,15 @@ public final class InboxFlow {
     }
 
     private func failed(_ itemId: String, _ problem: Problem) {
+        if problem == .accessRemoved { failedRead(problem); return }
+        pendingApprovalIDs.remove(itemId)
+        let pending = approvalStatuses.first { $0.item.id == itemId && $0.result == .pending }
+        if let pending { approvalStatuses.removeAll { $0 == pending } }
         // A bare 404 can mean an older server without this endpoint. Only the
         // API's own missing-item refusal retires the card and its badge.
-        if case .refused("api-not-found", _, 404) = problem, items.contains(where: { $0.id == itemId }) {
+        if case .refused("api-not-found", _, 404) = problem,
+           let item = items.first(where: { $0.id == itemId }) ?? pending?.item {
+            record(item, .unknown)
             items.removeAll { $0.id == itemId }
             remember()
         }

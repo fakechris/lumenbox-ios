@@ -433,8 +433,10 @@ struct NeedsYouScreen: View {
                 more
             }
             .overlay {
-                if let filtered, sifting {
-                    if filtered.flow.items.isEmpty {
+                if flows.contains(where: { !$0.approvalStatuses.isEmpty || $0.queued > 0 }) {
+                    EmptyView()
+                } else if let filtered, sifting {
+                    if filtered.flow.items.filter({ filtered.source.flow.isVisible($0) }).isEmpty {
                         if case .loading = filtered.flow.phase {
                             ProgressView()
                         } else if case .ready = filtered.flow.phase {
@@ -501,6 +503,11 @@ struct NeedsYouScreen: View {
     /// Answers made on this phone that the server has not taken yet, per installation.
     @ViewBuilder
     private var queued: some View {
+        ForEach(sources) { source in
+            if let status = source.flow.approvalStatuses.first {
+                ApprovalReceiptLine(status: status, installation: source.installation.displayName)
+            }
+        }
         ForEach(sources.filter { $0.flow.queued > 0 }) { source in
             Section {
                 Label(L10n.format("%lld answers wait to be sent", source.flow.queued), systemImage: "tray.and.arrow.up")
@@ -556,7 +563,7 @@ struct NeedsYouScreen: View {
                             open: open,
                             opening: NeedsYouOpening.of(entry.item, in: conversations(source)),
                             tap: { tap(entry, in: source) },
-                            installationName: one == nil ? entry.installationName : nil,
+                            installationName: one == nil || entry.item.approval != nil ? entry.installationName : nil,
                             readOnly: source.readOnly,
                             expanded: expanded.contains(entry.id),
                             selection: choosing && InboxBatch.eligible(entry.item) && !source.readOnly
@@ -602,13 +609,14 @@ struct NeedsYouScreen: View {
                 Button("Try again") { Task { await readAgain(filtered) } }
             }
         }
-        ForEach(filtered.flow.items, id: \.id) { item in
+        ForEach(filtered.flow.items.filter { source.flow.isVisible($0) }, id: \.id) { item in
             InboxItemCard(
                 item: item,
                 flow: source.flow,
                 open: open,
                 opening: NeedsYouOpening.of(item, in: conversations(source)),
                 tap: { tap(entry(item, in: source), in: source) },
+                installationName: item.approval == nil ? nil : source.installation.displayName,
                 readOnly: source.readOnly,
                 expanded: expanded.contains(source.id + "/" + item.id),
                 refusal: refusals[source.id + "/" + item.id].map(InboxWords.refusal),
@@ -875,8 +883,12 @@ struct InboxItemCard: View {
                     }
                     Text(item.detail)
                         .foregroundStyle(.primary)
+                    if case .known(let tier)? = item.approval?.tier {
+                        Label(NeedDockView.tierWord(tier), systemImage: "shield.lefthalf.filled")
+                            .font(.caption)
+                    }
                     HStack(spacing: 8) {
-                        if let agent = item.agentName {
+                        if let agent = item.agentName ?? item.agentId {
                             Text(L10n.format("Agent: %@", agent))
                         }
                         if let installationName {
@@ -917,6 +929,9 @@ struct InboxItemBody: View {
         switch item.kind {
         case .known(.approval):
             if let approval = item.approval {
+                if approval.description != item.detail {
+                    Text(approval.description)
+                }
                 if let action = approval.action, action != approval.description {
                     Text(action)
                 }

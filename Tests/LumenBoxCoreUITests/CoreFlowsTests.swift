@@ -130,6 +130,38 @@ final class CoreFlowsTests: XCTestCase {
         capture("composer-options")
     }
 
+    func testApprovalOpensInDock() {
+        let app = launch("approval")
+        let matters = app.tabBars.buttons["Matters"]
+        matters.tap()
+        let title = app.staticTexts["Publish release notes"]
+        XCTAssertTrue(title.waitForExistence(timeout: 10), app.debugDescription)
+        capture("approval-matters")
+        title.tap()
+        let allow = app.buttons["conversation.dock.allow:once"]
+        XCTAssertTrue(allow.waitForExistence(timeout: 10), app.debugDescription)
+        capture("approval-dock")
+    }
+
+    func testRemoteApprovalOverridesStalePage() {
+        let app = launch("remote")
+        let matters = app.tabBars.buttons["Matters"]
+        matters.tap()
+        let title = app.staticTexts["Publish release notes"]
+        XCTAssertTrue(title.waitForExistence(timeout: 10))
+        title.tap()
+        let receipt = app.staticTexts["approval.receipt"]
+        XCTAssertTrue(receipt.waitForExistence(timeout: 10), app.debugDescription)
+        XCTAssertFalse(app.buttons["conversation.dock.allow:once"].exists)
+        capture("approval-dock-receipt")
+        app.navigationBars.buttons.firstMatch.tap()
+        matters.tap()
+        XCTAssertTrue(receipt.waitForExistence(timeout: 10), app.debugDescription)
+        XCTAssertTrue(receipt.label.contains("Refused") && receipt.label.contains("Alex"), receipt.label)
+        XCTAssertFalse(title.exists)
+        capture("approval-remote")
+    }
+
     func testNeedsYouAnswerProducesHandledReceipt() {
         let app = launch()
         app.tabBars.buttons["Matters"].tap()

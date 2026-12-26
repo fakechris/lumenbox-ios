@@ -58,6 +58,8 @@ actor CoreUITransport: StreamingTransport {
     private var opener: Message?
     private var received: Message?
     private var answered = false
+    private var otherDeviceDecided = false
+    private var showsApproval: Bool { ["approval", "remote"].contains(CoreUIFixture.mode ?? "") }
     private var enabled = true
     private var held = true
 
@@ -104,7 +106,7 @@ actor CoreUITransport: StreamingTransport {
                                        scopes: ["chat:write", "agents:read", "work:decide"], createdAt: Self.timestamp, expiresAt: Self.timestamp)
             ))
         case ("GET", Self.root + "/conversations"):
-            return try json(ConversationPage(items: opener == nil ? [] : [conversation]))
+            return try json(ConversationPage(items: opener == nil && !showsApproval ? [] : [conversation]))
         case ("POST", Self.root + "/conversations"):
             let value = try input(StartConversation.self, request)
             guard value.agentId == conversation.agentId, !value.text.isEmpty,
@@ -130,6 +132,7 @@ actor CoreUITransport: StreamingTransport {
                                text: value.text, sentIds: [sent])
             throw URLError(.networkConnectionLost)
         case ("GET", Self.chat + "/messages"):
+            if CoreUIFixture.mode == "remote" { otherDeviceDecided = true }
             if let received { return try json(MessagePage(items: [received])) }
             guard let opener else { return try json(MessagePage(items: [])) }
             let attachment = try JSONDecoder().decode(MessageAttachment.self, from: Data(
@@ -149,6 +152,10 @@ actor CoreUITransport: StreamingTransport {
         case ("GET", Self.attachment + "/content") where request.path == Self.attachmentContent && !request.requiresCredential:
             return TransportResponse(statusCode: 200, body: Self.attachmentBytes)
         case ("GET", Self.root + "/inbox"):
+            if showsApproval {
+                // This replica keeps serving the old page after the other phone decides.
+                return raw(#"{"items":[{"id":"approval:publish","kind":"approval","agentId":"studio-agent","agentName":"Studio Assistant","conversationId":"studio-chat","title":"Publish release notes","detail":"Publish to the public site","decision":true,"actions":["allow","deny"],"stepUpRequired":false,"approval":{"id":"publish","description":"Publish to the public site","tier":"reach","scopes":["once"],"requestedAt":"\#(Self.timestamp)"}}]}"#)
+            }
             return raw(answered ? #"{"items":[]}"# : #"{"items":[{"id":"studio-question","kind":"question","title":"Choose a review day","detail":"Which day works for the studio?","decision":true,"actions":["answer"],"stepUpRequired":false,"question":{"options":["Friday","Monday"]}}]}"#)
         case ("POST", Self.root + "/inbox/studio-question/answer"):
             let value = try input(InboxAnswer.self, request)
@@ -158,6 +165,9 @@ actor CoreUITransport: StreamingTransport {
             answered = true
             return try json(DecisionAck(id: "studio-question", outcome: .known(.answered), at: Self.timestamp))
         case ("GET", Self.root + "/inbox/receipts"):
+            if otherDeviceDecided {
+                return raw(#"{"items":[{"id":"remote","itemId":"approval:publish","kind":"approval","outcome":"denied","at":"\#(Self.timestamp)","by":{"kind":"person","name":"Alex","deviceId":"another-phone"}}],"durableSeq":1,"hasMore":false,"reset":false}"#)
+            }
             let items = answered ? #"{"id":"studio-receipt","itemId":"studio-question","kind":"question","outcome":"answered","at":"\#(Self.timestamp)","by":{"kind":"person","you":true},"title":"Choose a review day","text":"Friday"}"# : ""
             return raw(#"{"items":[\#(items)],"durableSeq":\#(answered ? 1 : 0),"hasMore":false,"reset":false}"#)
         case ("GET", Self.root + "/board"):

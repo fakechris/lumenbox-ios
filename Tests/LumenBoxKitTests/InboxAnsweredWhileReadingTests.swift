@@ -96,11 +96,12 @@ struct InboxAnsweredWhileReadingTests {
         #expect(try count(world) == 2)
         #expect(world.server.paths.count == 3 && world.server.paths.prefix(2) == ["GET /api/v1/inbox", "GET /api/v1/inbox"])
 
-        // A reading that begins after the answer stands as the server says: this one still lists what
-        // was answered, and so it is shown again — it is left out of readings begun before it only.
+        // A newer page can still be stale. Approval acknowledgements are terminal;
+        // questions continue to follow the latest reading.
         await flow.load()
-        #expect(flow.items.map(\.id) == ["approval:a-1", "approval:a-2", "question:q-1"])
-        #expect(try count(world) == 3)
+        let expected = single == .answer ? listed.map(\.id) : left
+        #expect(flow.items.map(\.id) == expected)
+        #expect(try count(world) == expected.count)
     }
 
     @Test("Allowed together while a reading is held: the same — what was allowed does not come back with the page")
