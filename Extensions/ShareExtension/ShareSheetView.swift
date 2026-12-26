@@ -41,6 +41,7 @@ struct ShareSheetView: View {
         .toolbar {
             ToolbarItem(placement: .cancellationAction) {
                 Button("Cancel", role: .cancel) {
+                    model.endImport(.cancelled)
                     model.discardStaged()
                     cancel()
                 }

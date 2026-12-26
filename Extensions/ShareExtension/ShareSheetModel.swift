@@ -1,3 +1,4 @@
+import LumenBoxHealth
 import Foundation
 import LumenBoxAuth
 import LumenBoxContract
@@ -54,6 +55,12 @@ final class ShareSheetModel {
     private var reader: ShareReader?
     /// Put in: what was staged is the queue's now, and is no longer taken back.
     private var putIn = false
+    private var journey: UUID?
+
+    func endImport(_ result: JourneyResult) {
+        Journeys.shared.finish(journey, result)
+        journey = nil
+    }
     private var shareId = UUID().uuidString.lowercased()
     private var outcomes: [ShareReader.Outcome] = []
 
@@ -74,6 +81,7 @@ final class ShareSheetModel {
 
     /// Finds the installations, and reads what was handed over into the chosen one's queue.
     func load() async {
+        if journey == nil { journey = Journeys.shared.begin(.share) }
         discardStaged()
         phase = .reading
         target = nil
@@ -81,12 +89,14 @@ final class ShareSheetModel {
         notices = []
         outcomes = []
         guard let store else {
+            endImport(.unavailable)
             phase = .noInstallation
             return
         }
         _ = store.reloadConnectionsFromDisk()
         installations = store.topLevelNeedsYouProjection().compactMap { store.connection(byId: $0.installationId) }
         guard !installations.isEmpty else {
+            endImport(.unavailable)
             phase = .noInstallation
             return
         }
@@ -96,6 +106,7 @@ final class ShareSheetModel {
             return
         }
         guard let chosen, let connection = store.connection(byId: chosen) else {
+            endImport(.unavailable)
             phase = .noInstallation
             return
         }
@@ -128,8 +139,10 @@ final class ShareSheetModel {
                 case .refused(let notice): notices.append(notice)
                 }
             }
+            if plan.isEmpty { endImport(.invalid) }
             phase = plan.isEmpty ? .nothing : .ready
         } catch {
+            endImport(.other)
             phase = .failed
         }
     }
@@ -140,10 +153,12 @@ final class ShareSheetModel {
         // Nothing that would go — the last of the words taken back — is nothing to put in: said
         // as that, not as a failure.
         guard !plan.isEmpty else {
+            endImport(.invalid)
             phase = .nothing
             return false
         }
         if put() { return true }
+        endImport(.other)
         phase = .failed
         return false
     }
@@ -162,10 +177,11 @@ final class ShareSheetModel {
             let taken = try reader.put(
                 outcomes, shareId: shareId, sourceApp: nil, note: note, target: target,
                 clientMessageId: UUID().uuidString.lowercased(), fileMessageId: UUID().uuidString.lowercased(),
-                sessionID: connection.installationSessionID
+                sessionID: connection.installationSessionID, journeyID: journey
             )
             // Nothing was put in, though asked: not a sending.
             guard taken.record != nil else { return false }
+            journey = nil
             putIn = true
             return true
         } catch {

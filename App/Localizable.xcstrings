@@ -78,13 +78,13 @@
         }
       }
     },
-    "Launch diagnostics": {
+    "Launch and activity diagnostics": {
       "extractionState": "manual",
       "localizations": {
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "启动诊断"
+            "value": "启动和操作诊断"
           }
         }
       }
@@ -133,46 +133,46 @@
         }
       }
     },
-    "Keep launch diagnostics": {
+    "Keep launch and activity diagnostics": {
       "extractionState": "manual",
       "localizations": {
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "保留启动诊断"
+            "value": "保留启动和操作诊断"
           }
         }
       }
     },
-    "Your administrator disabled launch diagnostics.": {
+    "Your administrator disabled launch and activity diagnostics.": {
       "extractionState": "manual",
       "localizations": {
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "管理员已关闭启动诊断。"
+            "value": "管理员已关闭启动和操作诊断。"
           }
         }
       }
     },
-    "Send future launch diagnostics to your organisation": {
+    "Send future launch and activity diagnostics to your organisation": {
       "extractionState": "manual",
       "localizations": {
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "将今后的启动诊断发送给组织"
+            "value": "将今后的启动和操作诊断发送给组织"
           }
         }
       }
     },
-    "Includes build, system version, startup and crash status, and a crash fingerprint. No messages or screenshots.": {
+    "Includes build, system version, startup and crash status, and a crash fingerprint. Also includes outcomes, time ranges and error categories for sign-in, first replies, notifications and sharing. No messages or screenshots.": {
       "extractionState": "manual",
       "localizations": {
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "包含构建版本、系统版本、启动和崩溃状态以及崩溃指纹。不包含消息或截图。"
+            "value": "包含构建版本、系统版本、启动和崩溃状态以及崩溃指纹，以及登录、首次回复、通知和分享的结果、耗时区间和错误类别。不包含消息或截图。"
           }
         }
       }

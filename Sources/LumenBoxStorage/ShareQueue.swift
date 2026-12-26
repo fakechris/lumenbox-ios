@@ -110,6 +110,8 @@ public struct ShareRecord: Codable, Sendable, Equatable {
     public var openedConversationId: String?
     /// Set once the server took it; what is left of the share is only to be taken away.
     public var sentAt: Date?
+    /// Local diagnostic attempt, unrelated to either message id. Never sent with the share.
+    public var journeyID: UUID?
 
     public init(
         id: String,

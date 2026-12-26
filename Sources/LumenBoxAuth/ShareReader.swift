@@ -98,6 +98,7 @@ public struct ShareReader: Sendable {
         clientMessageId: String,
         fileMessageId: String,
         sessionID: UUID?,
+        journeyID: UUID? = nil,
         at: Date = Date(),
         limits: ShareLimits = ShareLimits()
     ) throws -> Intaken {
@@ -120,11 +121,12 @@ public struct ShareReader: Sendable {
                 try locked { try self.queue.discard(shareId) }
                 return Intaken(record: nil, notices: notices + plan.notices)
             }
-            let record = ShareRecord(
+            var record = ShareRecord(
                 id: shareId, target: target, words: plan.words, material: plan.material, files: plan.files,
                 notices: notices + plan.notices, clientMessageId: clientMessageId, fileMessageId: fileMessageId,
                 sessionID: sessionID, at: at
             )
+            record.journeyID = journeyID
             try locked { try self.queue.commit(record) }
             return Intaken(record: record, notices: notices + plan.notices)
         } catch {

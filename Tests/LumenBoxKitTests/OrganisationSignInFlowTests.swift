@@ -2,6 +2,7 @@ import CryptoKit
 import Foundation
 import Testing
 @testable import LumenBoxAuth
+@testable import LumenBoxHealth
 @testable import LumenBoxContract
 @testable import LumenBoxSecurity
 @testable import LumenBoxStorage
@@ -172,10 +173,12 @@ struct OrganisationSignInFlowTests {
     func askedToJoinPage() async throws {
         let world = try World.make()
         defer { world.cleanup() }
+        let fixture = JourneyFixture(world.root)
         world.server.signInStatus = "asked_to_join"
         let browser = agreeingBrowser(world)
         let flow = makeFlow(world: world, webAuth: browser)
 
+        flow.journeys = fixture.store
         flow.address = "org.example.test"
         await flow.submitAddress()
         await flow.signIn(through: World.dingtalk)
@@ -183,6 +186,10 @@ struct OrganisationSignInFlowTests {
         #expect(flow.phase == .askedToJoin(message: "Your request is with the Admins."))
         #expect(browser.openings.count == 1)
         #expect(world.store.topLevelNeedsYouProjection().isEmpty)
+        let waiting = try #require(fixture.next)
+        #expect(waiting.event == .login)
+        #expect(waiting.result == .auth)
+        fixture.store.acknowledge(waiting, accepted: false)
         // Waiting over, the person tries the channels again.
         world.server.signInStatus = "authenticated"
         flow.tryAgain()
@@ -192,6 +199,8 @@ struct OrganisationSignInFlowTests {
             Issue.record("Expected to be signed in, got \(flow.phase)")
             return
         }
+        #expect(fixture.next?.result == .success)
+        #expect(fixture.next?.id != waiting.id)
         #expect(world.store.topLevelNeedsYouProjection().count == 1)
     }
 

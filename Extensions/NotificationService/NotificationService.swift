@@ -1,3 +1,4 @@
+import LumenBoxHealth
 import Foundation
 import CoreFoundation
 import LumenBoxAuth
@@ -29,10 +30,12 @@ public final class NotificationService: UNNotificationServiceExtension {
         fallback.title = WakeNotificationResolver.fallbackTitle
         fallback.body = String(localized: "An item needs your attention")
         let reference = WakeNotificationReference(userInfo: request.content.userInfo)
+        let journey = reference == nil ? nil : Journeys.shared.begin(.notification)
         let completion = NotificationServiceCompletion(
             handler: contentHandler,
             fallback: fallback,
-            onFinished: { isFallback in
+            onFinished: { isFallback, timedOut in
+                Journeys.shared.finish(journey, timedOut ? .timeout : isFallback ? .unavailable : .success)
                 if let reference {
                     wakes.note(connId: reference.connId, outcome: isFallback ? .fallback : .read)
                 }
@@ -68,7 +71,7 @@ public final class NotificationService: UNNotificationServiceExtension {
             return values
         }
         resolutionTask?.cancel()
-        completion?.finishFallback()
+        completion?.finishFallback(timedOut: true)
     }
 
     private static func makeResolver() -> WakeNotificationResolver? {
@@ -172,14 +175,14 @@ private final class NotificationServiceCompletion: @unchecked Sendable {
     /// one was read — it may fall back on an installation that answers, and a read banner may
     /// bear any title, the fallback's included — and so always for the timeout's, or nothing being
     /// reached.
-    private let onFinished: (_ isFallback: Bool) -> Void
+    private let onFinished: (_ isFallback: Bool, _ timedOut: Bool) -> Void
     private var handler: ((UNNotificationContent) -> Void)?
     private var timeout: DispatchWorkItem?
 
     init(
         handler: @escaping (UNNotificationContent) -> Void,
         fallback: UNMutableNotificationContent,
-        onFinished: @escaping (_ isFallback: Bool) -> Void
+        onFinished: @escaping (_ isFallback: Bool, _ timedOut: Bool) -> Void
     ) {
         self.handler = handler
         self.fallback = fallback
@@ -187,7 +190,7 @@ private final class NotificationServiceCompletion: @unchecked Sendable {
     }
 
     func scheduleTimeout() {
-        let timeout = DispatchWorkItem { [weak self] in self?.finishFallback() }
+        let timeout = DispatchWorkItem { [weak self] in self?.finishFallback(timedOut: true) }
         lock.withLock { self.timeout = timeout }
         DispatchQueue.main.asyncAfter(deadline: .now() + 20, execute: timeout)
     }
@@ -220,13 +223,13 @@ private final class NotificationServiceCompletion: @unchecked Sendable {
         return content
     }
 
-    func finishFallback() {
-        finish(fallback, isFallback: true)
+    func finishFallback(timedOut: Bool = false) {
+        finish(fallback, isFallback: true, timedOut: timedOut)
     }
 
     /// Handing the system its banner, once; `isFallback` says whether it is the fallback, for the
     /// ledger (`WakeLedger`) — said by whoever knows, never read off the title.
-    func finish(_ content: UNNotificationContent, isFallback: Bool) {
+    func finish(_ content: UNNotificationContent, isFallback: Bool, timedOut: Bool = false) {
         let completionHandler = lock.withLock { () -> ((UNNotificationContent) -> Void)? in
             guard let completionHandler = self.handler else { return nil }
             self.handler = nil
@@ -235,7 +238,7 @@ private final class NotificationServiceCompletion: @unchecked Sendable {
             return completionHandler
         }
         guard let completionHandler else { return }
-        onFinished(isFallback)
+        onFinished(isFallback, timedOut)
         completionHandler(content)
     }
 }

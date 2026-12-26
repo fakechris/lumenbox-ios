@@ -53,11 +53,15 @@ struct HealthRecord: Codable {
     var session = Session.unknown
     var stackHash: String?
 
-    func payload() -> Data? {
+    var validDimensions: Bool {
         guard version.wholeMatch(of: /[0-9]{1,6}(\.[0-9]{1,6}){0,3}/) != nil,
               build.wholeMatch(of: /[0-9]{1,20}/) != nil, (1...999).contains(osMajor),
-              id.wholeMatch(of: /[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}/) != nil,
-              stackHash == nil || stackHash?.wholeMatch(of: /[0-9a-f]{64}/) != nil else { return nil }
+              id.wholeMatch(of: /[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}/) != nil else { return false }
+        return true
+    }
+
+    func payload() -> Data? {
+        guard validDimensions, stackHash == nil || stackHash?.wholeMatch(of: /[0-9a-f]{64}/) != nil else { return nil }
         var fields: [String: Any] = [
             "schema": 1, "platform": "ios", "id": id, "version": version, "build": build,
             "osMajor": osMajor, "channel": channel.rawValue, "startup": startup.rawValue,
@@ -85,6 +89,26 @@ private final class NoRedirect: NSObject, URLSessionTaskDelegate {
                     newRequest request: URLRequest,
                     completionHandler: @escaping @Sendable (URLRequest?) -> Void) {
         completionHandler(nil)
+    }
+}
+
+extension HealthPolicy.Collector {
+    func session() -> URLSession {
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.httpCookieStorage = nil
+        configuration.urlCredentialStorage = nil
+        configuration.urlCache = nil
+        configuration.timeoutIntervalForResource = 15
+        return URLSession(configuration: configuration, delegate: NoRedirect(), delegateQueue: nil)
+    }
+
+    func request(to url: URL, body: Data) -> URLRequest {
+        var request = URLRequest(url: url)
+        request.httpMethod = "POST"
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        request.setValue("Bearer " + token, forHTTPHeaderField: "Authorization")
+        request.httpBody = body
+        return request
     }
 }
 
@@ -211,12 +235,7 @@ public final class ReleaseHealth {
     }
 
     private func send(to collector: HealthPolicy.Collector) async {
-        let configuration = URLSessionConfiguration.ephemeral
-        configuration.httpCookieStorage = nil
-        configuration.urlCredentialStorage = nil
-        configuration.urlCache = nil
-        configuration.timeoutIntervalForResource = 15
-        let session = URLSession(configuration: configuration, delegate: NoRedirect(), delegateQueue: nil)
+        let session = collector.session()
         defer { session.invalidateAndCancel() }
         while !Task.isCancelled, policy() == .managed(collector),
               let i = journal.history.firstIndex(where: { $0.scope == collector.scope && $0.attempts < 3 }) {
@@ -225,11 +244,7 @@ public final class ReleaseHealth {
                 save()
                 continue
             }
-            var request = URLRequest(url: collector.endpoint)
-            request.httpMethod = "POST"
-            request.setValue("application/json", forHTTPHeaderField: "Content-Type")
-            request.setValue("Bearer " + collector.token, forHTTPHeaderField: "Authorization")
-            request.httpBody = body
+            let request = collector.request(to: collector.endpoint, body: body)
             journal.history[i].attempts += 1
             save()
             guard policy() == .managed(collector) else { return }
