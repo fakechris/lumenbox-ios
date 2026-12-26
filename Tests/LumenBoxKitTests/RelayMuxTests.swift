@@ -101,6 +101,33 @@ struct RelayMuxTests {
         await pair.host.close()
     }
 
+    @Test func sendTraceInsideEncryptedRequest() async throws {
+        let root = URL.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let fixture = JourneyFixture(root)
+        fixture.trace()
+        let requests = Collector<VirtualHttpRequest>()
+        let pair = try makePair(hostHandlers: RelayMux.HostHandlers(onHttpRequest: { request, _ in
+            requests.append(request)
+            return HostHttpResponse(status: 200)
+        }))
+        let transport = RelayMuxTransport(mux: pair.client)
+        for key in ["first", "second"] {
+            fixture.store.submitted(key)
+            let request = TransportRequest(method: "POST", path: "/api/v1/conversations", idempotencyKey: key)
+                .tracingSends(in: fixture.store)
+            _ = try await transport.send(request)
+            _ = try await transport.send(request)
+        }
+        let traces = requests.all.compactMap { $0.headers["x-lumenbox-send-trace"] }
+        try #require(traces.count == 4)
+        #expect(traces[0] == traces[1])
+        #expect(traces[2] == traces[3])
+        #expect(traces[0] != traces[2])
+        await pair.client.close()
+        await pair.host.close()
+    }
+
     /// Two multiplexers wired in memory through a real `Noise_IK` session pair.
     private func makePair(
         hostHandlers: RelayMux.HostHandlers,

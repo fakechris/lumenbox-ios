@@ -127,6 +127,15 @@ use iOS managed app configuration (com.apple.configuration.managed):
 - HealthWriteToken: dedicated, revocable, ingest-only Bearer credential;
   never a Box session token. Treat managed configuration as device-readable.
 
+**Trace future sends on each host** is a separate opt-in, off by default.
+Neither local records nor collector sharing enables it. While enabled, new
+conversations and follow-ups (including shares) carry an authenticated
+`X-LumenBox-Send-Trace: v1:ios:<random UUIDv4 as 32 lowercase hex digits>:<Unix ms>`
+inside HTTPS or the encrypted relay request. The journal retains up to 256
+entries keyed by a digest of the retry key, pruned on access after 15 minutes.
+Disabling tracing or diagnostics clears them. Previously queued sends never
+acquire a new ID on replay. Hosts without tracing can ignore the header.
+
 Only with both settings and the user's separate sharing switch do new launches
 qualify for POST /v1/release-health. Changing destinations or credentials
 invalidates pending delivery. Terminal records are sent on a later launch,

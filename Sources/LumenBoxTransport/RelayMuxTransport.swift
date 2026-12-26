@@ -12,6 +12,9 @@ public struct RelayMuxTransport: APITransport {
 
     public func send(_ request: TransportRequest) async throws -> TransportResponse {
         var headers = request.headers
+        if let trace = request.sendTrace {
+            headers["x-lumenbox-send-trace"] = trace
+        }
         if let idempotencyKey = request.idempotencyKey {
             headers["idempotency-key"] = idempotencyKey
         }

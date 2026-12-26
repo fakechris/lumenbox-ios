@@ -613,6 +613,7 @@ public final class ConversationFlow {
         }
     }
 
+    @ObservationIgnored var journeys = Journeys.shared
     @ObservationIgnored private var firstReply: FirstReply?
 
     func awaitReply(_ reply: FirstReply) {
@@ -1084,6 +1085,7 @@ public final class ConversationFlow {
             state: .sending
         )
         pending.append(message)
+        journeys.submitted(message.id)
         inFlightSendIds.insert(message.id)
         defer {
             inFlightSendIds.remove(message.id)
@@ -1469,7 +1471,7 @@ public final class ConversationFlow {
             let response = try await transport.send(TransportRequest(
                 method: "POST", path: action.path, headers: Self.json,
                 body: Data(action.payloadJSON.utf8), idempotencyKey: action.idempotencyKey
-            ))
+            ).tracingSends(in: journeys))
             guard !sessionStore.isReplaced else { return false }
             // A concurrent history read may already have settled this send.
             guard ownWaiting(offline).contains(where: { $0.clientMessageId == action.clientMessageId }) else { return true }

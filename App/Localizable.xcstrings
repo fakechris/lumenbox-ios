@@ -243,6 +243,39 @@
         }
       }
     },
+    "Trace future sends on each host": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "在各主机上追踪今后发送的消息"
+          }
+        }
+      }
+    },
+    "Each host receives a random ID and submission time with each message. Retries reuse them for up to 15 minutes. No message text is added to diagnostics.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "每次发送时，对应主机会收到随机 ID 和提交时间。重试最多沿用 15 分钟。诊断中不添加消息正文。"
+          }
+        }
+      }
+    },
+    "Launch and activity reports stay on this device. Send tracing is on.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "启动和活动报告仅保存在这台设备上。发送追踪已开启。"
+          }
+        }
+      }
+    },
     "When you turn diagnostics off": {
       "extractionState": "manual",
       "localizations": {
