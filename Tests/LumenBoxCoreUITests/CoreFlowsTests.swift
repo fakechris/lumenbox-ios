@@ -178,7 +178,7 @@ final class CoreFlowsTests: XCTestCase {
         title.tap()
         let first = app.buttons["conversation.turn.first"]
         XCTAssertTrue(app.buttons["conversation.turn.second"].waitForExistence(timeout: 10))
-        if !first.isHittable { app.collectionViews.firstMatch.swipeDown() }
+        app.collectionViews.firstMatch.swipeDown()
         XCTAssertTrue(first.waitForExistence(timeout: 5), app.debugDescription)
         XCTAssertTrue(app.staticTexts["Reading notes"].exists)
         XCTAssertTrue(app.staticTexts["Checking links"].exists)
@@ -217,7 +217,8 @@ final class CoreFlowsTests: XCTestCase {
             let app = launch(mode, chinese: chinese)
             element("roster.agent.studio-agent", in: app).tap()
             let list = app.collectionViews.firstMatch
-            XCTAssertTrue(list.waitForExistence(timeout: 10))
+            XCTAssertTrue(app.buttons["conversation.turn.second"].waitForExistence(timeout: 10))
+            list.swipeDown()
             let first = app.buttons["conversation.turn.first"]
             for _ in 0..<4 where !first.isHittable { list.swipeDown() }
             first.tap()

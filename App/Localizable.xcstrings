@@ -1,17 +1,6 @@
 {
   "sourceLanguage": "en",
   "strings": {
-    "Show this turn’s steps": {
-      "extractionState": "manual",
-      "localizations": {
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "展开本轮过程"
-          }
-        }
-      }
-    },
     "Launch diagnostics": {
       "extractionState": "manual",
       "localizations": {
@@ -1950,6 +1939,17 @@
           "stringUnit": {
             "state": "translated",
             "value": "有可观看的桌面"
+          }
+        }
+      }
+    },
+    "Show this turn’s steps": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "展开本轮过程"
           }
         }
       }
