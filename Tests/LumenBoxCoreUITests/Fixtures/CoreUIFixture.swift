@@ -6,6 +6,7 @@ import LumenBoxPush
 import LumenBoxStorage
 import LumenBoxTransport
 import UserNotifications
+import UIKit
 
 enum CoreUIFixture {
     static let mode = ProcessInfo.processInfo.environment["LUMENBOX_CORE_UI_FIXTURE"]
@@ -16,6 +17,29 @@ enum CoreUIFixture {
 
     @MainActor
     static func model(for mode: String) throws -> AppModel {
+        if mode == "markdown" {
+            // Exercise marked text without depending on the simulator's installed keyboards.
+            _ = NotificationCenter.default.addObserver(forName: UITextView.textDidBeginEditingNotification,
+                                                       object: nil, queue: .main) { note in
+                guard let field = note.object as? UITextView else { return }
+                Task { @MainActor [weak field] in
+                    guard let field, field.isFirstResponder else { return }
+                    if field.text == "你好" {
+                        try await Task.sleep(for: .milliseconds(400))
+                        guard field.isFirstResponder else { return }
+                        field.selectedRange = NSRange(location: field.text.utf16.count, length: 0)
+                        field.setMarkedText("ma", selectedRange: NSRange(location: 2, length: 0))
+                        return
+                    }
+                    for word in ["ni", "nihao", "你好"] {
+                        try await Task.sleep(for: .milliseconds(250))
+                        guard field.isFirstResponder else { return }
+                        field.setMarkedText(word, selectedRange: NSRange(location: word.utf16.count, length: 0))
+                    }
+                    field.unmarkText()
+                }
+            }
+        }
         let directory = URL.applicationSupportDirectory.appendingPathComponent("CoreUIFixture", isDirectory: true)
         if FileManager.default.fileExists(atPath: directory.path) {
             try FileManager.default.removeItem(at: directory)
@@ -55,11 +79,12 @@ actor CoreUITransport: StreamingTransport {
     private static let attachmentBytes = Data("These are the message attachment bytes.".utf8)
     private static let deliverableBytes = Data("Studio delivery is ready for review.".utf8)
 
+    private var typingStream: CoreUIEventStream?
     private var opener: Message?
     private var received: Message?
     private var answered = false
     private var otherDeviceDecided = false
-    private var showsApproval: Bool { ["approval", "remote", "turns", "turns-zh", "turns-en"].contains(CoreUIFixture.mode ?? "") }
+    private var showsApproval: Bool { ["approval", "remote", "markdown", "turns", "turns-zh", "turns-en"].contains(CoreUIFixture.mode ?? "") }
     private var enabled = true
     private var held = true
 
@@ -119,6 +144,9 @@ actor CoreUITransport: StreamingTransport {
                 #"{"conversation":\#(try string(conversation)),"sent":\#(try string(MessageSent(messageId: "studio-opening", clientMessageId: value.clientMessageId, conversationId: conversation.id, acceptedAt: Self.timestamp)))}"#,
                 status: 201
             )
+        case ("POST", Self.chat + "/stop"):
+            await typingStream?.stop()
+            return TransportResponse(statusCode: 204)
         case ("GET", Self.chat):
             return try json(conversation)
         case ("POST", Self.chat + "/messages") where CoreUIFixture.mode == "delivery":
@@ -148,7 +176,7 @@ actor CoreUITransport: StreamingTransport {
             let attachment = try JSONDecoder().decode(MessageAttachment.self, from: Data(
                 #"{"id":"studio-attachment","name":"Session notes.txt","mimeType":"text/plain"}"#.utf8
             ))
-            if CoreUIFixture.mode?.hasPrefix("turns") == true {
+            if CoreUIFixture.mode?.hasPrefix("turns") == true || CoreUIFixture.mode == "markdown" {
                 let draft = switch CoreUIFixture.mode {
                 case "turns-zh": "会议纪要已经整理好了，附件中列出了各项决定的负责人、交付日期和仍需确认的两个问题。请在发布前核对。"
                 case "turns-en": "The meeting notes are ready. The attachment lists the owners, deadlines and two questions to confirm before publishing the final version."
@@ -182,14 +210,14 @@ actor CoreUITransport: StreamingTransport {
         case ("GET", Self.attachment + "/content") where request.path == Self.attachmentContent && !request.requiresCredential:
             return TransportResponse(statusCode: 200, body: Self.attachmentBytes)
         case ("GET", Self.root + "/inbox"):
-            if CoreUIFixture.mode == "turns", answered { return raw(#"{"items":[]}"#) }
+            if ["turns", "markdown"].contains(CoreUIFixture.mode ?? ""), answered { return raw(#"{"items":[]}"#) }
             if ["turns-zh", "turns-en"].contains(CoreUIFixture.mode ?? "") { return raw(#"{"items":[]}"#) }
             if showsApproval {
                 // This replica keeps serving the old page after the other phone decides.
                 return raw(#"{"items":[{"id":"approval:publish","kind":"approval","agentId":"studio-agent","agentName":"Studio Assistant","conversationId":"studio-chat","title":"Publish release notes","detail":"Publish to the public site","decision":true,"actions":["allow","deny"],"stepUpRequired":false,"approval":{"id":"publish","description":"Publish to the public site","tier":"reach","scopes":["once"],"requestedAt":"\#(Self.timestamp)"}}]}"#)
             }
             return raw(answered ? #"{"items":[]}"# : #"{"items":[{"id":"studio-question","kind":"question","title":"Choose a review day","detail":"Which day works for the studio?","decision":true,"actions":["answer"],"stepUpRequired":false,"question":{"options":["Friday","Monday"]}}]}"#)
-        case ("POST", Self.root + "/approvals/publish") where CoreUIFixture.mode == "turns":
+        case ("POST", Self.root + "/approvals/publish") where ["turns", "markdown"].contains(CoreUIFixture.mode ?? ""):
             guard try input(ApprovalDecision.self, request).decision == .allow else {
                 return TransportResponse(statusCode: 400)
             }
@@ -237,6 +265,22 @@ actor CoreUITransport: StreamingTransport {
         case Self.chat + "/stream":
             if CoreUIFixture.mode?.hasPrefix("turns") == true { return CoreUIEventStream([]) }
             if CoreUIFixture.mode == "delivery" { return CoreUIEventStream([]) }
+            if CoreUIFixture.mode == "markdown" {
+                let rows = (1...60).map { "| 文件\($0) | 完成 | \($0) |" }.joined(separator: "\n")
+                let code = (1...60).map { "let item\($0) = \"内容\"" }.joined(separator: "\n")
+                let markdown = "| 文件 | 状态 | 数量 |\n| --- | --- | --- |\n\(rows)\n\n```swift\n\(code)\n```\n\n"
+                func text(_ delta: String) throws -> ServerEvent {
+                    ServerEvent(name: "text", data: try string(
+                        ConversationEvent(kind: .known(.text), text: StreamText(delta: delta, turnId: "studio-turn"))
+                    ))
+                }
+                let stream = try CoreUIEventStream([text(markdown)], repeating: text("好"), onStop: [
+                    text("\n\n本轮已停止"),
+                    ServerEvent(name: "turn", data: #"{"kind":"turn","turn":{"state":"stopped","turnId":"studio-turn"}}"#)
+                ])
+                typingStream = stream
+                return stream
+            }
             let history = CoreUIFixture.mode == "history"
             let words = history ? Array(repeating: "Checking… ", count: 45) : ["I’m checking ", "the studio notes."]
             let events = try words.map { delta in
@@ -297,15 +341,31 @@ private actor CoreUIEventStream: ServerEventStream {
     private var events: [ServerEvent]
     private var closed = false
 
+    private var repeating: ServerEvent?
+    private let onStop: [ServerEvent]
+
     private let paced: Bool
 
-    init(_ events: [ServerEvent], paced: Bool = false) {
+    init(_ events: [ServerEvent], paced: Bool = false, repeating: ServerEvent? = nil, onStop: [ServerEvent] = []) {
         self.paced = paced
         self.events = events
+        self.repeating = repeating
+        self.onStop = onStop
+    }
+
+    func stop() {
+        guard repeating != nil else { return }
+        repeating = nil
+        events += onStop
     }
 
     func next() async throws -> ServerEvent? {
         guard !closed else { return nil }
+        if events.isEmpty, repeating != nil {
+            try await Task.sleep(for: .milliseconds(40))
+            guard !closed else { return nil }
+            if let repeating { return repeating }
+        }
         if !events.isEmpty {
             if paced { try await Task.sleep(for: .seconds(1)) }
             guard !closed else { return nil }

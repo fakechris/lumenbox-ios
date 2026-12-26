@@ -96,7 +96,40 @@ public final class ConversationFlow {
     /// The person's messages the server took that the record does not show yet.
     public private(set) var echoes: [Message] = []
     public private(set) var pending: [Pending] = []
-    public private(set) var live = Live()
+    public private(set) var live = Live() {
+        didSet {
+            if composing, live.running, displayedLive.running, !displayedLive.text.isEmpty,
+               live.text.utf8.count >= 1024, live.text.utf8.count > displayedLive.text.utf8.count,
+               live.turnId == displayedLive.turnId, live.missedWords == displayedLive.missedWords,
+               live.steps == displayedLive.steps {
+                guard liveRefresh == nil else { return }
+                liveRefresh = Task { [weak self] in
+                    do { try await Task.sleep(for: .milliseconds(180)) } catch { return }
+                    self?.publishLive()
+                }
+            } else {
+                publishLive()
+            }
+        }
+    }
+
+    /// Only the view samples long replies during composition. The stream and the
+    /// terminal record always use the complete, ordered text in live.
+    public private(set) var displayedLive = Live()
+    @ObservationIgnored private var composing = false
+    @ObservationIgnored private var liveRefresh: Task<Void, Never>?
+
+    public func setComposing(_ editing: Bool) {
+        composing = editing
+        if !editing { publishLive() }
+    }
+
+    private func publishLive() {
+        liveRefresh?.cancel()
+        liveRefresh = nil
+        displayedLive = live
+    }
+
     /// The stand-ins whose words are known to be incomplete (`Live.missedWords`), for as long as
     /// they stand: the note the live words carried stays with them until the record replaces them.
     public private(set) var incompleteStandIns: Set<String> = []
@@ -884,10 +917,10 @@ public final class ConversationFlow {
             return .readQueued
         case .known(.text):
             guard let text = change.text, isOfTheTurn(text.turnId) else { break }
-            live.turnId = text.turnId ?? live.turnId
+            if let id = text.turnId, live.turnId != id { live.turnId = id }
             live.text += text.delta
             if firstReply?.sawQuestion == true, !text.delta.isEmpty { finishReply(.success) }
-            live.running = true
+            if !live.running { live.running = true }
         case .known(.step):
             guard let step = change.step, isOfTheTurn(step.turnId) else { break }
             live.turnId = step.turnId ?? live.turnId
