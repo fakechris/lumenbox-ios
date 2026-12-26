@@ -170,6 +170,73 @@ final class CoreFlowsTests: XCTestCase {
         capture("approval-dock")
     }
 
+    func testTurnDisclosureKeepsFilesErrorsAndApproval() {
+        let app = launch("turns")
+        app.tabBars.buttons["Matters"].tap()
+        let title = app.staticTexts["Publish release notes"]
+        XCTAssertTrue(title.waitForExistence(timeout: 10))
+        title.tap()
+        let first = app.buttons["conversation.turn.first"]
+        XCTAssertTrue(app.buttons["conversation.turn.second"].waitForExistence(timeout: 10))
+        if !first.isHittable { app.collectionViews.firstMatch.swipeDown() }
+        XCTAssertTrue(first.waitForExistence(timeout: 5), app.debugDescription)
+        XCTAssertTrue(app.staticTexts["Reading notes"].exists)
+        XCTAssertTrue(app.staticTexts["Checking links"].exists)
+        app.buttons.matching(NSPredicate(format: "value == %@", "Reading notes")).firstMatch.tap()
+        XCTAssertTrue(app.buttons["Hide the steps"].exists)
+        capture("turns-before")
+        first.tap()
+        XCTAssertEqual(first.label, "Show this turn’s steps")
+        XCTAssertFalse(app.staticTexts["Reading notes"].exists)
+        XCTAssertFalse(app.staticTexts["Checking links"].exists)
+        XCTAssertTrue(app.staticTexts["Retrying upload"].exists)
+        XCTAssertTrue(app.staticTexts["Upload failed"].exists)
+        XCTAssertTrue(app.staticTexts["Draft ready."].exists)
+        XCTAssertEqual(app.buttons["conversation.turn.second"].label, "Hide this turn’s steps")
+        capture("turns-folded")
+        let y = first.frame.minY
+        first.tap()
+        XCTAssertEqual(first.label, "Hide this turn’s steps")
+        XCTAssertEqual(first.frame.minY, y, accuracy: 5)
+        XCTAssertTrue(app.buttons["Hide the steps"].exists)
+        capture("turns-restored")
+        first.tap()
+        app.buttons["conversation.dock.allow:once"].tap()
+        XCTAssertTrue(app.buttons["conversation.dock.allow:once"].waitForNonExistence(timeout: 5))
+        XCTAssertTrue(app.staticTexts["approval.receipt"].label.contains("Allowed"))
+        XCTAssertEqual(first.label, "Show this turn’s steps")
+        capture("turns-allowed")
+        app.buttons["conversation.file.studio-attachment"].tap()
+        XCTAssertTrue(app.staticTexts["Session notes.txt"].waitForExistence(timeout: 10))
+        capture("turns-preview")
+    }
+
+    func testLongRepliesStayClearOfBackToBottom() {
+        for chinese in [false, true] {
+            let mode = chinese ? "turns-zh" : "turns-en"
+            let app = launch(mode, chinese: chinese)
+            element("roster.agent.studio-agent", in: app).tap()
+            let list = app.collectionViews.firstMatch
+            XCTAssertTrue(list.waitForExistence(timeout: 10))
+            let first = app.buttons["conversation.turn.first"]
+            for _ in 0..<4 where !first.isHittable { list.swipeDown() }
+            first.tap()
+            XCTAssertEqual(first.label, chinese ? "展开本轮过程" : "Show this turn’s steps")
+            let jump = app.buttons[chinese ? "回到最新" : "Back to bottom"]
+            XCTAssertTrue(jump.waitForExistence(timeout: 5), app.debugDescription)
+            let reply = app.staticTexts.matching(NSPredicate(
+                format: "label BEGINSWITH %@", chinese ? "会议纪要" : "The meeting notes"
+            )).firstMatch
+            XCTAssertTrue(reply.exists)
+            XCTAssertGreaterThan(reply.frame.height, 40)
+            XCTAssertLessThanOrEqual(list.frame.maxY, jump.frame.minY + 1)
+            capture(mode)
+            jump.tap()
+            XCTAssertTrue(jump.waitForNonExistence(timeout: 5))
+            app.terminate()
+        }
+    }
+
     func testRemoteApprovalOverridesStalePage() {
         let app = launch("remote")
         let matters = app.tabBars.buttons["Matters"]
@@ -292,6 +359,9 @@ final class CoreFlowsTests: XCTestCase {
     private func launch(_ mode: String = "studio", chinese: Bool = false) -> XCUIApplication {
         let app = XCUIApplication()
         app.launchArguments += ["-AppleLanguages", chinese ? "(zh-Hans)" : "(en)", "-AppleLocale", chinese ? "zh_CN" : "en_US"]
+        if mode == "turns-zh" {
+            app.launchArguments += ["-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityM"]
+        }
         app.launchEnvironment["LUMENBOX_CORE_UI_FIXTURE"] = mode
         app.launch()
         let allow = springboard.alerts.buttons["Allow"]
