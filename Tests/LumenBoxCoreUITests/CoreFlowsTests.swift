@@ -45,6 +45,36 @@ final class CoreFlowsTests: XCTestCase {
         capture("05-message-attachment")
     }
 
+    func testCheckDeliveryAndEditRefusal() {
+        let app = launch("delivery")
+        element("roster.agent.studio-agent", in: app).tap()
+        let start = element("startConversation.input", in: app)
+        start.tap()
+        start.typeText("Start")
+        app.buttons["startConversation.send"].tap()
+        let input = element("conversation.input", in: app)
+        XCTAssertTrue(input.waitForExistence(timeout: 10))
+        input.tap()
+        input.typeText("Review my notes")
+        app.buttons["Send"].tap()
+        let check = app.buttons["Check delivery"]
+        XCTAssertTrue(check.waitForExistence(timeout: 5))
+        capture("confirming")
+        check.tap()
+        XCTAssertTrue(check.waitForNonExistence(timeout: 5))
+        XCTAssertEqual(app.staticTexts.matching(identifier: "Review my notes").count, 1)
+        capture("confirmed")
+        input.tap()
+        input.typeText("Please publish")
+        app.buttons["Send"].tap()
+        let edit = app.buttons["Put the words back"]
+        XCTAssertTrue(edit.waitForExistence(timeout: 5))
+        capture("refused")
+        edit.tap()
+        XCTAssertEqual(input.value as? String, "Please publish")
+        capture("editing")
+    }
+
     func testReviewResumeAndPauseAutomation() {
         let app = launch()
         app.tabBars.buttons["Matters"].tap()

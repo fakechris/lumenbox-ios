@@ -904,6 +904,7 @@ struct ConversationScreen: View {
             }
             HStack(alignment: .bottom) {
                 TextField("Message", text: $drafting, axis: .vertical)
+                    .accessibilityIdentifier("conversation.input")
                     .textFieldStyle(.roundedBorder)
                     .focused($composing)
                     .disabled(!flow.canWrite)
@@ -997,7 +998,6 @@ struct ConversationScreen: View {
             // Keep newer user edits intact; if the composer is still untouched, restore the whole
             // failed message, otherwise PendingView lets the user restore both text and attachments.
             if let failure {
-                problem = failure
                 // A refusal for good is kept with the message, in the list, until the person takes
                 // its words back or lets it go (`INV-2993`): not put back here too, or the words
                 // would be in two places and the kept one outlive the sending. Any other failure
@@ -1007,6 +1007,7 @@ struct ConversationScreen: View {
                 case .refused, .stepUpRejected: refusedForGood = true
                 default: break
                 }
+                if !refusedForGood { problem = failure }
                 if !refusedForGood, drafting.isEmpty, attachments.isEmpty {
                     drafting = words
                     attachments = sentAttachments
@@ -1742,8 +1743,8 @@ struct QuestionView: View {
     }
 }
 
-/// What the person sent from here that the server has not taken, by how it stands (`INV-2993`):
-/// on its way; saved on this phone and waiting for the line; or refused for good, its words the
+/// A message whose delivery is not confirmed, by how it stands (`INV-2993`):
+/// on its way; saved here until confirmed; or refused for good, its words the
 /// person's to take back or to let go of.
 struct PendingView: View {
     let pending: ConversationFlow.Pending
@@ -1757,6 +1758,7 @@ struct PendingView: View {
             if !pending.text.isEmpty {
                 Text(pending.text)
                     .foregroundStyle(.secondary)
+                    .frame(maxWidth: .infinity, alignment: .trailing)
             }
             ForEach(pending.attachments) { file in
                 Label(file.name, systemImage: "paperclip")
@@ -1769,14 +1771,19 @@ struct PendingView: View {
                     .controlSize(.small)
             case .queued:
                 HStack {
-                    // Not with the server yet: saved here, and nothing else says when it will go.
-                    Text("Saved on this phone. It goes when the connection is back.")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
+                    Group {
+                        if pending.checkOnly {
+                            Text("Delivery uncertain. Too late to retry safely.")
+                        } else {
+                            Text("Confirming delivery. Saved on this phone.")
+                        }
+                    }
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
                     Spacer()
-                    // Not delivered yet, so this asks the line, not the agent (`INV-2667`).
-                    Button("Try again") { Task { await flow.flush() } }
+                    Button("Check delivery") { Task { await flow.flush() } }
                         .font(.caption)
+                        .buttonStyle(.borderless)
                 }
             case .failed(let problem):
                 problem.message

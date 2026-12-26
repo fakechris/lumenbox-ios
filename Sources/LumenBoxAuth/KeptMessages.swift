@@ -49,6 +49,8 @@ struct KeptMessage: Codable, Equatable {
     let atEpochMillis: Int64
     /// Once the server refused it for good. From then on it is not in the queue.
     var refusal: Refusal?
+    /// Set before the first POST. Nil on records from older clients.
+    var attemptedAt: Date?
 }
 
 /// Where `KeptMessage`s are: sealed rows of the installation's own store, one by `clientMessageId`.

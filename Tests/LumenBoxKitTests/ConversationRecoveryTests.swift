@@ -119,6 +119,85 @@ struct ConversationRecoveryTests {
 
     // MARK: - Still waiting
 
+    @Test("A receipt for a different conversation or client cannot retire a queued message")
+    func mismatchedReceipt() async throws {
+        let world = try makeWorld()
+        defer { try? FileManager.default.removeItem(at: world.root) }
+        let flow = makeFlow(world)
+        world.server.nextMessageReceipt = MessageSent(messageId: "other", clientMessageId: "other", conversationId: "c-1", acceptedAt: "")
+        await flow.send("Review")
+        let client = try #require(flow.pending.first?.id)
+        world.server.nextMessageReceipt = MessageSent(messageId: "other", clientMessageId: client, conversationId: "c-2", acceptedAt: "")
+        await flow.flush()
+        #expect(flow.echoes.isEmpty)
+        #expect(flow.queued == 1)
+        await flow.flush()
+        #expect(flow.pending.isEmpty)
+        #expect(flow.echoes.count == 1)
+        #expect(world.server.answers("POST", messagesPath).map(\.idempotencyKey) == [client, client, client])
+    }
+
+    @Test("A lost reply reconciles against the host sent id after restart without another POST")
+    func lostReply() async throws {
+        let world = try makeWorld()
+        defer { try? FileManager.default.removeItem(at: world.root) }
+        #expect(ConversationFlow.recordId(person: "person", conversation: "c-1", client: "msg_test")
+            == "v1-fc09a1b8e752e3c3eefe68fcaee5d08b3195bca6")
+        world.server.nextSendError = URLError(.networkConnectionLost)
+        let file = upload("file")
+        await makeFlow(world).send("Review", attachmentIds: [file.id], uploads: [file])
+        let again = makeFlow(world)
+        let waiting = try #require(again.pending.first)
+        #expect(waiting.attachments == [file])
+        let id = ConversationFlow.recordId(person: "person", conversation: "c-1", client: waiting.id)
+        world.server.messages["c-1"] = [message("row", "Review", kind: .person, sentIds: [id])]
+        await again.load()
+        await again.flush()
+        #expect(world.server.answers("POST", messagesPath).count == 1)
+        #expect(again.pending.isEmpty && again.echoes.isEmpty)
+        #expect(again.messages.map(\.id) == ["row"])
+        #expect(makeFlow(world).pending.isEmpty)
+    }
+
+    @Test("A late receipt during retry replaces the pending bubble; same words from another person do not")
+    func lateReceipt() async throws {
+        let world = try makeWorld()
+        defer { try? FileManager.default.removeItem(at: world.root) }
+        let flow = makeFlow(world)
+        world.server.nextSendError = URLError(.timedOut)
+        await flow.send("Review")
+        let client = try #require(flow.pending.first?.id)
+        let other = ConversationFlow.recordId(person: "other", conversation: "c-1", client: client)
+        world.server.messages["c-1"] = [message("other", "Review", kind: .person, sentIds: [other])]
+        let gate = ChatGate()
+        world.server.holdNextAnswer = gate
+        let retry = Task { await flow.flush() }
+        await gate.waitUntilArrived()
+        let sent = ConversationFlow.recordId(person: "person", conversation: "c-1", client: client)
+        world.server.messages["c-1"]?.append(message("mine", "Review", kind: .person, sentIds: [sent]))
+        try await flow.refreshNewest()
+        #expect(flow.pending.isEmpty)
+        await gate.release()
+        await retry.value
+        #expect(flow.messages.map(\.id) == ["other", "mine"])
+        #expect(flow.echoes.isEmpty)
+        #expect(world.server.answers("POST", messagesPath).map(\.idempotencyKey) == [client, client])
+    }
+
+    @Test("A lost reply past the replay window is checked but never replayed or allowed to block later sends")
+    func checkOnly() async throws {
+        let world = try makeWorld()
+        defer { try? FileManager.default.removeItem(at: world.root) }
+        world.server.nextSendError = URLError(.networkConnectionLost)
+        await makeFlow(world).send("Review")
+        let flow = makeFlow(world, now: { whenSent.addingTimeInterval(86_401) })
+        await flow.load()
+        #expect(flow.pending.first?.checkOnly == true)
+        await flow.send("Next")
+        #expect(try world.server.answers("POST", messagesPath).map { try sent($0).text } == ["Review", "Next"])
+        #expect(flow.pending.map(\.text) == ["Review"])
+    }
+
     @Test("After a relaunch with no line, what was sent is where it was sent, with its files, still waiting")
     func foundWaiting() async throws {
         let world = try makeWorld()
@@ -541,7 +620,7 @@ struct ConversationRecoveryTests {
         #expect(try offline(world).pendingOutboundActions().count == 1)
     }
 
-    @Test("A refusal written down while its message is still in the queue is not the end: the message waits, and the server says so again")
+    @Test("A durable refusal stops replay even if the app died before deleting the queue row")
     func aRefusalWrittenBeforeTheQueueLetGo() async throws {
         let world = try makeWorld()
         defer { try? FileManager.default.removeItem(at: world.root) }
@@ -561,8 +640,10 @@ struct ConversationRecoveryTests {
         world.server.refusalForAnswers = (409, "model-not-configured")
         let relaunched = makeFlow(world)
         #expect(relaunched.pending.map(\.text) == ["Ship it?"], "not let go of as taken")
-        #expect(relaunched.pending.map(\.state) == [.queued], "the queue's word stands: it waits")
+        #expect(relaunched.pending.map(\.state) == [.failed(modelNotConfigured)])
+        let attempts = world.server.answers("POST", messagesPath).count
         await relaunched.load()
+        #expect(world.server.answers("POST", messagesPath).count == attempts)
         #expect(relaunched.pending.map(\.state) == [.failed(modelNotConfigured)])
         #expect(try offline(world).pendingOutboundActions().isEmpty)
     }

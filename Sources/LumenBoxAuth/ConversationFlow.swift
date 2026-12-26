@@ -1,3 +1,4 @@
+import CryptoKit
 import Foundation
 import LumenBoxContract
 import LumenBoxStorage
@@ -45,7 +46,7 @@ public final class ConversationFlow {
     public struct Pending: Identifiable, Equatable, Sendable {
         public enum State: Equatable, Sendable {
             case sending
-            /// Kept here, to go when the line is back.
+            /// Kept here until delivery is confirmed.
             case queued
             case failed(InstallationProblem)
         }
@@ -60,6 +61,7 @@ public final class ConversationFlow {
         public let attachments: [Upload]
         public let at: Date
         public var state: State
+        public var checkOnly = false
     }
 
     /// The turn under way: the agent's words as they come, and the steps it says it is taking.
@@ -274,7 +276,7 @@ public final class ConversationFlow {
                 attachmentIds: body?.attachmentIds ?? [],
                 attachments: kept?.files ?? [],
                 at: Date(timeIntervalSince1970: Double(action.enqueuedAtEpochMillis) / 1_000),
-                state: .queued
+                state: kept?.refusal.map { .failed($0.problem) } ?? .queued
             ))
             seen.insert(action.clientMessageId)
         }
@@ -502,6 +504,7 @@ public final class ConversationFlow {
             hasOlder = page.nextCursor != nil
             loadedOlder = true
             remember()
+            if !pending.isEmpty, let offline = try? sessionStore.offline() { reconcile(in: offline) }
         } catch {
             guard asked == generation else { return }
             let problem = InstallationProblem.of(error)
@@ -597,6 +600,9 @@ public final class ConversationFlow {
             incompleteStandIns.formIntersection(Set(messages.map(\.id)))
         }
         remember()
+        if !pending.isEmpty, let offline = try? sessionStore.offline() {
+            reconcile(in: offline)
+        }
     }
 
     private func clearForAccessRemoved() {
@@ -1033,6 +1039,7 @@ public final class ConversationFlow {
     public func letGo(of id: String) -> Bool {
         guard case .failed? = pending.first(where: { $0.id == id })?.state else { return false }
         guard let offline = try? sessionStore.offline(),
+              acknowledgeHead(id, in: offline),
               (try? KeptMessages.letGo(clientMessageId: id, in: offline)) != nil else {
             lastProblem = .unexpected
             return false
@@ -1246,19 +1253,95 @@ public final class ConversationFlow {
             return true
         }
         var askedOf: String?
+        var checkedRecord = false
+        var checkOnly = Set<String>()
         while true {
             let waiting = ownWaiting(offline)
             queued = waiting.count
-            guard let next = waiting.first else { return false }
+            guard let next = waiting.first(where: { !checkOnly.contains($0.clientMessageId) }) else { return false }
             // Asked of in this pass and still first: it did not go, whatever said to go on. It is
             // not asked of again here — that would ask the server without end; the next pass will.
             if next.clientMessageId == askedOf { return true }
             askedOf = next.clientMessageId
+            if let refused = Self.keptFor(next.clientMessageId, in: offline, conversationId: conversationId)?.refusal {
+                guard acknowledgeHead(next.clientMessageId, in: offline) else { return true }
+                set(next.clientMessageId, .failed(refused.problem))
+                continue
+            }
+            if pending.first(where: { $0.id == next.clientMessageId })?.state != .sending {
+                do {
+                    if !checkedRecord {
+                        try await checkRecord(over: transport, offline: offline)
+                        checkedRecord = true
+                    }
+                } catch {
+                    if InstallationProblem.of(error) == .accessRemoved { clearForAccessRemoved() }
+                    return true
+                }
+                guard !sessionStore.isReplaced, !Task.isCancelled else { return true }
+                guard ownWaiting(offline).contains(where: { $0.clientMessageId == next.clientMessageId }) else { continue }
+                // Once outside v1's replay window keep checking, without blocking new messages.
+                if let first = Self.keptFor(next.clientMessageId, in: offline, conversationId: conversationId)?.attemptedAt,
+                   !(0..<86_400).contains(now().timeIntervalSince(first)) {
+                    checkOnly.insert(next.clientMessageId)
+                    if let i = pending.firstIndex(where: { $0.id == next.clientMessageId }) {
+                        pending[i].checkOnly = true
+                    }
+                    continue
+                }
+            }
+            guard !sessionStore.isReplaced else { return true }
             let keepGoing = await sendOne(next, over: transport, offline: offline)
             if !keepGoing {
                 for action in ownWaiting(offline) { set(action.clientMessageId, .queued) }
                 return true
             }
+        }
+    }
+
+    private var recordPersonId: String?
+
+    private func checkRecord(over transport: any APITransport, offline: ConnectionOfflineStore) async throws {
+        if recordPersonId == nil {
+            if let me = try? offline.value(Me.self, table: "identity", key: "me") {
+                recordPersonId = me.id
+            } else {
+                let data = try await get("/api/v1/me", over: transport)
+                recordPersonId = try JSONDecoder().decode(Me.self, from: data).id
+            }
+        }
+        guard !sessionStore.isReplaced, !Task.isCancelled else { return }
+        reconcile(in: offline)
+        guard !ownWaiting(offline).isEmpty else { return }
+        newestReadSeq += 1
+        let ticket = newestReadSeq
+        let data = try await get("\(Self.messagesPath(conversationId))?limit=50", over: transport)
+        guard !sessionStore.isReplaced, ticket > committedNewestSeq else { return }
+        let page = try JSONDecoder().decode(MessagePage.self, from: data)
+        committedNewestSeq = ticket
+        merge(page, preserveExistingCursor: loadedOlder)
+    }
+
+    // v1 chat.once names the message from these four fields. The transcript has that
+    // sent id, not the client id; identical words, even from this phone, are not proof.
+    static func recordId(person: String, conversation: String, client: String) -> String {
+        let key = "message\n\(person)\n\(conversation)\n\(client)"
+        return "v1-" + SHA256.hash(data: Data(key.utf8)).prefix(20).map { String(format: "%02x", $0) }.joined()
+    }
+
+    private func reconcile(in offline: ConnectionOfflineStore) {
+        guard !sessionStore.isReplaced,
+              let person = recordPersonId ?? (try? offline.value(Me.self, table: "identity", key: "me"))?.id else { return }
+        let ids = Set(messages.filter { $0.conversationId == conversationId && $0.kind == .known(.person) }
+            .flatMap { ($0.sentIds ?? []) + [$0.id] })
+        for action in ownWaiting(offline) {
+            let client = action.clientMessageId
+            let sent = Self.recordId(person: person, conversation: conversationId, client: client)
+            guard ids.contains(sent), acknowledgeHead(client, in: offline) else { continue }
+            rememberSent([sent, client])
+            pending.removeAll { $0.id == client }
+            try? KeptMessages.letGo(clientMessageId: client, in: offline)
+            queued = ownWaiting(offline).count
         }
     }
 
@@ -1278,11 +1361,20 @@ public final class ConversationFlow {
     /// or `false` on a transient failure or failed queue acknowledgement so FIFO ordering is preserved.
     private func sendOne(_ action: PendingOutboundAction, over transport: any APITransport, offline: ConnectionOfflineStore) async -> Bool {
         queued = ownWaiting(offline).count
+        var firstAttempt: KeptMessage?
         do {
+            if var kept = Self.keptFor(action.clientMessageId, in: offline, conversationId: conversationId), kept.attemptedAt == nil {
+                firstAttempt = kept
+                kept.attemptedAt = now()
+                try KeptMessages.keep(kept, clientMessageId: action.clientMessageId, in: offline)
+            }
             let response = try await transport.send(TransportRequest(
                 method: "POST", path: action.path, headers: Self.json,
                 body: Data(action.payloadJSON.utf8), idempotencyKey: action.idempotencyKey
             ))
+            guard !sessionStore.isReplaced else { return false }
+            // A concurrent history read may already have settled this send.
+            guard ownWaiting(offline).contains(where: { $0.clientMessageId == action.clientMessageId }) else { return true }
             if let problem = InstallationProblem.check(response) {
                 if InstallationProblem.isFinal(problem) {
                     if case .accessRemoved = problem {
@@ -1292,8 +1384,7 @@ public final class ConversationFlow {
                         return false
                     }
                     // The refusal goes down while the message is still in the queue, and only then
-                    // does the message leave it (`refuse`). Either write failing, the message stays
-                    // as waiting — to be refused again — and is never taken for taken.
+                    // does the message leave it (`refuse`).
                     guard refuse(action, problem, in: offline) else {
                         set(action.clientMessageId, .queued)
                         lastProblem = .unexpected
@@ -1313,6 +1404,8 @@ public final class ConversationFlow {
                 }
             }
             let sent = try JSONDecoder().decode(MessageSent.self, from: response.body)
+            guard sent.clientMessageId == action.clientMessageId, sent.conversationId == conversationId,
+                  !sent.messageId.isEmpty else { return false }
             guard acknowledgeHead(action.clientMessageId, in: offline) else {
                 // Local DELETE failed: stall the drain and keep the same idempotency key for a
                 // later retry instead of spinning on the same head row.
@@ -1333,6 +1426,10 @@ public final class ConversationFlow {
                 queued = ownWaiting(offline).count
                 return false
             }
+            if (error as? URLError)?.code == .notConnectedToInternet, let firstAttempt,
+               !sessionStore.isReplaced, ownWaiting(offline).contains(where: { $0.clientMessageId == action.clientMessageId }) {
+                try? KeptMessages.keep(firstAttempt, clientMessageId: action.clientMessageId, in: offline)
+            }
             // Not sent, or not understood: it waits here, under the same key.
             set(action.clientMessageId, .queued)
             return false
@@ -1344,9 +1441,7 @@ public final class ConversationFlow {
     /// (`INV-2993`) — and then out of the queue.
     ///
     /// In that order. The record is written while the queue still has the message, so there is
-    /// never a moment with neither: stopped in between, what is found again is a message still
-    /// waiting, which the server refuses again — never one taken for taken. Returns false when
-    /// either write failed, and then nothing more is done: the message stays, as waiting.
+    /// never a moment with neither. If interrupted, the recorded refusal suppresses replay.
     private func refuse(_ action: PendingOutboundAction, _ problem: InstallationProblem, in offline: ConnectionOfflineStore) -> Bool {
         let body = try? JSONDecoder().decode(SendMessage.self, from: Data(action.payloadJSON.utf8))
         do {
@@ -1413,6 +1508,7 @@ public final class ConversationFlow {
 
     private func set(_ id: String, _ state: Pending.State) {
         guard let index = pending.firstIndex(where: { $0.id == id }) else { return }
+        if case .failed = pending[index].state, state == .queued { return }
         pending[index].state = state
     }
 
