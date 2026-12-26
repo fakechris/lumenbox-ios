@@ -347,7 +347,7 @@ public final class ShareOutboxFlow: @unchecked Sendable {
         let response = try await transport.send(TransportRequest(
             method: "POST", path: path, headers: ["content-type": "application/json", "accept": "application/json"],
             body: try JSONEncoder().encode(body), idempotencyKey: key
-        ))
+        ).tracingSends(in: journeys))
         if let problem = InstallationProblem.check(response) { throw problem }
         return try JSONDecoder().decode(Answer.self, from: response.body)
     }

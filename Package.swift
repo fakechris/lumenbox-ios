@@ -39,7 +39,7 @@ let package = Package(
         ),
         .target(
             name: "LumenBoxTransport",
-            dependencies: ["LumenBoxContract", "LumenBoxRelay", "LumenBoxStorage"]
+            dependencies: ["LumenBoxContract", "LumenBoxRelay", "LumenBoxStorage", "LumenBoxHealth"]
         ),
         .target(
             name: "LumenBoxPush",

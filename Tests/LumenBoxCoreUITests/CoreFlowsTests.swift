@@ -129,7 +129,7 @@ final class CoreFlowsTests: XCTestCase {
         input.typeText("Review my notes")
         app.buttons["Send"].tap()
         let check = app.buttons["Check delivery"]
-        XCTAssertTrue(check.waitForExistence(timeout: 5))
+        revealDeliveryAction(check, in: app)
         capture("confirming")
         check.tap()
         XCTAssertTrue(check.waitForNonExistence(timeout: 5))
@@ -139,13 +139,21 @@ final class CoreFlowsTests: XCTestCase {
         input.typeText("Please publish")
         app.buttons["Send"].tap()
         let edit = app.buttons["Put the words back"]
-        XCTAssertTrue(edit.waitForExistence(timeout: 5))
+        revealDeliveryAction(edit, in: app)
         capture("refused")
-        if !edit.isHittable { app.collectionViews.firstMatch.swipeUp() }
-        XCTAssertTrue(edit.wait(for: \.isHittable, toEqual: true, timeout: 5))
         edit.tap()
         XCTAssertEqual(input.value as? String, "Please publish")
         capture("editing")
+    }
+
+    private func revealDeliveryAction(_ action: XCUIElement, in app: XCUIApplication) {
+        // A single swipe can leave the action behind the composer on compact phones.
+        if !action.waitForExistence(timeout: 5) || !action.isHittable {
+            let latest = app.buttons["Back to bottom"]
+            if latest.wait(for: \.isHittable, toEqual: true, timeout: 5) { latest.tap() }
+            XCTAssertTrue(action.waitForExistence(timeout: 5))
+        }
+        XCTAssertTrue(action.wait(for: \.isHittable, toEqual: true, timeout: 5), app.debugDescription)
     }
 
     func testReviewResumeAndPauseAutomation() {

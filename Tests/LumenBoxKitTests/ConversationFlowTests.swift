@@ -650,6 +650,9 @@ struct ConversationFlowTests {
         await flow.load()
         world.server.down = true
 
+        let fixture = JourneyFixture(world.root)
+        fixture.trace()
+        flow.journeys = fixture.store
         let kept = await flow.send("Ship it?")
         #expect(kept == nil, "kept to go: nothing for the person to do")
         #expect(flow.pending.map(\.state) == [.queued])
@@ -662,14 +665,27 @@ struct ConversationFlowTests {
         #expect(waiting.clientMessageId == flow.pending[0].id)
         #expect(try JSONDecoder().decode(SendMessage.self, from: Data(waiting.payloadJSON.utf8)).text == "Ship it?")
 
+        let trace = try #require(fixture.store.sendTrace(for: waiting.idempotencyKey))
         // A relaunch: nothing in memory but the queue.
         world.server.down = false
         let relaunched = makeFlow(world)
+        relaunched.journeys = fixture.store
         await relaunched.load()
         #expect(relaunched.pending.isEmpty)
         #expect(relaunched.echoes.map(\.text) == ["Ship it?"], "the queued words, shown as the record will show them")
         let post = try #require(world.server.answers("POST", messagesPath).last)
         #expect(post.idempotencyKey == waiting.idempotencyKey)
+        let https = DirectHTTPSTransport(baseURL: URL(string: "https://org.example")!, connectionId: "org-acme",
+                                         store: world.store, initialAccessToken: "test")
+        let wire = try https.urlRequest(for: post)
+        #expect(wire.value(forHTTPHeaderField: "X-LumenBox-Send-Trace") == trace)
+        #expect(wire.value(forHTTPHeaderField: "Authorization") == "Bearer test")
+        #expect(wire.value(forHTTPHeaderField: "Idempotency-Key") == waiting.idempotencyKey)
+        #expect(wire.httpBody == Data(waiting.payloadJSON.utf8))
+        let plain = DirectHTTPSTransport(baseURL: URL(string: "https://org.example")!, connectionId: "org-acme", store: world.store)
+        #expect(try plain.urlRequest(for: post).value(forHTTPHeaderField: "X-LumenBox-Send-Trace") == nil)
+        fixture.trace(false)
+        #expect(try https.urlRequest(for: post).value(forHTTPHeaderField: "X-LumenBox-Send-Trace") == nil)
         #expect(try offline(world).pendingOutboundActions().isEmpty)
         #expect(relaunched.queued == 0)
         #expect(world.server.requests.last?.method == "GET", "the record is read after what waited went")

@@ -32,7 +32,7 @@ enum JourneyDuration: String, Codable {
 
 /// Only the containing app sets policy and sends. Extensions can append to the
 /// same bounded journal without learning the collector address or credential.
-public struct Journeys: Sendable {
+public struct Journeys: Sendable, Equatable {
     public static let shared = Journeys(directory: FileManager.default.containerURL(
         forSecurityApplicationGroupIdentifier: "group.com.lumenopen.lumenbox"
     )?.appending(path: "Journeys"))
@@ -81,6 +81,43 @@ public struct Journeys: Sendable {
         var build: String
         var channel: HealthRecord.Channel
         var attempts: [Attempt] = []
+        // nil means no host tracing consent, including journals from earlier builds.
+        var traces: [SendTrace]?
+    }
+
+    struct SendTrace: Codable {
+        let keyHash: String
+        let id: UUID
+        let submitted: Date
+
+        func valid(at now: Date) -> Bool {
+            (0..<900).contains(now.timeIntervalSince(submitted))
+        }
+
+        var header: String {
+            let hex = id.uuidString.lowercased().replacingOccurrences(of: "-", with: "")
+            return "v1:ios:\(hex):\(Int64(submitted.timeIntervalSince1970 * 1000))"
+        }
+    }
+
+    // Register only at submission, never while draining either outbox.
+    package func submitted(_ key: String, now: Date = Date()) {
+        edit { journal in
+            guard var traces = journal?.traces else { return }
+            traces.removeAll { !$0.valid(at: now) }
+            let hash = digest(key)
+            guard !traces.contains(where: { $0.keyHash == hash }) else { return }
+            traces.append(SendTrace(keyHash: hash, id: UUID(), submitted: now))
+            journal?.traces = Array(traces.suffix(256))
+        }
+    }
+
+    package func sendTrace(for key: String, now: Date = Date()) -> String? {
+        edit { journal -> String? in
+            journal?.traces?.removeAll { !$0.valid(at: now) }
+            let hash = digest(key)
+            return journal?.traces?.first { $0.keyHash == hash }?.header
+        } ?? nil
     }
 
     // Serialise read/modify/replace across all three processes. Never hold the
@@ -111,7 +148,7 @@ public struct Journeys: Sendable {
     }
 
     func configure(_ policy: HealthPolicy, version: String, build: String, channel: String,
-                   launch: Bool, now: Date = Date()) {
+                   launch: Bool, traceSends: Bool = false, now: Date = Date()) {
         edit { journal in
             guard policy != .off else { journal = nil; return }
             var updated = Journal(scope: policy.scope, version: version, build: build,
@@ -126,6 +163,10 @@ public struct Journeys: Sendable {
                     }
                     return attempt
                 }
+            }
+            if traceSends {
+                updated.traces = journal?.scope == policy.scope
+                    ? journal?.traces?.filter { $0.valid(at: now) } ?? [] : []
             }
             journal = updated
         }
@@ -183,6 +224,8 @@ public final class JourneyUploader {
     private let version: String
     private let build: String
     private let channel: String
+    private let traceSends: () -> Bool
+    private var tracing = false
     private var permission: HealthPolicy?
     private(set) var upload: Task<Void, Never>?
     var post: (URLSession, URLRequest) async -> Int = { session, request in
@@ -194,7 +237,9 @@ public final class JourneyUploader {
     }
 
     public init(store: Journeys = .shared, version: String, build: String, channel: String,
+                traceSends: @escaping () -> Bool = { false },
                 policy: @escaping () -> HealthPolicy) {
+        self.traceSends = traceSends
         self.store = store
         self.policy = policy
         self.version = version
@@ -204,17 +249,19 @@ public final class JourneyUploader {
     }
 
     public func policyChanged() {
-        if permission != policy() { reconcile() }
+        if permission != policy() || tracing != traceSends() { reconcile() }
     }
 
     public func reconcile(foreground: Bool = false) {
         let current = policy()
-        if permission != current || foreground {
+        let trace = traceSends()
+        if permission != current || tracing != trace || foreground {
             if permission != current {
                 upload?.cancel()
                 upload = nil
             }
-            store.configure(current, version: version, build: build, channel: channel, launch: permission == nil)
+            store.configure(current, version: version, build: build, channel: channel, launch: permission == nil, traceSends: trace)
+            tracing = trace
             permission = current
         }
         guard case .managed(let collector) = current, upload == nil else { return }

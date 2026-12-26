@@ -12,6 +12,7 @@ private final class StartConversationServer: StreamingTransport, @unchecked Send
     struct StartRecord: Sendable {
         let idempotencyKey: String?
         let body: StartConversation
+        let trace: String?
     }
 
     private let lock = NSLock()
@@ -66,7 +67,7 @@ private final class StartConversationServer: StreamingTransport, @unchecked Send
 
             let body = try JSONDecoder().decode(StartConversation.self, from: request.body ?? Data())
             lock.withLock {
-                startLog.append(StartRecord(idempotencyKey: request.idempotencyKey, body: body))
+                startLog.append(StartRecord(idempotencyKey: request.idempotencyKey, body: body, trace: request.sendTrace))
             }
 
             let scripted = lock.withLock { () -> TransportResponse? in
@@ -447,6 +448,9 @@ struct StartConversationFlowTests {
         defer { try? FileManager.default.removeItem(at: world.root) }
         let list = makeFlow(world)
 
+        let fixture = JourneyFixture(world.root)
+        fixture.trace()
+        list.journeys = fixture.store
         // First attempt hits a transient 503: stays queued durably.
         world.server.nextStartResponses = [
             TransportResponse(statusCode: 503, body: Data(envelope("unavailable", message: "Try again").utf8)),
@@ -461,6 +465,7 @@ struct StartConversationFlowTests {
 
         // Simulate app restart: brand new ConversationsFlow on the same InstallationStore.
         let relaunched = makeFlow(world)
+        relaunched.journeys = fixture.store
         let restored = try #require(relaunched.pendingStart(for: "ag-1"))
         #expect(restored.id == pending.id)
         #expect(restored.text == "Survive restart")
@@ -472,6 +477,8 @@ struct StartConversationFlowTests {
         #expect(relaunched.conversations.map(\.id) == ["ag-1:main"])
 
         #expect(world.server.startRequests.count == 2)
+        let trace = try #require(world.server.startRequests[0].trace)
+        #expect(world.server.startRequests[1].trace == trace)
         #expect(world.server.startRequests[0].idempotencyKey == pending.id)
         #expect(world.server.startRequests[1].idempotencyKey == pending.id)
         #expect(world.server.startRequests[0].body.clientMessageId == pending.id)

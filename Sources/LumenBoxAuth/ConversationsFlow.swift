@@ -755,6 +755,7 @@ public final class ConversationsFlow {
             connectionId: connectionId, conversationId: id, canWrite: conversations.first { $0.id == id }?.canWrite ?? true,
             sessionStore: sessionStore, transportProvider: transportProvider
         )
+        flow.journeys = journeys
         children[id] = flow
         if readOnly { flow.makeReadOnly() }
         return flow
@@ -1052,6 +1053,7 @@ public final class ConversationsFlow {
         } else {
             let journey = journeys.begin(.firstReply)
             let clientMessageId = "start_\(UUID().uuidString.lowercased())"
+            journeys.submitted(clientMessageId)
             let body = StartConversation(clientMessageId: clientMessageId, agentId: agentId, text: words)
             guard let data = try? JSONEncoder().encode(body),
                   let payload = String(data: data, encoding: .utf8) else {
@@ -1222,7 +1224,7 @@ public final class ConversationsFlow {
                 headers: ["content-type": "application/json", "accept": "application/json"],
                 body: Data(action.payloadJSON.utf8),
                 idempotencyKey: action.idempotencyKey
-            ))
+            ).tracingSends(in: journeys))
             if let problem = InstallationProblem.check(response) {
                 if InstallationProblem.isFinal(problem) {
                     acknowledgePendingStart(action.clientMessageId)

@@ -4,6 +4,7 @@ import SwiftUI
 @MainActor
 enum LaunchHealth {
     static let enabledKey = "health.enabled"
+    static let traceKey = "health.traceSends"
     static let shareKey = "health.share"
 
     static var managed: [String: Any] {
@@ -32,7 +33,7 @@ enum LaunchHealth {
     static let journeys = JourneyUploader(
         version: Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "",
         build: Bundle.main.infoDictionary?["CFBundleVersion"] as? String ?? "",
-        channel: channel, policy: { policy }
+        channel: channel, traceSends: { UserDefaults.standard.bool(forKey: traceKey) }, policy: { policy }
     )
 
     static let shared: ReleaseHealth = {
@@ -66,6 +67,7 @@ struct HealthButton: View {
 
 struct HealthControls: View {
     @AppStorage(LaunchHealth.enabledKey) private var enabled = true
+    @AppStorage(LaunchHealth.traceKey) private var trace = false
     @AppStorage(LaunchHealth.shareKey) private var share = false
     @State private var managed = LaunchHealth.managed
 
@@ -76,7 +78,10 @@ struct HealthControls: View {
             if available != .off {
                 Toggle("Keep launch and activity diagnostics", isOn: $enabled)
                     .onChange(of: enabled) { _, value in
-                        if !value { share = false }
+                        if !value {
+                            share = false
+                            trace = false
+                        }
                         LaunchHealth.reconcile()
                     }
             }
@@ -88,9 +93,19 @@ struct HealthControls: View {
                     Text("Off. Nothing is recorded or sent. Turn on to keep diagnostics on this device only.")
                 }
             case .local:
-                Label("On this device only. Nothing is sent.", systemImage: "iphone")
+                if trace {
+                    Label("Launch and activity reports stay on this device. Send tracing is on.", systemImage: "iphone")
+                } else {
+                    Label("On this device only. Nothing is sent.", systemImage: "iphone")
+                }
             case .managed(let collector):
                 Label(L10n.format("New diagnostics are sent to your organisation at %@", collector.destination), systemImage: "building.2")
+            }
+            if current != .off {
+                Toggle("Trace future sends on each host", isOn: $trace)
+                    .onChange(of: trace) { LaunchHealth.reconcile() }
+                Text("Each host receives a random ID and submission time with each message. Retries reuse them for up to 15 minutes. No message text is added to diagnostics.")
+                    .font(.footnote).foregroundStyle(.secondary)
             }
             if enabled, case .managed(let collector) = available {
                 Toggle("Send future launch and activity diagnostics to your organisation", isOn: $share)

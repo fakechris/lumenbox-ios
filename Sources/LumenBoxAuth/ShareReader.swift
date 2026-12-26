@@ -1,4 +1,5 @@
 import Foundation
+import LumenBoxHealth
 import LumenBoxStorage
 import UniformTypeIdentifiers
 #if os(iOS)
@@ -127,6 +128,10 @@ public struct ShareReader: Sendable {
                 sessionID: sessionID, at: at
             )
             record.journeyID = journeyID
+            Journeys.shared.submitted(clientMessageId, now: at)
+            if case .agent = target, !record.files.isEmpty {
+                Journeys.shared.submitted(fileMessageId, now: at)
+            }
             try locked { try self.queue.commit(record) }
             return Intaken(record: record, notices: notices + plan.notices)
         } catch {

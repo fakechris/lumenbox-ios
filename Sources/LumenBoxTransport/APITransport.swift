@@ -1,6 +1,7 @@
 import Darwin
 import Foundation
 import LumenBoxContract
+import LumenBoxHealth
 import LumenBoxRelay
 import LumenBoxStorage
 
@@ -11,6 +12,19 @@ public struct TransportRequest: Sendable, Equatable {
     public let body: Data?
     public let idempotencyKey: String?
     public let requiresCredential: Bool
+    private var diagnostics: Journeys?
+
+    package func tracingSends(in store: Journeys) -> Self {
+        var copy = self
+        copy.diagnostics = store
+        return copy
+    }
+
+    // Resolve at dispatch, including after a token refresh, not at queue drain.
+    package var sendTrace: String? {
+        guard requiresCredential, method == "POST", let idempotencyKey else { return nil }
+        return diagnostics?.sendTrace(for: idempotencyKey)
+    }
 
     public init(
         method: String,
@@ -114,7 +128,23 @@ public enum CrossProcessFileLock {
     }
 }
 
+private final class StripSendTrace: NSObject, URLSessionTaskDelegate {
+    func urlSession(_ session: URLSession, task: URLSessionTask,
+                    willPerformHTTPRedirection response: HTTPURLResponse,
+                    newRequest request: URLRequest, completionHandler: @escaping @Sendable (URLRequest?) -> Void) {
+        var redirected = request
+        redirected.setValue(nil, forHTTPHeaderField: "X-LumenBox-Send-Trace")
+        completionHandler(redirected)
+    }
+}
+
 public final class DirectHTTPSTransport: APITransport, StreamingTransport, @unchecked Sendable {
+    private static func defaultTrip(_ req: URLRequest) async throws -> (Data, HTTPURLResponse) {
+        let (data, res) = try await URLSession.shared.data(for: req, delegate: StripSendTrace())
+        guard let http = res as? HTTPURLResponse else { throw URLError(.badServerResponse) }
+        return (data, http)
+    }
+
     public typealias RoundTripper = @Sendable (URLRequest) async throws -> (Data, HTTPURLResponse)
     /// How a stream's request is opened; the answer must be `2xx` or it throws the refusal.
     public typealias ByteOpener = @Sendable (URLRequest) async throws -> any ServerEventStream
@@ -134,13 +164,7 @@ public final class DirectHTTPSTransport: APITransport, StreamingTransport, @unch
         store: InstallationStore,
         installation: InstallationConnection? = nil,
         initialAccessToken: String? = nil,
-        roundTrip: @escaping RoundTripper = { req in
-            let (data, res) = try await URLSession.shared.data(for: req)
-            guard let http = res as? HTTPURLResponse else {
-                throw URLError(.badServerResponse)
-            }
-            return (data, http)
-        },
+        roundTrip: RoundTripper? = nil,
         openStream: @escaping ByteOpener = { try await LineSourceEventStream.overURLSession($0) }
     ) {
         self.baseURL = baseURL
@@ -148,7 +172,7 @@ public final class DirectHTTPSTransport: APITransport, StreamingTransport, @unch
         self.installation = installation
         self.store = store
         self.accessTokenInMemory = initialAccessToken
-        self.roundTrip = roundTrip
+        self.roundTrip = roundTrip ?? Self.defaultTrip
         self.openStream = openStream
     }
 
@@ -202,6 +226,10 @@ public final class DirectHTTPSTransport: APITransport, StreamingTransport, @unch
         }
         if request.requiresCredential, let token = lock.withLock({ accessTokenInMemory }) {
             urlRequest.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
+        }
+        if url.scheme?.lowercased() == "https", urlRequest.value(forHTTPHeaderField: "Authorization") != nil,
+           let trace = request.sendTrace {
+            urlRequest.setValue(trace, forHTTPHeaderField: "X-LumenBox-Send-Trace")
         }
         return urlRequest
     }

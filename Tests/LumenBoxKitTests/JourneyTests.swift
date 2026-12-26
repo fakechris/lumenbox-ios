@@ -14,12 +14,55 @@ struct JourneyFixture {
         store.configure(policy, version: "1.2", build: "3", channel: "testflight", launch: true)
     }
 
+    func trace(_ enabled: Bool = true) {
+        store.configure(policy, version: "1.2", build: "3", channel: "testflight", launch: false, traceSends: enabled)
+    }
+
     var next: Journeys.Attempt? { store.next(scope: policy.scope!) }
 }
 
 @MainActor
 struct JourneyTests {
     private let root = URL.temporaryDirectory.appending(path: UUID().uuidString)
+
+    @Test func sendTraceRequiresIndependentConsentAndNeverBackfills() async throws {
+        defer { try? FileManager.default.removeItem(at: root) }
+        let fixture = JourneyFixture(root)
+        let store = fixture.store
+        var policy = fixture.policy
+        var enabled = false
+        let uploader = JourneyUploader(store: store, version: "1", build: "1", channel: "dev",
+                                       traceSends: { enabled }, policy: { policy })
+        store.submitted("collector-only")
+        policy = .local
+        uploader.policyChanged()
+        store.submitted("local-only")
+        enabled = true
+        uploader.policyChanged()
+        #expect(store.sendTrace(for: "collector-only") == nil)
+        #expect(store.sendTrace(for: "local-only") == nil)
+        let now = Date(timeIntervalSince1970: 1_800_000_000.125)
+        store.submitted("private-key", now: now)
+        let trace = try #require(store.sendTrace(for: "private-key", now: now))
+        #expect(trace.wholeMatch(of: /v1:ios:[a-f0-9]{12}4[a-f0-9]{3}[89ab][a-f0-9]{15}:1800000000125/) != nil)
+        let data = try Data(contentsOf: root.appending(path: "journeys/journal"))
+        #expect(!String(decoding: data, as: UTF8.self).contains("private-key"))
+        #expect(store.sendTrace(for: "private-key", now: now.addingTimeInterval(899)) == trace)
+        #expect(store.sendTrace(for: "private-key", now: now.addingTimeInterval(900)) == nil)
+        #expect(store.sendTrace(for: "private-key", now: now) == nil)
+
+        store.submitted("before")
+        #expect(store.sendTrace(for: "before") != nil)
+        enabled = false
+        uploader.policyChanged()
+        enabled = true
+        uploader.policyChanged()
+        #expect(store.sendTrace(for: "before") == nil)
+        store.submitted("forced-off")
+        policy = .off
+        uploader.policyChanged()
+        #expect(store.sendTrace(for: "forced-off") == nil)
+    }
 
     @Test func boundaries() {
         #expect([0, 0.999, 1, 4.999, 5, 29.999, 30, 119.999, 120].map { JourneyDuration($0).rawValue }
