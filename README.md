@@ -108,3 +108,48 @@ xcrun swiftc -wmo -emit-object -sdk "$SDK" -target arm64-apple-ios17.4-simulator
 ## License
 
 Licensed under the **PolyForm Shield License 1.0.0** — see [LICENSE](LICENSE) and [NOTICE](NOTICE).
+
+### Launch recovery and release health
+
+After two cold starts without the main screen, the next start skips opening the
+model and starting notification sync. **Try normal launch** retries without
+deleting accounts or resetting the app lock. Only reaching the main screen
+resets the counter. The counter is independent of diagnostics.
+
+**Me → Keep launch diagnostics** (also available before sign-in and in safe
+mode) keeps the last 20 results locally, excluded from backup. Turning it off
+deletes the journal and fault marker and cancels uploads. Enabling takes effect
+for future cold starts. No diagnostic traffic by default. For managed devices,
+use iOS managed app configuration (com.apple.configuration.managed):
+
+- HealthEnabled (Boolean): false forces off.
+- HealthOrigin: bare HTTPS origin of the enterprise collector.
+- HealthWriteToken: dedicated, revocable, ingest-only Bearer credential;
+  never a Box session token. Treat managed configuration as device-readable.
+
+Only with both settings and the user's separate sharing switch do new launches
+qualify for POST /v1/release-health. Changing destinations or credentials
+invalidates pending delivery. Terminal records are sent on a later launch,
+with at most three attempts for network errors, 429 and 5xx. No redirects.
+The v1 record contains a fresh UUID per cold start, build dimensions, startup,
+session, safeMode and null anr; only stackHash is optional. A storage failure or
+confirmed crash before ready counts as failed. The app records clean only on
+willTerminate; background suspension, force quit, watchdog, memory pressure and
+unobserved exits without positive evidence remain unknown, not clean or crash.
+
+For distribution pass MARKETING_VERSION, CURRENT_PROJECT_VERSION and
+RELEASE_CHANNEL=testflight or appstore to xcodebuild archive (default dev).
+Use a unique numeric build for each binary. Run
+`Scripts/archive-release-symbols.sh <signed.xcarchive> <private-directory>`
+on that exact archive before uploading. Keep that directory access-controlled,
+outside Git and public CI artifacts. The script checks executable/dSYM UUIDs
+for the app and extensions. Unsigned validation exercises the same check.
+
+For fatal signals with default handlers the app temporarily records only
+image-relative app code offsets (PC then ARM64 LR, zero for non-app frames).
+On next launch it hashes nonzero offsets as lowercase hex without prefixes,
+joined by colons, using SHA-256; no eligible frame means no hash. Match a
+separately obtained Apple crash report by build and binary UUID, subtract the
+image load address and hash the same frames to compare with a collector group.
+Use the matching dSYM and original load address with atos to resolve those PCs.
+A fingerprint alone is not reversible and does not replace an Apple report.

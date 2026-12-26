@@ -9,6 +9,33 @@ final class CoreFlowsTests: XCTestCase {
         continueAfterFailure = false
     }
 
+    func testColdLaunchRecovery() {
+        let app = launch("sign-in")
+        let signIn = app.buttons["Sign in to an organisation"]
+        XCTAssertTrue(signIn.waitForExistence(timeout: 10))
+        capture("normal-launch")
+        app.launchArguments.append("--simulate-storage-failure")
+        for _ in 0..<2 {
+            app.terminate()
+            app.launch()
+            XCTAssertTrue(app.staticTexts["LumenBox cannot open its storage"].waitForExistence(timeout: 10))
+        }
+        app.terminate()
+        app.launchArguments.removeLast()
+        app.launch()
+        let retry = app.buttons["Try normal launch"]
+        XCTAssertTrue(retry.waitForExistence(timeout: 10))
+        XCTAssertFalse(signIn.exists)
+        capture("safe-mode")
+        retry.tap()
+        XCTAssertTrue(signIn.waitForExistence(timeout: 10))
+        app.terminate()
+        app.launch()
+        XCTAssertTrue(signIn.waitForExistence(timeout: 10))
+        XCTAssertFalse(retry.exists)
+        capture("recovered-launch")
+    }
+
     func testOrganisationSignInEntry() {
         let app = launch("sign-in")
         let signIn = app.buttons["Sign in to an organisation"]

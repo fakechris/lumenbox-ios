@@ -1,6 +1,105 @@
 {
   "sourceLanguage": "en",
   "strings": {
+    "Launch diagnostics": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "启动诊断"
+          }
+        }
+      }
+    },
+    "Safe mode": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "安全模式"
+          }
+        }
+      }
+    },
+    "Two launches did not finish. Storage and connections are paused. Free up space if needed, then try again.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "连续两次启动未完成，已暂停读取存储和连接服务。如有需要，请先释放空间再重试。"
+          }
+        }
+      }
+    },
+    "Try normal launch": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "尝试正常启动"
+          }
+        }
+      }
+    },
+    "Storage still unavailable. Check free space and retry.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "仍无法打开存储。请检查剩余空间后重试。"
+          }
+        }
+      }
+    },
+    "Keep launch diagnostics": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "保留启动诊断"
+          }
+        }
+      }
+    },
+    "Your administrator disabled launch diagnostics.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "管理员已关闭启动诊断。"
+          }
+        }
+      }
+    },
+    "Send future launch diagnostics to your organisation": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "将今后的启动诊断发送给组织"
+          }
+        }
+      }
+    },
+    "Includes build, system version, startup and crash status, and a crash fingerprint. No messages or screenshots.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "包含构建版本、系统版本、启动和崩溃状态以及崩溃指纹。不包含消息或截图。"
+          }
+        }
+      }
+    },
     "Skills unavailable": {
       "extractionState": "manual",
       "localizations": {

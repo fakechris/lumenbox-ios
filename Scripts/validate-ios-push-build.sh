@@ -50,3 +50,6 @@ run_build unsigned-archive xcodebuild \
     -derivedDataPath "$BUILD_ROOT/DerivedDataArchive" \
     CODE_SIGNING_ALLOWED=NO \
     archive
+
+"$ROOT/Scripts/archive-release-symbols.sh" "$BUILD_ROOT/LumenBox-unsigned.xcarchive" "$BUILD_ROOT/private-symbols"
+printf 'PASS matching release dSYMs\n'
