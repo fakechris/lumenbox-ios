@@ -1,0 +1,42 @@
+[
+  {
+    "name": "late-page",
+    "initial": {"messages": ["m-2", "m-3"]},
+    "steps": [
+      {"event": "requestOlder", "ids": ["m-1", "m-2"], "expect": {"messages": ["m-2", "m-3"]}},
+      {"event": "live", "id": "m-4", "expect": {"messages": ["m-2", "m-3", "m-4"]}},
+      {"event": "finishOlder", "expect": {"messages": ["m-1", "m-2", "m-3", "m-4"]}}
+    ]
+  },
+  {
+    "name": "send-reconnect",
+    "initial": {"messages": []},
+    "steps": [
+      {"event": "sendThenDisconnect", "text": "hello", "expect": {"texts": ["hello"], "delivery": "pending"}},
+      {"event": "reconnect", "id": "m-1", "expect": {"texts": ["hello"], "delivery": "confirmed"}},
+      {"event": "history", "id": "m-1", "text": "hello", "expect": {"texts": ["hello"], "delivery": "confirmed"}},
+      {"event": "history", "id": "m-1", "text": "hello", "expect": {"texts": ["hello"], "delivery": "confirmed"}}
+    ]
+  },
+  {
+    "name": "remote-approval",
+    "initial": {"inbox": ["approval:1"]},
+    "steps": [
+      {"event": "requestInbox", "ids": ["approval:1"], "expect": {"inbox": ["approval:1"], "approved": []}},
+      {"event": "remoteApproved", "id": "approval:1", "expect": {"inbox": [], "approved": ["approval:1"]}},
+      {"event": "finishInbox", "expect": {"inbox": [], "approved": ["approval:1"]}}
+    ]
+  },
+  {
+    "name": "switch-org",
+    "initial": {"org": "A", "conversation": "c-1", "draft": "alpha"},
+    "steps": [
+      {"event": "requestReceipts", "org": "A", "id": "approval:1", "expect": {"draft": "alpha", "approved": []}},
+      {"event": "switch", "org": "B", "expect": {"draft": "", "approved": []}},
+      {"event": "edit", "text": "beta", "expect": {"draft": "beta", "approved": []}},
+      {"event": "finishReceipts", "expect": {"draft": "beta", "approved": []}},
+      {"event": "switch", "org": "A", "expect": {"draft": "alpha", "approved": ["approval:1"]}},
+      {"event": "switch", "org": "B", "expect": {"draft": "beta", "approved": []}}
+    ]
+  }
+]

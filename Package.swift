@@ -72,6 +72,7 @@ let package = Package(
                 .copy("Fixtures/cacophony-vectors.json"),
                 .copy("Fixtures/relay-test-vectors.json"),
                 .copy("Fixtures/pairing-offer-vectors.json"),
+                .copy("Fixtures/mobile-replay.json"),
             ]
         ),
     ]
