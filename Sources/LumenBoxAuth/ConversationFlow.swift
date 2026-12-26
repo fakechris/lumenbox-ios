@@ -1300,6 +1300,7 @@ public final class ConversationFlow {
     }
 
     private var recordPersonId: String?
+    private var postingClientId: String?
 
     private func checkRecord(over transport: any APITransport, offline: ConnectionOfflineStore) async throws {
         if recordPersonId == nil {
@@ -1315,7 +1316,22 @@ public final class ConversationFlow {
         guard !ownWaiting(offline).isEmpty else { return }
         newestReadSeq += 1
         let ticket = newestReadSeq
-        let data = try await get("\(Self.messagesPath(conversationId))?limit=50", over: transport)
+        let data: Data
+        do {
+            data = try await get("\(Self.messagesPath(conversationId))?limit=50", over: transport)
+        } catch let problem as InstallationProblem {
+            // The conversation is gone or inaccessible. Keep the reason and the draft,
+            // without treating a failed identity lookup or a temporary outage as final.
+            if case .refused(_, _, let status) = problem, [403, 404, 410].contains(status),
+               !sessionStore.isReplaced, ticket > committedNewestSeq {
+                for action in ownWaiting(offline) {
+                    guard refuse(action, problem, in: offline) else { break }
+                    set(action.clientMessageId, .failed(problem))
+                }
+                queued = ownWaiting(offline).count
+            }
+            throw problem
+        }
         guard !sessionStore.isReplaced, ticket > committedNewestSeq else { return }
         let page = try JSONDecoder().decode(MessagePage.self, from: data)
         committedNewestSeq = ticket
@@ -1339,6 +1355,7 @@ public final class ConversationFlow {
             let sent = Self.recordId(person: person, conversation: conversationId, client: client)
             guard ids.contains(sent), acknowledgeHead(client, in: offline) else { continue }
             rememberSent([sent, client])
+            if postingClientId == client { markUnreadIfRunning(sent) }
             pending.removeAll { $0.id == client }
             try? KeptMessages.letGo(clientMessageId: client, in: offline)
             queued = ownWaiting(offline).count
@@ -1368,6 +1385,8 @@ public final class ConversationFlow {
                 kept.attemptedAt = now()
                 try KeptMessages.keep(kept, clientMessageId: action.clientMessageId, in: offline)
             }
+            postingClientId = action.clientMessageId
+            defer { postingClientId = nil }
             let response = try await transport.send(TransportRequest(
                 method: "POST", path: action.path, headers: Self.json,
                 body: Data(action.payloadJSON.utf8), idempotencyKey: action.idempotencyKey
@@ -1459,6 +1478,13 @@ public final class ConversationFlow {
         return acknowledgeHead(action.clientMessageId, in: offline)
     }
 
+    private func markUnreadIfRunning(_ id: String) {
+        if live.running, !unreadSentIds.contains(id) {
+            unreadSentIds.append(id)
+            unconfirmedSentIds.insert(id)
+        }
+    }
+
     /// The server took the message: it shows as the record will show it, until the record does.
     /// Its words are the ones shown as pending, or — after a relaunch, when the list sent what
     /// waited — the queued action's.
@@ -1466,12 +1492,7 @@ public final class ConversationFlow {
         rememberSent([sent.messageId, sent.clientMessageId])
         let message = pending.first { $0.id == sent.clientMessageId }
         pending.removeAll { $0.id == sent.clientMessageId }
-        // Queued behind the turn under way, and read once a step ends: said at once, and as the
-        // server says it at each step's end and at the turn's.
-        if live.running, !unreadSentIds.contains(sent.messageId) {
-            unreadSentIds.append(sent.messageId)
-            unconfirmedSentIds.insert(sent.messageId)
-        }
+        markUnreadIfRunning(sent.messageId)
         guard !messages.contains(where: { $0.id == sent.messageId || ($0.sentIds ?? []).contains(sent.messageId) }),
               !echoes.contains(where: { $0.id == sent.messageId }) else { return }
         let queued = try? JSONDecoder().decode(SendMessage.self, from: Data(action.payloadJSON.utf8))

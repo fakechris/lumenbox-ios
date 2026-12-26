@@ -119,6 +119,27 @@ struct ConversationRecoveryTests {
 
     // MARK: - Still waiting
 
+    @Test("History outage keeps the queue; lost conversation access preserves the draft without another POST")
+    func historyRefusal() async throws {
+        let world = try makeWorld()
+        defer { try? FileManager.default.removeItem(at: world.root) }
+        world.server.nextSendError = URLError(.networkConnectionLost)
+        let flow = makeFlow(world)
+        await flow.send("Review")
+        world.server.nextMessagesReadRefusals = [(503, "unavailable"), (404, "api-not-found")]
+        await flow.flush()
+        #expect(flow.queued == 1)
+        await flow.flush()
+        #expect(flow.queued == 0)
+        let again = makeFlow(world)
+        await again.flush()
+        let draft = try #require(again.pending.first)
+        #expect(draft.text == "Review")
+        #expect(draft.state == .failed(.refused(code: "api-not-found", message: "refused for the test", status: 404)))
+        #expect(again.letGo(of: draft.id))
+        #expect(world.server.answers("POST", messagesPath).count == 1)
+    }
+
     @Test("A receipt for a different conversation or client cannot retire a queued message")
     func mismatchedReceipt() async throws {
         let world = try makeWorld()
@@ -164,7 +185,13 @@ struct ConversationRecoveryTests {
         let world = try makeWorld()
         defer { try? FileManager.default.removeItem(at: world.root) }
         let flow = makeFlow(world)
-        world.server.nextSendError = URLError(.timedOut)
+        await flow.start()
+        defer { flow.stop() }
+        try await waitUntil { flow.streamConnected }
+        let stream = try #require(world.server.opened.first)
+        await stream.push(turnEvent(.started))
+        try await waitUntil { flow.live.running }
+        world.server.nextAnswerRefusals = [(408, "timeout")]
         await flow.send("Review")
         let client = try #require(flow.pending.first?.id)
         let other = ConversationFlow.recordId(person: "other", conversation: "c-1", client: client)
@@ -179,6 +206,7 @@ struct ConversationRecoveryTests {
         #expect(flow.pending.isEmpty)
         await gate.release()
         await retry.value
+        #expect(flow.unreadSentIds == [sent])
         #expect(flow.messages.map(\.id) == ["other", "mine"])
         #expect(flow.echoes.isEmpty)
         #expect(world.server.answers("POST", messagesPath).map(\.idempotencyKey) == [client, client])
