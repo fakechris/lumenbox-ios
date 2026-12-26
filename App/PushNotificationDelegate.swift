@@ -98,6 +98,11 @@ final class PushNotificationDelegate: NSObject, UIApplicationDelegate, UNUserNot
         _ application: UIApplication,
         didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]? = nil
     ) -> Bool {
+        if !LaunchHealth.shared.recovering { startNotifications() }
+        return true
+    }
+
+    func startNotifications() {
         // A push while the app is in front, and a tap on one, are answered from here — set before
         // anything is delivered, a tap that launched the app included.
         UNUserNotificationCenter.current().delegate = self
@@ -114,7 +119,7 @@ final class PushNotificationDelegate: NSObject, UIApplicationDelegate, UNUserNot
                     if CoreUIFixture.mode == "notification" { try await CoreUIFixture.scheduleNotification() }
                     #endif
                     #if !targetEnvironment(simulator)
-                    if !isPushFixture { application.registerForRemoteNotifications() }
+                    if !isPushFixture { UIApplication.shared.registerForRemoteNotifications() }
                     #endif
                 }
             } catch {
@@ -124,7 +129,6 @@ final class PushNotificationDelegate: NSObject, UIApplicationDelegate, UNUserNot
         if !isPushFixture {
             Task { @MainActor [weak self] in await self?.registerCachedTokenAndSync() }
         }
-        return true
     }
 
     func application(_ application: UIApplication, didRegisterForRemoteNotificationsWithDeviceToken deviceToken: Data) {
@@ -137,7 +141,7 @@ final class PushNotificationDelegate: NSObject, UIApplicationDelegate, UNUserNot
     }
 
     func applicationDidBecomeActive(_ application: UIApplication) {
-        guard !isPushFixture else { return }
+        guard !LaunchHealth.shared.recovering, !isPushFixture else { return }
         Task { @MainActor [weak self] in await self?.registerCachedTokenAndSync() }
     }
 

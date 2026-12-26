@@ -53,6 +53,7 @@ struct MeScreen: View {
             installations
             notifications
             troubleshooting
+            Section { HealthControls() }
             appearance
             security
             Section {
