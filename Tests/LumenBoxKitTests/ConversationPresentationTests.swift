@@ -13,6 +13,20 @@ struct ConversationTimelineTests {
         Message(id: id, conversationId: "c-1", kind: .known(kind), text: text, from: from, aside: aside, files: files, steps: steps)
     }
 
+    @Test("Question numbers follow page order but repeated prompts keep distinct row IDs")
+    func questions() {
+        let other = [message("a", .agent), message("q", .question), message("s", .steps)]
+        #expect(ConversationTimeline.questions(in: ConversationTimeline.build(from: other)).isEmpty)
+        let last = message("last", .person, text: "Again?")
+        let one = ConversationTimeline.questions(in: [.message(last)])
+        #expect(one.map(\.number) == [1])
+        let page = (1...10).map { message(String($0), .person, text: "Again?") }
+        let all = ConversationTimeline.questions(in: ConversationTimeline.build(from: page + other + [last]))
+        #expect(all.map(\.number) == Array(1...11))
+        #expect(all.first?.id == "msg:1")
+        #expect(all.last?.id == one.first?.id)
+    }
+
     @Test("Consecutive steps still coalesce, but a turn notice and a failure stay distinct")
     func consecutiveProcessFolds() throws {
         let items = ConversationTimeline.build(from: [
@@ -401,6 +415,30 @@ struct ConversationScrollAnchorTests {
             anchor.userReachedBottom()
             #expect(anchor.recordIncomingUpdate())
         }
+    }
+
+    @Test("Preview cancellation preserves position and only explicit return ends question reading")
+    func historyNavigation() {
+        let anchor = ConversationScrollAnchor()
+        anchor.beginPreview()
+        anchor.userScrolledAwayFromBottom()
+        anchor.endPreview(target: nil)
+        #expect(anchor.isPinnedToBottom)
+        anchor.userScrolledAwayFromBottom()
+        anchor.beginPreview()
+        anchor.userReachedBottom()
+        anchor.endPreview(target: nil)
+        #expect(!anchor.isPinnedToBottom)
+        anchor.jumpToBottom()
+        anchor.beginPreview()
+        #expect(!anchor.recordIncomingUpdate())
+        anchor.endPreview(target: "msg:1")
+        anchor.userReachedBottom()
+        #expect(!anchor.userSentMessage())
+        #expect(!anchor.recordIncomingUpdate())
+        #expect(anchor.unreadUpdateCount == 2)
+        anchor.jumpToBottom()
+        #expect(anchor.recordIncomingUpdate())
     }
 
     @Test("At the bottom, new words follow; up in earlier words they are counted and the scroll is left alone")

@@ -123,6 +123,9 @@ struct ConversationScreen: View {
     @State private var collapsedTurns: Set<String> = []
     /// Process capsules opened by hand or by a search hit.
     @State private var expandedGroups: Set<String> = []
+    @State private var showingQuestions = false
+    @State private var questionTarget: String?
+    @AccessibilityFocusState private var focusedQuestion: String?
     @State private var searching = false
     @State private var query = ""
     @State private var searchIndex: Int?
@@ -308,6 +311,12 @@ struct ConversationScreen: View {
             )) {
                 await readRuns()
             }
+            .sheet(isPresented: $showingQuestions, onDismiss: finishQuestionPreview) {
+                QuestionHistory(questions: ConversationTimeline.questions(in: timeline), hasOlder: flow.hasOlder) { id in
+                    questionTarget = id
+                    showingQuestions = false
+                }
+            }
             .sheet(isPresented: $runsShown) {
                 if let runs {
                     BackgroundRunsSheet(runs: runs, conversations: list)
@@ -343,6 +352,15 @@ struct ConversationScreen: View {
                     Image(systemName: "lock")
                         .accessibilityLabel("Read only")
                 }
+                Button {
+                    anchor.beginPreview()
+                    composing = false
+                    searchFocused = false
+                    showingQuestions = true
+                } label: {
+                    Label("Question history", systemImage: "list.number")
+                }
+                .accessibilityIdentifier("conversation.questions")
                 Button {
                     searching.toggle()
                     if !searching {
@@ -492,6 +510,15 @@ struct ConversationScreen: View {
     /// The list's coordinate space, in which the bottom sentinel is measured.
     private static let timelineSpace = "timeline"
 
+    private func finishQuestionPreview() {
+        let target = questionTarget.flatMap { id in timeline.contains { $0.id == id } ? id : nil }
+        questionTarget = nil
+        anchor.endPreview(target: target)
+        guard let target else { return }
+        scrollProxy?.scrollTo(target, anchor: .top)
+        focusedQuestion = target
+    }
+
     private func timelineList(_ proxy: ScrollViewProxy, viewportHeight: CGFloat) -> some View {
         let items = timeline
         let turns = ProcessTurns(items)
@@ -508,6 +535,8 @@ struct ConversationScreen: View {
                         message: message, flow: flow, surroundings: surroundings,
                         installation: connection?.kind ?? .organisation
                     )
+                        .listRowBackground(anchor.readingQuestionID == item.id ? Color.accentColor.opacity(0.12) : nil)
+                        .accessibilityFocused($focusedQuestion, equals: item.id)
                         .id(item.id)
                     if let groups = turns.groups[message.id], groups.count > 1 || collapsedTurns.contains(message.id) {
                         turnDisclosure(message.id)
