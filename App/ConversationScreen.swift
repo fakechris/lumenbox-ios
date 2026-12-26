@@ -897,6 +897,11 @@ struct ConversationScreen: View {
                     }
                 }
             }
+            if flow.canWrite, let agentId, let connection, identity?.me?.credential.scopes.contains("agents:read") == true {
+                ComposerOptionsView(list: list, agentId: agentId, roster: model.roster(for: connection),
+                                    showTemplates: flow.messages.isEmpty && !oneLine, draft: $drafting)
+                    .id(flow.conversationId)
+            }
             HStack(alignment: .bottom) {
                 TextField("Message", text: $drafting, axis: .vertical)
                     .textFieldStyle(.roundedBorder)

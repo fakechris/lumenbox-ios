@@ -275,6 +275,10 @@ struct StartConversationScreen: View {
             }
 
             if canWrite {
+                if !sending, pending == nil, let roster, identity?.me?.credential.scopes.contains("agents:read") == true {
+                    ComposerOptionsView(list: list, agentId: agent.id, roster: roster, showTemplates: true, draft: $draft)
+                        .id(agent.id)
+                }
                 HStack(alignment: .bottom, spacing: 8) {
                     TextField("Message", text: $draft, axis: .vertical)
                         .lineLimit(1...6)

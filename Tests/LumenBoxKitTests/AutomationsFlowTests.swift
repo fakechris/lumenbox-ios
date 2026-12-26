@@ -80,6 +80,64 @@ struct AutomationsFlowTests {
         let server: AutomationServer
     }
 
+    private func member(_ role: PersonRole = .driver, scopes: [String] = ["work:decide"]) -> Me {
+        Me(id: "member", name: "Member", role: .known(role), homeAgentId: "writer",
+           credential: Credential(id: "device", kind: .known(.device), label: "Phone",
+                                  scopes: scopes, createdAt: "2026-01-01", expiresAt: "2027-01-01"))
+    }
+
+    @Test func onlyDriversAndAdminsWithDecisionScopeCanSwitch() {
+        #expect(!AutomationsFlow.mayChange(nil))
+        #expect(!AutomationsFlow.mayChange(member(.viewer)))
+        #expect(!AutomationsFlow.mayChange(member(.admin, scopes: ["work:read"])))
+        #expect(AutomationsFlow.mayChange(member(.admin)))
+        #expect(AutomationsFlow.mayChange(member()))
+    }
+
+    @Test func pauseUsesOnlyEnabledAndRefreshesHistory() async throws {
+        let world = makeWorld()
+        let path = "/api/v1/routines/digest"
+        world.server.answers["/api/v1/routines"] = try ContractPackageFiles.data("examples/responses/listRoutines.json")
+        world.server.answers[path] = try ContractPackageFiles.data("examples/responses/updateRoutine.json")
+        world.server.answers[path + "/runs?limit=50"] = try history()
+        let flow = makeFlow(world)
+        await flow.load()
+        await flow.setEnabled(false, for: "digest", as: member(.viewer))
+        #expect(world.server.requests.count == 1)
+        await flow.setEnabled(false, for: "digest", as: member())
+        let patch = try #require(world.server.requests.first { $0.method == "PATCH" })
+        #expect(patch.path == path)
+        #expect(patch.body == Data(#"{"enabled":false}"#.utf8))
+        #expect(flow.routines.first?.enabled == false)
+        #expect(flow.readings["digest"] == .ready)
+        world.server.refusals[path] = (409, "skill-placeholders", "Fill in the placeholders.")
+        await flow.setEnabled(true, for: "digest", as: member())
+        #expect(flow.routines.first?.enabled == false)
+        #expect(flow.changeProblems["digest"] != nil)
+        #expect(flow.changing == nil)
+    }
+
+    @Test func duplicateAndLateWritesDoNotSurviveRevocation() async throws {
+        let world = makeWorld()
+        let gate = ChatGate()
+        let path = "/api/v1/routines/digest"
+        world.server.holds[path] = gate
+        world.server.answers["/api/v1/routines"] = try ContractPackageFiles.data("examples/responses/listRoutines.json")
+        world.server.answers[path] = try ContractPackageFiles.data("examples/responses/updateRoutine.json")
+        let flow = makeFlow(world)
+        await flow.load()
+        let pending = Task { await flow.setEnabled(false, for: "digest", as: member()) }
+        try await gate.waitUntilArrived(within: .seconds(5))
+        await flow.setEnabled(false, for: "digest", as: member())
+        flow.invalidate()
+        await gate.release()
+        await pending.value
+        #expect(world.server.requests.count == 2)
+        #expect(flow.routines.isEmpty)
+        #expect(flow.changing == nil)
+        #expect(flow.phase == .failed(.accessRemoved))
+    }
+
     @Test("The automations are listed as the Automations page lists them")
     func automationsAreListed() async throws {
         let world = makeWorld()

@@ -335,7 +335,7 @@ final class AppModel {
     }
 
     /// The automations of one installation (`AutomationsFlow`, `INV-2996`): listed, and each one's
-    /// windows with what stops it. Read-only: turning one on or off is not done from the phone.
+    /// windows with what stops it.
     func automations(for connection: InstallationConnection) -> AutomationsFlow {
         let key = Self.inboxKey(connection)
         if let flow = automationLists[key] { return flow }

@@ -45,6 +45,61 @@ final class CoreFlowsTests: XCTestCase {
         capture("05-message-attachment")
     }
 
+    func testReviewResumeAndPauseAutomation() {
+        let app = launch()
+        app.tabBars.buttons["Matters"].tap()
+        app.segmentedControls["matters.segments"].buttons["Automations"].tap()
+        app.staticTexts["Weekly digest"].tap()
+        let reason = app.descendants(matching: .any).matching(NSPredicate(
+            format: "label CONTAINS %@ OR value CONTAINS %@", "Three runs failed.", "Three runs failed."
+        )).firstMatch
+        XCTAssertTrue(reason.waitForExistence(timeout: 8), app.debugDescription)
+        XCTAssertTrue(app.staticTexts["Missing report"].waitForExistence(timeout: 8), app.debugDescription)
+        capture("automation-held")
+        app.buttons["Resume automation"].tap()
+        XCTAssertTrue(app.buttons["Pause automation"].waitForExistence(timeout: 8), app.debugDescription)
+        XCTAssertFalse(reason.exists)
+        capture("automation-resumed")
+        app.buttons["Pause automation"].tap()
+        XCTAssertTrue(app.buttons["Resume automation"].waitForExistence(timeout: 8))
+        capture("automation-paused")
+    }
+
+    func testViewerCanInspectButNotChangeAutomation() {
+        let app = launch("viewer")
+        app.tabBars.buttons["Matters"].tap()
+        app.segmentedControls["matters.segments"].buttons["Automations"].tap()
+        app.staticTexts["Weekly digest"].tap()
+        XCTAssertTrue(app.staticTexts["Missing report"].waitForExistence(timeout: 8))
+        XCTAssertFalse(app.buttons["Resume automation"].exists)
+        XCTAssertFalse(app.buttons["Pause automation"].exists)
+    }
+
+    func testStarterEditsWithoutSending() {
+        let app = launch()
+        element("roster.agent.studio-agent", in: app).tap()
+        let input = element("startConversation.input", in: app)
+        XCTAssertTrue(app.buttons["Daily brief"].waitForExistence(timeout: 8), app.debugDescription)
+        app.buttons["Daily brief"].tap()
+        XCTAssertTrue((input.value as? String)?.contains("priorities") == true)
+        capture("starter-prompt")
+    }
+
+    func testComposerSuggestionsEditWithoutSending() {
+        let app = launch()
+        element("roster.agent.studio-agent", in: app).tap()
+        let input = element("startConversation.input", in: app)
+        input.tap()
+        input.typeText("/dig")
+        XCTAssertTrue(app.buttons["Digest"].waitForExistence(timeout: 5))
+        app.buttons["Digest"].tap()
+        XCTAssertEqual(input.value as? String, "Use the Digest skill.")
+        input.typeText(" @Stu")
+        app.buttons["@Studio Assistant"].tap()
+        XCTAssertEqual(input.value as? String, "Use the Digest skill. @Studio_Assistant ")
+        capture("composer-options")
+    }
+
     func testNeedsYouAnswerProducesHandledReceipt() {
         let app = launch()
         app.tabBars.buttons["Matters"].tap()
