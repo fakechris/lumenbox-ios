@@ -490,6 +490,16 @@ public final class ConversationFlow {
         }
     }
 
+    private func prepend(_ page: MessagePage) {
+        let known = Set(messages.map(\.id))
+        messages = page.items.filter { !known.contains($0.id) } + messages
+        olderCursor = page.nextCursor
+        hasOlder = page.nextCursor != nil
+        loadedOlder = true
+        remember()
+        if !pending.isEmpty, let offline = try? sessionStore.offline() { reconcile(in: offline) }
+    }
+
     /// The page before the first one read.
     public func loadOlder() async {
         guard let cursor = olderCursor else { return }
@@ -498,13 +508,8 @@ public final class ConversationFlow {
         do {
             let page = try JSONDecoder().decode(MessagePage.self, from: try await get("\(Self.messagesPath(conversationId))?limit=50&cursor=\(Self.query(cursor))", over: transport))
             guard asked == generation else { return }
-            let known = Set(messages.map(\.id))
-            messages = page.items.filter { !known.contains($0.id) } + messages
-            olderCursor = page.nextCursor
-            hasOlder = page.nextCursor != nil
-            loadedOlder = true
-            remember()
-            if !pending.isEmpty, let offline = try? sessionStore.offline() { reconcile(in: offline) }
+            guard olderCursor == cursor else { return }
+            prepend(page)
         } catch {
             guard asked == generation else { return }
             let problem = InstallationProblem.of(error)
@@ -1332,10 +1337,22 @@ public final class ConversationFlow {
             }
             throw problem
         }
-        guard !sessionStore.isReplaced, ticket > committedNewestSeq else { return }
-        let page = try JSONDecoder().decode(MessagePage.self, from: data)
-        committedNewestSeq = ticket
-        merge(page, preserveExistingCursor: loadedOlder)
+        guard !sessionStore.isReplaced, !Task.isCancelled else { throw CancellationError() }
+        if ticket > committedNewestSeq {
+            let page = try JSONDecoder().decode(MessagePage.self, from: data)
+            committedNewestSeq = ticket
+            merge(page, preserveExistingCursor: loadedOlder)
+        }
+
+        let asked = generation
+        var visited = Set<String>()
+        while !ownWaiting(offline).isEmpty, let cursor = olderCursor {
+            guard visited.insert(cursor).inserted else { throw InstallationProblem.unexpected }
+            let path = "\(Self.messagesPath(conversationId))?limit=50&cursor=\(Self.query(cursor))"
+            let page = try JSONDecoder().decode(MessagePage.self, from: try await get(path, over: transport))
+            guard !sessionStore.isReplaced, !Task.isCancelled, generation == asked else { throw CancellationError() }
+            if olderCursor == cursor { prepend(page) }
+        }
     }
 
     // v1 chat.once names the message from these four fields. The transcript has that

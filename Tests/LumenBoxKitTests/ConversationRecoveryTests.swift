@@ -212,6 +212,25 @@ struct ConversationRecoveryTests {
         #expect(world.server.answers("POST", messagesPath).map(\.idempotencyKey) == [client, client])
     }
 
+    @Test("An older receipt settles the queue before and after replay expiry", arguments: [60.0, 86_401.0])
+    func olderReceipt(delay: TimeInterval) async throws {
+        let world = try makeWorld()
+        defer { try? FileManager.default.removeItem(at: world.root) }
+        world.server.nextSendError = URLError(.networkConnectionLost)
+        await makeFlow(world).send("Review")
+        let flow = makeFlow(world, now: { whenSent.addingTimeInterval(delay) })
+        let client = try #require(flow.pending.first?.id)
+        let id = ConversationFlow.recordId(person: "person", conversation: "c-1", client: client)
+        world.server.messages["c-1"] = [message("new", "Review", kind: .person)]
+        world.server.messageCursor = "previous"
+        world.server.older["c-1"] = [message("old", "Review", kind: .person, sentIds: [id])]
+        await flow.flush()
+        #expect(flow.messages.map(\.id) == ["old", "new"])
+        #expect(flow.pending.isEmpty && flow.echoes.isEmpty)
+        #expect(makeFlow(world).pending.isEmpty)
+        #expect(world.server.answers("POST", messagesPath).count == 1)
+    }
+
     @Test("A lost reply past the replay window is checked but never replayed or allowed to block later sends")
     func checkOnly() async throws {
         let world = try makeWorld()
