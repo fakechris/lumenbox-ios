@@ -71,6 +71,22 @@ struct ConversationTimelineTests {
         #expect(ConversationSearch.matches(query: "Retry", in: items).first?.processGroupID == "later")
     }
 
+    @Test("Unattributed settled stream steps neither join nor inherit the preceding turn")
+    func settledStepsStaySeparate() {
+        let items = ConversationTimeline.build(from: [
+            message("ask", .person),
+            message("first", .steps, steps: ["Read"]),
+            message("reply", .agent, text: "Notes"),
+            message("last", .steps, steps: ["Review"]),
+            message("live-stub", .agent, steps: ["Unattributed"]),
+            message("later", .steps, steps: ["More"]),
+        ])
+        let turns = ProcessTurns(items)
+        #expect(turns.visible(items, collapsed: ["ask"]).map(\.id) == [
+            "msg:ask", "msg:reply", "proc:live-stub", "proc:later",
+        ])
+    }
+
     @Test("Partial history, notices, teammates and unknown triggers never bridge turns")
     func ambiguousProcess() {
         let items = ConversationTimeline.build(from: [
@@ -373,6 +389,20 @@ struct ConversationTimelineTests {
 @Suite("The scroll anchor", .timeLimit(.minutes(1)))
 @MainActor
 struct ConversationScrollAnchorTests {
+    @Test("A search jump pauses following before the next layout callback")
+    func searchJumpPausesFollowing() {
+        for direction in [-1, 1] {
+            let anchor = ConversationScrollAnchor()
+            #expect(ConversationSearch.selectIndex(current: nil, count: 0, direction: direction, anchor: anchor) == nil)
+            #expect(anchor.isPinnedToBottom)
+            #expect(ConversationSearch.selectIndex(current: nil, count: 2, direction: direction, anchor: anchor) != nil)
+            #expect(!anchor.recordIncomingUpdate())
+            #expect(anchor.unreadUpdateCount == 1)
+            anchor.userReachedBottom()
+            #expect(anchor.recordIncomingUpdate())
+        }
+    }
+
     @Test("At the bottom, new words follow; up in earlier words they are counted and the scroll is left alone")
     func followOnlyAtTheBottom() {
         let anchor = ConversationScrollAnchor()

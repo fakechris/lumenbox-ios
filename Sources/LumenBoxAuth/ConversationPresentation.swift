@@ -103,13 +103,16 @@ public struct ProcessTurns {
         for item in items {
             switch item {
             case .message(let message):
-                if message.conversationId != start?.conversationId { start = nil }
+                if message.conversationId != start?.conversationId || message.id.hasPrefix(ConversationFlow.standInPrefix) {
+                    start = nil
+                }
                 switch message.kind {
                 case .known(.person), .known(.notice): start = message
                 case .known(.teammate), .other: start = nil
                 default: break
                 }
             case .processGroup(let group):
+                if group.id.hasPrefix(ConversationFlow.standInPrefix) { start = nil }
                 guard let start else { continue }
                 owner[group.id] = start.id
                 groups[start.id, default: []].append(group.id)
@@ -231,6 +234,10 @@ public enum ConversationTimeline {
 
         let all = messages + echoes
         for message in all {
+            // Stand-ins have no recorded turn ID. Isolate even a steps-only stand-in.
+            let standIn = message.id.hasPrefix(ConversationFlow.standInPrefix)
+            if standIn { flushBuffer() }
+            defer { if standIn { flushBuffer() } }
             switch message.kind {
             case .known(.steps):
                 appendToBuffer(messageID: message.id, entries: stepEntries(of: message))
@@ -756,6 +763,15 @@ public enum ConversationSearch {
             }
         }
         return found
+    }
+
+    @MainActor
+    public static func selectIndex(current: Int?, count: Int, direction: Int, anchor: ConversationScrollAnchor) -> Int? {
+        let index = direction > 0
+            ? nextIndex(current: current, count: count)
+            : previousIndex(current: current, count: count)
+        if index != nil { anchor.userScrolledAwayFromBottom() }
+        return index
     }
 
     public static func nextIndex(current: Int?, count: Int) -> Int? {

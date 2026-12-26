@@ -767,14 +767,12 @@ struct ConversationScreen: View {
     /// To the match before or after the current one, wrapping around; a match inside a collapsed
     /// capsule opens the capsule first.
     private func step(_ direction: Int) {
-        let count = searchMatches.count
-        guard count > 0 else { return }
-        let next = direction > 0
-            ? ConversationSearch.nextIndex(current: searchIndex, count: count)
-            : ConversationSearch.previousIndex(current: searchIndex, count: count)
-        guard let next else { return }
+        let matches = searchMatches
+        guard let next = ConversationSearch.selectIndex(
+            current: searchIndex, count: matches.count, direction: direction, anchor: anchor
+        ) else { return }
         searchIndex = next
-        let match = searchMatches[next]
+        let match = matches[next]
         if let groupID = match.processGroupID {
             if let turn = ProcessTurns(timeline).owner[groupID] { collapsedTurns.remove(turn) }
             expandedGroups.insert(groupID)
