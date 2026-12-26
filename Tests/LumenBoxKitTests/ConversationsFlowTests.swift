@@ -181,6 +181,19 @@ struct ConversationsFlowTests {
         #expect(fresh.phase == .failed(.offline))
     }
 
+    @Test func composerTransportRevocationEndsAccess() async throws {
+        let world = try makeWorld()
+        defer { try? FileManager.default.removeItem(at: world.root) }
+        let flow = ConversationsFlow(
+            connectionId: "org-acme", store: world.store,
+            transportProvider: { throw InstallationProblem.accessRemoved }
+        )
+        await #expect(throws: InstallationProblem.accessRemoved) {
+            _ = try await flow.skills(for: "studio")
+        }
+        #expect(flow.phase == .failed(.accessRemoved))
+    }
+
     @Test("The device losing access empties the list")
     func accessRemoved() async throws {
         let world = try makeWorld()

@@ -176,6 +176,7 @@ struct TasksScreen: View {
                     Text("Board").tag(Shown.board)
                 }
                 .pickerStyle(.segmented)
+                .fixedSize()
                 .accessibilityIdentifier("tasks.shown")
             }
         }

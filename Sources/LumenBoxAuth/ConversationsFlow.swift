@@ -771,17 +771,20 @@ public final class ConversationsFlow {
 
     private func composerOptions(_ path: String) async throws -> Data {
         guard !sessionStore.isReplaced else { throw InstallationProblem.accessRemoved }
-        let transport = try await transportProvider()
-        let response = try await transport.send(TransportRequest(
-            method: "GET", path: path,
-            headers: ["accept": "application/json", "accept-language": Locale.preferredLanguages.first ?? "en"]
-        ))
-        guard !sessionStore.isReplaced else { throw InstallationProblem.accessRemoved }
-        if let problem = InstallationProblem.check(response) {
-            if problem == .accessRemoved { failed(problem) }
-            throw problem
+        do {
+            let transport = try await transportProvider()
+            let response = try await transport.send(TransportRequest(
+                method: "GET", path: path,
+                headers: ["accept": "application/json", "accept-language": Locale.preferredLanguages.first ?? "en"]
+            ))
+            guard !sessionStore.isReplaced else { throw InstallationProblem.accessRemoved }
+            if let problem = InstallationProblem.check(response) { throw problem }
+            return response.body
+        } catch {
+            guard !sessionStore.isReplaced else { throw InstallationProblem.accessRemoved }
+            if InstallationProblem.of(error) == .accessRemoved { failed(.accessRemoved) }
+            throw error
         }
-        return response.body
     }
 
     private func get(_ path: String, over transport: any APITransport) async throws -> Data {

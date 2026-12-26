@@ -125,7 +125,11 @@ final class CoreFlowsTests: XCTestCase {
         let app = launch("scheduled", chinese: true)
         app.tabBars.buttons["事"].tap()
         app.segmentedControls["matters.segments"].buttons["任务"].tap()
-        app.segmentedControls["tasks.shown"].buttons["看板"].tap()
+        let switcher = app.segmentedControls["tasks.shown"]
+        XCTAssertTrue(switcher.waitForExistence(timeout: 5))
+        capture("task-switcher")
+        XCTAssertGreaterThan(switcher.frame.width, 88)
+        switcher.buttons["看板"].tap()
         app.staticTexts["Publish the release brief"].tap()
         for phrase in ["等到指定日期", "到达指定日期"] {
             let label = app.descendants(matching: .any).matching(NSPredicate(

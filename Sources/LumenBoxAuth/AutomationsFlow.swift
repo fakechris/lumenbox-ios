@@ -117,6 +117,16 @@ public final class AutomationsFlow {
         }
     }
 
+    private var listSnapshot = 0
+    private var historySnapshots: [String: Int] = [:]
+
+    public func currentHold(for routine: Routine) -> RoutineHold? {
+        if (historySnapshots[routine.id] ?? 0) > listSnapshot, let history = histories[routine.id] {
+            return history.hold
+        }
+        return routine.hold
+    }
+
     // MARK: - The list
 
     /// The automations (`GET /routines`). A 404 leaves nothing to show, and nothing the matter.
@@ -127,6 +137,7 @@ public final class AutomationsFlow {
         do {
             let page = try JSONDecoder().decode(RoutinePage.self, from: try await get("/api/v1/routines"))
             guard stands(asked) else { return }
+            listSnapshot = asked.number
             routines = page.items
             changeProblems = [:]
             lastProblem = nil
@@ -161,6 +172,7 @@ public final class AutomationsFlow {
         do {
             let page = try JSONDecoder().decode(RoutineRunPage.self, from: try await get(path))
             guard stands(asked) else { return }
+            historySnapshots[routineId] = asked.number
             histories[routineId] = History(
                 runs: page.items, stall: page.stall, hold: page.hold, failures: page.failures, doneMeans: page.doneMeans
             )
@@ -201,6 +213,7 @@ public final class AutomationsFlow {
             changing = nil
             changeProblems = [:]
             routines = []
+            historySnapshots = [:]
             histories = [:]
             readings = [:]
             lastProblem = nil

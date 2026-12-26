@@ -173,12 +173,7 @@ struct AutomationScreen: View {
     /// How the last reading of its windows went, and what was read of them.
     private var reading: AutomationsFlow.Reading { automations.readings[routine.id] ?? .idle }
     private var history: AutomationsFlow.History? { automations.histories[routine.id] }
-    /// The server's pause on it: once its history is read, that word stands even when nil (turning
-    /// the automation on elsewhere clears the hold); before then, the list's snapshot stands.
-    private var hold: RoutineHold? {
-        if let history { return history.hold }
-        return shown.hold
-    }
+    private var hold: RoutineHold? { automations.currentHold(for: shown) }
 
     /// Whether nothing of it is the person's to see: the device's access is gone — said by the
     /// list, its history or its events — and what was read of it was taken along.
