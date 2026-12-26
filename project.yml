@@ -3,6 +3,10 @@ options:
   bundleIdPrefix: com.lumenopen
   deploymentTarget:
     iOS: "17.4"
+settings:
+  base:
+    MARKETING_VERSION: "1.0"
+    CURRENT_PROJECT_VERSION: "1"
 packages:
   LumenBoxKit:
     path: .
@@ -17,6 +21,12 @@ schemes:
 targets:
   LumenBox:
     type: application
+    settings:
+      base:
+        RELEASE_CHANNEL: dev
+      configs:
+        Release:
+          DEBUG_INFORMATION_FORMAT: dwarf-with-dsym
     platform: iOS
     sources:
       - App
@@ -33,7 +43,10 @@ targets:
     info:
       path: App/Info.plist
       properties:
+        CFBundleShortVersionString: "$(MARKETING_VERSION)"
+        CFBundleVersion: "$(CURRENT_PROJECT_VERSION)"
         CFBundleDisplayName: LumenBox
+        ReleaseChannel: "$(RELEASE_CHANNEL)"
         UILaunchScreen: {}
         NSFaceIDUsageDescription: Face ID confirms that it is you when you approve a high-risk request.
         # The camera reads the QR code a personal Mac shows to pair with this phone (docs/110 §3.1).
@@ -85,6 +98,8 @@ targets:
     info:
       path: Extensions/ShareExtension/Info.plist
       properties:
+        CFBundleShortVersionString: "$(MARKETING_VERSION)"
+        CFBundleVersion: "$(CURRENT_PROJECT_VERSION)"
         CFBundleDisplayName: LumenBox
         LumenBoxSharedKeychainAccessGroup: "$(AppIdentifierPrefix)com.lumenopen.LumenBox"
         NSExtension:
@@ -123,6 +138,8 @@ targets:
     info:
       path: Extensions/NotificationService/Info.plist
       properties:
+        CFBundleShortVersionString: "$(MARKETING_VERSION)"
+        CFBundleVersion: "$(CURRENT_PROJECT_VERSION)"
         LumenBoxSharedKeychainAccessGroup: "$(AppIdentifierPrefix)com.lumenopen.LumenBox"
         NSExtension:
           NSExtensionPointIdentifier: com.apple.usernotifications.service

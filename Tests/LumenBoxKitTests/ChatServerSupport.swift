@@ -1,6 +1,6 @@
 import CryptoKit
 import Foundation
-import LumenBoxContract
+@testable import LumenBoxContract
 import LumenBoxTransport
 
 // MARK: - A scripted /api/v1 with streams, for the conversation flows
@@ -127,6 +127,7 @@ final class ChatServer: StreamingTransport, @unchecked Sendable {
     var conversationsByCursor: [String: (items: [Conversation], nextCursor: String?)] = [:]
     /// What `GET /api/v1/inbox` answers: the newest page, and the page behind its cursor.
     var inbox: [InboxItem] = []
+    var receipts: [InboxReceipt] = []
     var moreInbox: [InboxItem] = []
     var inboxCursor: String?
     /// Each conversation's newest page, and the page behind its cursor.
@@ -160,6 +161,7 @@ final class ChatServer: StreamingTransport, @unchecked Sendable {
 
     /// Optional one-shot gate that holds the next GET `/api/v1/inbox` (no cursor).
     var holdNextInboxRead: ChatGate?
+    var holdNextReceiptsRead: ChatGate?
     /// Optional one-shot gate that holds the next GET `/api/v1/work?...` list read.
     var holdNextWorkRead: ChatGate?
     /// Optional queued one-shot refusals for GET `/messages` reads.
@@ -233,7 +235,13 @@ final class ChatServer: StreamingTransport, @unchecked Sendable {
             await gate.wait()
             return snapshot
         }
-        if request.method == "GET", request.path.hasPrefix("/api/v1/inbox"), !request.path.contains("cursor="),
+        if request.method == "GET", request.path.hasPrefix("/api/v1/inbox/receipts"),
+           let gate = lock.withLock({ let g = holdNextReceiptsRead; holdNextReceiptsRead = nil; return g }) {
+            let snapshot = try read(request)
+            await gate.wait()
+            return snapshot
+        }
+        if request.method == "GET", request.path.split(separator: "?").first == "/api/v1/inbox", !request.path.contains("cursor="),
            let gate = lock.withLock({ let g = holdNextInboxRead; holdNextInboxRead = nil; return g }) {
             let snapshot = try read(request)
             await gate.wait()
@@ -332,6 +340,8 @@ final class ChatServer: StreamingTransport, @unchecked Sendable {
                 let items = (cursor == nil ? messages[id] : older[id]) ?? []
                 return MessagePage(items: items, nextCursor: cursor == nil ? messageCursor : nil)
             }
+        } else if path.hasPrefix("/api/v1/inbox/receipts") {
+            page = InboxReceiptPage(items: receipts, durableSeq: Int64(receipts.count), hasMore: false, reset: false)
         } else if path.hasPrefix("/api/v1/inbox") {
             page = lock.withLock {
                 InboxPage(items: path.contains("cursor=") ? moreInbox : inbox, nextCursor: path.contains("cursor=") ? nil : inboxCursor)

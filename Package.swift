@@ -19,10 +19,13 @@ let package = Package(
                 "LumenBoxSecurity",
                 "LumenBoxAuth",
                 "LumenBoxDesktop",
+                "LumenBoxHealth",
             ]
         ),
     ],
     targets: [
+        .target(name: "LaunchSignal"),
+        .target(name: "LumenBoxHealth", dependencies: ["LaunchSignal"]),
         .target(
             name: "LumenBoxContract"
         ),
@@ -67,11 +70,13 @@ let package = Package(
                 "LumenBoxSecurity",
                 "LumenBoxAuth",
                 "LumenBoxDesktop",
+                "LumenBoxHealth",
             ],
             resources: [
                 .copy("Fixtures/cacophony-vectors.json"),
                 .copy("Fixtures/relay-test-vectors.json"),
                 .copy("Fixtures/pairing-offer-vectors.json"),
+                .copy("Fixtures/mobile-replay.json"),
             ]
         ),
     ]

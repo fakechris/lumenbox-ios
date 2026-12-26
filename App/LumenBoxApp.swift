@@ -19,28 +19,32 @@ struct LumenBoxApp: App {
     @AppStorage(Appearance.textSizeKey) private var textSize = Appearance.TextSize.standard.rawValue
 
     init() {
+        let health = LaunchHealth.shared
         let model: AppModel?
-        #if DEBUG
-        let arguments = ProcessInfo.processInfo.arguments
-        let isFixture = arguments.contains(Self.organizationQrFixtureArgument)
-            || arguments.contains(PushNotificationFixture.launchArgument)
-        #if targetEnvironment(simulator)
-        if let mode = CoreUIFixture.mode {
-            model = try? CoreUIFixture.model(for: mode)
+        if health.safeMode {
+            model = nil
         } else {
-            model = isFixture ? nil : (try? AppModel())
+            model = Self.openModel()
         }
-        #else
-        model = isFixture ? nil : (try? AppModel())
-        #endif
-        #else
-        model = try? AppModel()
-        #endif
         let appLock = AppLock.system()
         _model = State(initialValue: model)
         _appLock = State(initialValue: appLock)
         AppRuntime.model = model
         AppRuntime.appLock = appLock
+    }
+
+    private static func openModel() -> AppModel? {
+        #if DEBUG
+        let arguments = ProcessInfo.processInfo.arguments
+        let isFixture = arguments.contains(Self.organizationQrFixtureArgument)
+            || arguments.contains(PushNotificationFixture.launchArgument)
+        #if targetEnvironment(simulator)
+        if arguments.contains("--simulate-storage-failure") { return nil }
+        if let mode = CoreUIFixture.mode { return try? CoreUIFixture.model(for: mode) }
+        #endif
+        if isFixture { return nil }
+        #endif
+        return try? AppModel()
     }
 
     var body: some Scene {
@@ -50,18 +54,52 @@ struct LumenBoxApp: App {
                 PushNotificationFixture(pushDelegate: pushDelegate)
             } else if ProcessInfo.processInfo.arguments.contains(Self.organizationQrFixtureArgument) {
                 OrganisationQrConfirmationFixture()
-            } else if let model {
-                tabs
             } else {
-                unavailableStorage
+                root
             }
             #else
-            if let model {
-                tabs
-            } else {
-                unavailableStorage
-            }
+            root
             #endif
+        }
+    }
+
+    @State private var retryFailed = false
+
+    @ViewBuilder private var root: some View {
+        Group {
+            if model != nil {
+                tabs.onAppear {
+                    let resumed = LaunchHealth.shared.recovering
+                    LaunchHealth.shared.ready()
+                    if resumed { pushDelegate.startNotifications() }
+                }
+            } else if LaunchHealth.shared.safeMode {
+                ContentUnavailableView {
+                    Label("Safe mode", systemImage: "shield")
+                } description: {
+                    Text("Two launches did not finish. Storage and connections are paused. Free up space if needed, then try again.")
+                } actions: {
+                    Button("Try normal launch") {
+                        model = Self.openModel()
+                        AppRuntime.model = model
+                        retryFailed = model == nil
+                        if retryFailed { LaunchHealth.shared.failed() }
+                    }
+                    if retryFailed { Text("Storage still unavailable. Check free space and retry.") }
+                    HealthControls()
+                }
+            } else {
+                unavailableStorage.onAppear { LaunchHealth.shared.failed() }
+            }
+        }
+        .onReceive(NotificationCenter.default.publisher(for: UIApplication.willTerminateNotification)) { _ in
+            LaunchHealth.shared.terminating()
+        }
+        .onReceive(NotificationCenter.default.publisher(for: UserDefaults.didChangeNotification)) { _ in
+            LaunchHealth.shared.policyChanged()
+        }
+        .onReceive(NotificationCenter.default.publisher(for: UIApplication.didBecomeActiveNotification)) { _ in
+            LaunchHealth.shared.policyChanged()
         }
     }
 
@@ -119,6 +157,7 @@ struct MainTabsView: View {
     @State private var latestTap = 0
     @State private var signInSheet: SignInSheet?
     @State private var pairingMac = false
+    @State private var showHealth = false
     /// A sign-in's callback arrived with no sign-in under way (`INV-2666`).
     @State private var staleSignIn = false
     @State private var linkGate = OrganisationLinkConfirmationGate()
@@ -153,6 +192,8 @@ struct MainTabsView: View {
                     Button(action: signIn) {
                         Label("Sign in to an organisation", systemImage: "building")
                     }
+                    Button("Launch diagnostics") { showHealth = true }
+                        .sheet(isPresented: $showHealth) { Form { HealthControls() }.presentationDetents([.medium]) }
                 }
             } else {
                 tabs
