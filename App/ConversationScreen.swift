@@ -93,6 +93,11 @@ struct ConversationScreen: View {
     /// The roster stands beside this conversation, on an iPad in its regular width (`INV-2688`).
     @Environment(\.rosterBeside) private var rosterBeside
     @Environment(\.signInAgain) private var signInAgain
+    let isSidechat: Bool
+    @State private var sidechat: SidechatRoute?
+    @State private var sidechatDrafts: [String: SidechatDrafts] = [:]
+    @State private var recoveredQuestion = ""
+    @State private var sidechatSupported = false
     @State private var drafting = ""
     @State private var attachments: [Upload] = []
     @State private var photos: [PhotosPickerItem] = []
@@ -172,6 +177,7 @@ struct ConversationScreen: View {
     init(
         flow: ConversationFlow,
         list: ConversationsFlow,
+        isSidechat: Bool = false,
         siblings: [Conversation] = [],
         locate: String? = nil,
         onSwitch: @escaping (String) -> Void = { _ in },
@@ -179,6 +185,7 @@ struct ConversationScreen: View {
     ) {
         self.flow = flow
         self.list = list
+        self.isSidechat = isSidechat
         self.siblings = siblings
         self.onSwitch = onSwitch
         self.onOpenOthers = onOpenOthers
@@ -217,6 +224,16 @@ struct ConversationScreen: View {
 
     private var connection: InstallationConnection? {
         model.installations.first { $0.id == flow.connectionId }
+    }
+
+    private func sidechatDraft(for id: String) -> Binding<SidechatDrafts> {
+        Binding(get: { sidechatDrafts[id] ?? SidechatDrafts() },
+                set: { sidechatDrafts[id] = $0 })
+    }
+
+    private var mainChat: Bool {
+        guard !isSidechat, let chat = list.conversations.first(where: { $0.id == flow.conversationId }) else { return false }
+        return chat.kind == .known(.main) && chat.mainConversationId == nil && flow.canWrite
     }
 
     private var agentId: String? {
@@ -295,7 +312,7 @@ struct ConversationScreen: View {
         )
     }
 
-    var body: some View {
+    private var conversationPage: some View {
         page
             .conversationOpenings(
                 work: agentWork,
@@ -331,6 +348,21 @@ struct ConversationScreen: View {
             }
             .navigationTitle(title)
         .navigationBarTitleDisplayMode(.inline)
+    }
+
+    var body: some View {
+        conversationPage
+        .task(id: mainChat) {
+            sidechatSupported = false
+            guard mainChat else { return }
+            let supported = await list.supportsSidechat()
+            if !Task.isCancelled { sidechatSupported = supported }
+        }
+        .sheet(item: $sidechat, onDismiss: { anchor.endPreview(target: nil) }) { route in
+            SidechatSheet(route: route, main: flow, list: list,
+                          drafts: sidechatDraft(for: route.id),
+                          recoveredQuestion: $recoveredQuestion)
+        }
         .sheet(isPresented: $exporting) { MessageExportSheet(flow: flow) }
         // Entering a conversation, the tab bar goes: the room is the conversation's (`INV-2698`) —
         // not where the roster stands beside it: there the screen is the tabs' still (`INV-2688`).
@@ -453,7 +485,8 @@ struct ConversationScreen: View {
     }
 
     private var title: String {
-        list.conversations.first { $0.id == flow.conversationId }?.title ?? String(localized: "Conversation")
+        if isSidechat { return String(localized: "Side chat") }
+        return list.conversations.first { $0.id == flow.conversationId }?.title ?? String(localized: "Conversation")
     }
 
     /// What the conversation holds now is read: only what is written after is news to the roster
@@ -554,6 +587,16 @@ struct ConversationScreen: View {
                         message: message, flow: flow, surroundings: surroundings,
                         installation: connection?.kind ?? .organisation
                     )
+                        .modifier(SidechatMenu(message: message, enabled: sidechatSupported && mainChat,
+                                               mainId: flow.conversationId) { route in
+                            composing = false
+                            anchor.beginPreview()
+                            if route.destination == nil, !recoveredQuestion.isEmpty {
+                                sidechatDrafts[route.id, default: SidechatDrafts()].recover(recoveredQuestion)
+                                recoveredQuestion = ""
+                            }
+                            sidechat = route
+                        })
                         .listRowBackground(anchor.readingQuestionID == item.id ? Color.accentColor.opacity(0.12) : nil)
                         .accessibilityFocused($focusedQuestion, equals: item.id)
                         .id(item.id)
@@ -1014,7 +1057,7 @@ struct ConversationScreen: View {
             }
             HStack(alignment: .bottom) {
                 TextField("Message", text: $drafting, axis: .vertical)
-                    .accessibilityIdentifier("conversation.input")
+                    .accessibilityIdentifier(isSidechat ? "sidechat.follow" : "conversation.input")
                     .textFieldStyle(.roundedBorder)
                     .focused($composing)
                     .disabled(!flow.canWrite)
@@ -1057,6 +1100,7 @@ struct ConversationScreen: View {
                         }
                         .disabled(sending || uploadingCount > 0 || !failedUploads.isEmpty || (trimmed.isEmpty && attachments.isEmpty))
                         .accessibilityLabel("Send")
+                        .accessibilityIdentifier(isSidechat ? "sidechat.send" : "conversation.send")
                     }
                 }
             }
@@ -1748,12 +1792,12 @@ struct WordsView: View {
                 case .prose(let prose):
                     Text(Self.attributed(prose))
                         .readingText()
-                        .textSelection(.enabled)
+                        .modifier(MessageSelection())
                 case .code(let code):
                     ScrollView(.horizontal, showsIndicators: false) {
                         Text(code)
                             .font(.system(.callout, design: .monospaced))
-                            .textSelection(.enabled)
+                            .modifier(MessageSelection())
                     }
                     .padding(8)
                     .background(.fill.quaternary, in: RoundedRectangle(cornerRadius: 8))

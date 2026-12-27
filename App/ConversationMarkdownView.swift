@@ -91,7 +91,7 @@ struct ConversationMarkdownView: View {
             }
         }
         .frame(maxWidth: measure, alignment: .leading)
-        .textSelection(.enabled)
+        .modifier(MessageSelection())
     }
 
     private func extraGap(before index: Int, in parts: [MarkdownBlockParser.Prose]) -> CGFloat {
@@ -161,7 +161,7 @@ struct CodeBlockView: View {
             ScrollView(.horizontal, showsIndicators: false) {
                 Text(highlighted)
                     .font(.system(.callout, design: .monospaced))
-                    .textSelection(.enabled)
+                    .modifier(MessageSelection())
                     .padding(10)
             }
         }
@@ -186,7 +186,7 @@ struct MarkdownTableView: View {
                 }
             }
             .font(.footnote)
-            .textSelection(.enabled)
+            .modifier(MessageSelection())
             .padding(8)
         }
         .background(.fill.quaternary, in: RoundedRectangle(cornerRadius: 8))

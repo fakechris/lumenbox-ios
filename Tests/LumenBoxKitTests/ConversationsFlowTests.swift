@@ -64,6 +64,42 @@ struct ConversationsFlowTests {
         ChangeRecord(seq: seq, at: "2026-12-01T11:00:00Z", type: .known(.conversation), id: id, op: .known(.delete))
     }
 
+    @Test("Sidechat retries send only the cutoff and new question, never the source history")
+    func sidechat() async throws {
+        let world = try makeWorld()
+        defer { try? FileManager.default.removeItem(at: world.root) }
+        world.server.conversations = [conversation(id: "main"), conversation(id: "locked", canWrite: false)]
+        let list = makeFlow(world)
+        await list.load()
+        #expect(await !list.supportsSidechat())
+        let request = StartSidechat(sidePoint: String(repeating: "a", count: 32), text: "How long?")
+        await #expect(throws: InstallationProblem.notWritable) {
+            try await list.startSidechat(from: "locked", request: request)
+        }
+        world.server.refusalForAnswers = (404, "not-found")
+        await #expect(throws: InstallationProblem.self) {
+            try await list.startSidechat(from: "main", request: request)
+        }
+        world.server.refusalForAnswers = nil
+        world.server.sidechatDestination = "main"
+        await #expect(throws: InstallationProblem.unexpected) {
+            try await list.startSidechat(from: "main", request: request)
+        }
+        world.server.sidechatDestination = "side"
+        let id = try await list.startSidechat(from: "main", request: request)
+        #expect(id == "side")
+        #expect(list.conversation("main").echoes.isEmpty)
+        #expect(list.conversation(id).echoes.first?.text == request.text)
+        let writes = world.server.answers()
+        #expect(writes.count == 3)
+        for write in writes {
+            #expect(write.path == "/api/v1/conversations/main/sidechats")
+            #expect(write.idempotencyKey == request.clientMessageId)
+            let body = try JSONDecoder().decode([String: String].self, from: #require(write.body))
+            #expect(body == ["sidePoint": request.sidePoint, "text": request.text, "clientMessageId": request.clientMessageId])
+        }
+    }
+
     // MARK: - Reading
 
     @Test("The ledger is read first, then the list; what changed is marked, and the ledger's position kept for the next launch")

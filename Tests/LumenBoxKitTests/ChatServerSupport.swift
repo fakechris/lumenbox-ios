@@ -120,6 +120,7 @@ final class ChatServer: StreamingTransport, @unchecked Sendable {
     private var streams: [ScriptedStream] = []
     private var sent = 0
 
+    var sidechatDestination = "side"
     var conversations: [Conversation] = []
     var conversationCursor: String?
     /// The page behind a cursor of `/conversations`, by cursor: more than one page behind the first.
@@ -408,7 +409,11 @@ final class ChatServer: StreamingTransport, @unchecked Sendable {
         let number = sent
         lock.unlock()
         let body: Encodable
-        if let id = Self.conversationAction(request.path, action: "stop") {
+        if request.path.hasSuffix("/sidechats") {
+            let start = try JSONDecoder().decode(StartSidechat.self, from: request.body ?? Data())
+            body = MessageSent(messageId: "first", clientMessageId: start.clientMessageId,
+                               conversationId: sidechatDestination, acceptedAt: "2026-12-01T12:00:00Z")
+        } else if let id = Self.conversationAction(request.path, action: "stop") {
             body = TurnStop(conversationId: id, stopped: true, at: "2026-12-01T12:00:00Z")
         } else if let id = Self.conversationAction(request.path, action: "card-actions") {
             let action = try JSONDecoder().decode(CardAction.self, from: request.body ?? Data())
