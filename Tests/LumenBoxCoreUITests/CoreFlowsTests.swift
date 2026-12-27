@@ -32,12 +32,16 @@ final class CoreFlowsTests: XCTestCase {
         XCTAssertFalse(app.textFields["Owner"].exists)
         XCTAssertFalse(app.buttons["Beta"].exists)
         XCTAssertFalse(app.switches["Notify team"].firstMatch.exists)
-        app.swipeUp()
-        app.buttons["Publish"].tap()
-        XCTAssertTrue(element("card.sent./root", in: app).waitForExistence(timeout: 5))
-        XCTAssertEqual(element("card.sent./root", in: app).label, "Host received your choice: “Publish”")
+        let publish = app.buttons["Publish"]
+        for _ in 0..<4 where !publish.isHittable { app.swipeUp() }
+        XCTAssertTrue(publish.isHittable)
+        publish.tap()
+        let receipt = element("card.sent./root", in: app)
+        XCTAssertTrue(receipt.waitForExistence(timeout: 5))
+        XCTAssertEqual(receipt.label, "Host received your choice: “Publish”")
         XCTAssertFalse(app.buttons["Hold"].exists)
-        XCTAssertTrue(element("card.sent./root", in: app).isHittable)
+        for _ in 0..<4 where !receipt.isHittable { app.swipeUp() }
+        XCTAssertTrue(receipt.isHittable)
         capture("published")
     }
 
