@@ -95,7 +95,7 @@ struct ConversationScreen: View {
     @Environment(\.signInAgain) private var signInAgain
     let isSidechat: Bool
     @State private var sidechat: SidechatRoute?
-    @State private var sidechatDrafts: [String: SidechatDraft] = [:]
+    @State private var sidechatDrafts: [String: SidechatDrafts] = [:]
     @State private var recoveredQuestion = ""
     @State private var sidechatSupported = false
     @State private var drafting = ""
@@ -226,8 +226,8 @@ struct ConversationScreen: View {
         model.installations.first { $0.id == flow.connectionId }
     }
 
-    private func sidechatDraft(for id: String) -> Binding<SidechatDraft> {
-        Binding(get: { sidechatDrafts[id] ?? SidechatDraft() },
+    private func sidechatDraft(for id: String) -> Binding<SidechatDrafts> {
+        Binding(get: { sidechatDrafts[id] ?? SidechatDrafts() },
                 set: { sidechatDrafts[id] = $0 })
     }
 
@@ -360,7 +360,7 @@ struct ConversationScreen: View {
         }
         .sheet(item: $sidechat, onDismiss: { anchor.endPreview(target: nil) }) { route in
             SidechatSheet(route: route, main: flow, list: list,
-                          draft: sidechatDraft(for: route.id),
+                          drafts: sidechatDraft(for: route.id),
                           recoveredQuestion: $recoveredQuestion)
         }
         .sheet(isPresented: $exporting) { MessageExportSheet(flow: flow) }
@@ -591,6 +591,10 @@ struct ConversationScreen: View {
                                                mainId: flow.conversationId) { route in
                             composing = false
                             anchor.beginPreview()
+                            if route.destination == nil, !recoveredQuestion.isEmpty {
+                                sidechatDrafts[route.id, default: SidechatDrafts()].recover(recoveredQuestion)
+                                recoveredQuestion = ""
+                            }
                             sidechat = route
                         })
                         .listRowBackground(anchor.readingQuestionID == item.id ? Color.accentColor.opacity(0.12) : nil)

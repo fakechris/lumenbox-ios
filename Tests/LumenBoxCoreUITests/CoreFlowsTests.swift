@@ -75,6 +75,84 @@ final class CoreFlowsTests: XCTestCase {
         capture("sidechat-reselected")
     }
 
+    func testSidechatDraftConflict() {
+        let app = launch("sidechat")
+        element("roster.agent.studio-agent", in: app).tap()
+        let question = element("sidechat.input", in: app)
+        func open(_ name: String) {
+            let source = app.staticTexts[name]
+            XCTAssertTrue(source.wait(for: \.isHittable, toEqual: true, timeout: 10))
+            source.press(forDuration: 1)
+            element("Start side chat here", in: app).tap()
+            XCTAssertTrue(question.waitForExistence(timeout: 5))
+        }
+        open("Plan A")
+        question.tap()
+        question.typeText("Original draft")
+        app.buttons["Back to chat"].tap()
+        open("Plan B")
+        question.tap()
+        question.typeText("Recovered question")
+        app.buttons["Send to side chat"].tap()
+        app.buttons["Refresh and choose again"].tap()
+        open("Plan A")
+        XCTAssertEqual(question.value as? String, "Recovered question")
+        capture("recovered-on-A")
+        app.buttons["Back to chat"].tap()
+        open("Plan C")
+        XCTAssertFalse(app.buttons["Send to side chat"].isEnabled)
+        XCTAssertNotEqual(question.value as? String, "Recovered question")
+        capture("unrelated-empty")
+        app.buttons["Back to chat"].tap()
+        open("Plan A")
+        app.buttons["Switch draft"].tap()
+        XCTAssertEqual(question.value as? String, "Original draft")
+        capture("original-on-A")
+    }
+
+    func testSidechatMidHistory() throws {
+        let app = launch("sidechat-long")
+        element("roster.agent.studio-agent", in: app).tap()
+        let input = element("conversation.input", in: app)
+        XCTAssertTrue(input.waitForExistence(timeout: 10))
+        input.tap()
+        input.typeText("Continue here")
+        app.buttons["conversation.questions"].tap()
+        element("question.msg:middle", in: app).tap()
+        app.buttons["Jump to question"].tap()
+        let source = app.staticTexts["Plan A"]
+        XCTAssertTrue(source.wait(for: \.isHittable, toEqual: true, timeout: 10))
+        let latest = app.buttons["Back to bottom"]
+        XCTAssertTrue(latest.waitForExistence(timeout: 5))
+        let count = try XCTUnwrap(latest.value as? String)
+        capture("middle-before")
+        let position = source.frame.minY
+        source.press(forDuration: 1)
+        element("Start side chat here", in: app).tap()
+        let question = element("sidechat.input", in: app)
+        question.tap()
+        question.typeText("How long?")
+        app.buttons["Send to side chat"].tap()
+        XCTAssertTrue(app.staticTexts["Plan A takes two days."].waitForExistence(timeout: 10))
+        app.buttons["Back to chat"].tap()
+        XCTAssertTrue(latest.wait(for: \.isHittable, toEqual: true, timeout: 5))
+        XCTAssertNotEqual(latest.value as? String, count)
+        XCTAssertTrue(source.isHittable)
+        XCTAssertEqual(source.frame.minY, position, accuracy: 3)
+        XCTAssertEqual(input.value as? String, "Continue here")
+        capture("middle-after")
+        latest.tap()
+        XCTAssertTrue(app.staticTexts["The main schedule changed."].wait(for: \.isHittable, toEqual: true, timeout: 5))
+        app.buttons["conversation.send"].tap()
+        XCTAssertTrue(app.staticTexts["Continue here"].waitForExistence(timeout: 5))
+        app.navigationBars.buttons.firstMatch.tap()
+        element("roster.agent.studio-agent", in: app).tap()
+        if latest.waitForExistence(timeout: 2) { latest.tap() }
+        XCTAssertTrue(app.staticTexts["Schedule confirmed."].wait(for: \.isHittable, toEqual: true, timeout: 10))
+        XCTAssertTrue(app.staticTexts["Continue here"].isHittable)
+        capture("main-continued")
+    }
+
     func testSidechat() {
         let app = launch("sidechat")
         element("roster.agent.studio-agent", in: app).tap()

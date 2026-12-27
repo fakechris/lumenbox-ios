@@ -181,7 +181,7 @@ actor CoreUITransport: StreamingTransport {
     func send(_ request: TransportRequest) async throws -> TransportResponse {
         let path = request.path.split(separator: "?", maxSplits: 1).first.map(String.init) ?? request.path
         switch (request.method, path) {
-        case ("GET", Self.root + "/meta") where CoreUIFixture.mode == "sidechat":
+        case ("GET", Self.root + "/meta") where CoreUIFixture.mode?.hasPrefix("sidechat") == true:
             return raw(#"{"capabilities":["startSidechat"]}"#)
         case ("POST", Self.chat + "/sidechats"):
             let start = try input(StartSidechat.self, request)
@@ -231,7 +231,7 @@ actor CoreUITransport: StreamingTransport {
                                        scopes: ["chat:write", "agents:read", "work:decide"], createdAt: Self.timestamp, expiresAt: Self.timestamp)
             ))
         case ("GET", Self.root + "/conversations"):
-            return try json(ConversationPage(items: opener == nil && !showsApproval && !["report", "report-long", "history", "export", "export-long", "cards", "cards-hold", "sidechat"].contains(CoreUIFixture.mode ?? "") ? [] : [conversation]))
+            return try json(ConversationPage(items: opener == nil && !showsApproval && !["report", "report-long", "history", "export", "export-long", "cards", "cards-hold", "sidechat", "sidechat-long"].contains(CoreUIFixture.mode ?? "") ? [] : [conversation]))
         case ("POST", Self.root + "/conversations"):
             let value = try input(StartConversation.self, request)
             guard value.agentId == conversation.agentId, !value.text.isEmpty,
@@ -283,12 +283,38 @@ actor CoreUITransport: StreamingTransport {
             guard valid, action.clientMessageId == request.idempotencyKey,
                   cardReceipts.insert(action.surfaceId).inserted else { return TransportResponse(statusCode: 400) }
             return raw("{}")
-        case ("GET", Self.chat + "/messages") where CoreUIFixture.mode == "sidechat":
+        case ("POST", Self.chat + "/messages") where CoreUIFixture.mode == "sidechat-long":
+            let value = try input(SendMessage.self, request)
+            received = Message(id: "continued", conversationId: conversation.id, kind: .known(.person),
+                               text: value.text, sentIds: ["main-send"])
+            return try json(MessageSent(messageId: "main-send", clientMessageId: value.clientMessageId,
+                                        conversationId: conversation.id, acceptedAt: Self.timestamp))
+        case ("GET", Self.chat + "/messages") where CoreUIFixture.mode == "sidechat-long":
+            let chat = conversation.id
+            var items = (1...32).map { number in
+                Message(id: "note-\(number)", conversationId: chat, kind: .known(.agent), text: "Project note \(number)")
+            }
+            items.insert(Message(id: "middle", conversationId: chat, kind: .known(.person),
+                                 text: "Which plan should we use?"), at: 16)
+            items.insert(Message(id: "a", conversationId: chat, kind: .known(.agent), text: "Plan A",
+                                 sidePoint: String(repeating: "a", count: 32)), at: 17)
+            if !sideMessages.isEmpty {
+                items.append(Message(id: "update", conversationId: chat, kind: .known(.agent),
+                                     text: "The main schedule changed."))
+            }
+            if let received {
+                items.append(received)
+                items.append(Message(id: "confirmed", conversationId: chat, kind: .known(.agent),
+                                     text: "Schedule confirmed."))
+            }
+            return try json(MessagePage(items: items))
+        case ("GET", Self.chat + "/messages") where CoreUIFixture.mode?.hasPrefix("sidechat") == true:
             let links = sideMessages.isEmpty ? "[]" : #"[{"conversationId":"side","title":"How long?"}]"#
             return raw(#"""
             {"items":[
               {"id":"a","conversationId":"studio-chat","kind":"agent","text":"Plan A","sidePoint":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","sidechats":\#(links)},
-              {"id":"b","conversationId":"studio-chat","kind":"agent","text":"Plan B","sidePoint":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"}
+              {"id":"b","conversationId":"studio-chat","kind":"agent","text":"Plan B","sidePoint":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"},
+              {"id":"c","conversationId":"studio-chat","kind":"agent","text":"Plan C","sidePoint":"cccccccccccccccccccccccccccccccc"}
             ]}
             """#)
         case ("GET", Self.chat + "/messages"):
@@ -413,7 +439,7 @@ actor CoreUITransport: StreamingTransport {
             return CoreUIEventStream([])
         case Self.chat + "/stream":
             if CoreUIFixture.mode?.hasPrefix("turns") == true { return CoreUIEventStream([]) }
-            if ["report", "report-long", "delivery", "export", "export-long", "cards", "cards-hold", "sidechat"].contains(CoreUIFixture.mode ?? "") { return CoreUIEventStream([]) }
+            if ["report", "report-long", "delivery", "export", "export-long", "cards", "cards-hold", "sidechat", "sidechat-long"].contains(CoreUIFixture.mode ?? "") { return CoreUIEventStream([]) }
             if CoreUIFixture.mode == "markdown" {
                 let rows = (1...60).map { "| 文件\($0) | 完成 | \($0) |" }.joined(separator: "\n")
                 let code = (1...60).map { "let item\($0) = \"内容\"" }.joined(separator: "\n")

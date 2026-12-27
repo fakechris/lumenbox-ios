@@ -75,11 +75,27 @@ struct SidechatDraft {
     }
 }
 
+struct SidechatDrafts {
+    var current = SidechatDraft()
+    private(set) var saved: [SidechatDraft] = []
+
+    mutating func recover(_ question: String) {
+        guard !question.isEmpty, current.text != question else { return }
+        if !current.text.isEmpty { saved.insert(current, at: 0) }
+        current = SidechatDraft(text: question)
+    }
+
+    mutating func advance(keepingCurrent: Bool = false) {
+        if keepingCurrent && !current.text.isEmpty { saved.append(current) }
+        current = saved.isEmpty ? SidechatDraft() : saved.removeFirst()
+    }
+}
+
 struct SidechatSheet: View {
     let route: SidechatRoute
     let main: ConversationFlow
     let list: ConversationsFlow
-    @Binding var draft: SidechatDraft
+    @Binding var drafts: SidechatDrafts
     @Binding var recoveredQuestion: String
     @Environment(\.dismiss) private var dismiss
     @State private var started: String?
@@ -127,15 +143,15 @@ struct SidechatSheet: View {
                 Text("Includes visible text through this message. Replies stay in the side chat.")
             }
             Section {
-                TextField("Ask a separate question", text: $draft.text, axis: .vertical)
+                TextField("Ask a separate question", text: $drafts.current.text, axis: .vertical)
                     .lineLimit(3...8)
                     .accessibilityIdentifier("sidechat.input")
                     .disabled(sending)
                 if stale {
                     Text("This message is unavailable. Refresh and choose a message again. Your question will be kept.")
                     Button("Refresh and choose again") {
-                        recoveredQuestion = draft.text
-                        draft = SidechatDraft()
+                        recoveredQuestion = drafts.current.text
+                        drafts.advance()
                         Task { await main.refreshSidechatSource(route.source) }
                         dismiss()
                     }
@@ -151,14 +167,18 @@ struct SidechatSheet: View {
                     } label: {
                         if sending { ProgressView() } else { Text("Send to side chat") }
                     }
-                    .disabled(sending || !main.canWrite || draft.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                    .disabled(sending || !main.canWrite || drafts.current.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                 }
             }
-        }
-        .onAppear {
-            if draft.text.isEmpty {
-                draft.text = recoveredQuestion
-                recoveredQuestion = ""
+            if let other = drafts.saved.first {
+                Section {
+                    Text(other.text).lineLimit(3)
+                    Button("Switch draft") {
+                        drafts.advance(keepingCurrent: true)
+                        if !stale { problem = nil }
+                    }
+                    .disabled(sending)
+                }
             }
         }
     }
@@ -167,10 +187,10 @@ struct SidechatSheet: View {
         defer { sending = false }
         guard let point = route.source.sidePoint, !stale else { return }
         problem = nil
-        let request = draft.request(at: point)
+        let request = drafts.current.request(at: point)
         do {
             started = try await list.startSidechat(from: main.conversationId, request: request)
-            draft = SidechatDraft()
+            drafts.advance()
         } catch {
             problem = InstallationProblem.of(error)
         }
