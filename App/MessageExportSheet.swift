@@ -180,8 +180,7 @@ struct MessageExportSheet: View {
                         phrase = ""
                         problem = nil
                     } catch {
-                        reset()
-                        problem = "Image too long. Select fewer or shorter messages."
+                        problem = "Mask too large. Try a more specific phrase or reselect messages."
                     }
                 }
                 .disabled(phrase.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)

@@ -35,8 +35,13 @@ struct MessageExportTests {
         #expect(MessageExport.choices(from: messages).map(\.text) == ["Answer"])
         let host = Host()
         await host.answer(second.replacingOccurrences(of: "For SAM", with: "<think>private</think>Answer"))
-        let review = try await MessageExport.load(["m_b"], path: path, over: host)
+        var review = try await MessageExport.load(["m_b"], path: path, over: host)
         #expect(review.items.map(\.text) == ["Answer"])
+        review.mask("Answer")
+        try await review.verify(path: path, over: host)
+        #expect(review.items.map(\.text) == ["•••"])
+        await host.answer(second.replacingOccurrences(of: "For SAM", with: "<think>changed</think>Answer"))
+        await #expect(throws: MessageExport.Failure.changed) { try await review.verify(path: path, over: host) }
         await host.answer(second.replacingOccurrences(of: "For SAM", with: String(repeating: "a", count: 64_001)))
         await #expect(throws: MessageExport.Failure.tooLarge) {
             try await MessageExport.load(["m_b"], path: path, over: host)

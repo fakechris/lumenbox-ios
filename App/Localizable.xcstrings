@@ -177,6 +177,17 @@
         }
       }
     },
+    "Mask too large. Try a more specific phrase or reselect messages.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "遮盖后图片过大，请输入更具体的文字或重选消息。"
+          }
+        }
+      }
+    },
     "Image too long. Select fewer or shorter messages.": {
       "extractionState": "manual",
       "localizations": {

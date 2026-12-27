@@ -67,7 +67,7 @@ public struct MessageExport: Sendable {
 
     func verify(path: String, over transport: any APITransport) async throws {
         let fresh = try await Self.load(selection, path: path, over: transport)
-        guard zip(original, fresh.items).allSatisfy({ a, b in
+        guard zip(original, fresh.original).allSatisfy({ a, b in
             a.id.utf8.elementsEqual(b.id.utf8) && a.kind == b.kind && a.text.utf8.elementsEqual(b.text.utf8)
         }) else { throw Failure.changed }
     }
