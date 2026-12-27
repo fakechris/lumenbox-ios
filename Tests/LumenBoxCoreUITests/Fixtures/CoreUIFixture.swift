@@ -76,7 +76,33 @@ actor CoreUITransport: StreamingTransport {
     private static let attachmentContent = attachment + "/content?link=fixture"
     private static let deliverableContent = "/api/v1/deliverables/studio-deliverable/content?link=fixture"
     private static let timestamp = "2026-12-17T12:00:00Z"
-    private static let attachmentBytes = Data("These are the message attachment bytes.".utf8)
+    private static let report = """
+    ## 三、主要方案
+
+    | 名称 | 说明 | 评价 |
+    | --- | --- | --- |
+    | **Aurora** | 支持中文和 English 混排 | 适合需要快速浏览资料的团队。 |
+    | **示例 Cloudberry Exchange** | 长文本表格中的换行和阅读体验 | 可用，详见[官网](https://example.org/) |
+
+    ---
+
+    详见[公开资料](https://example.org/details/overview)与**要点**。
+
+    [下载 示例报告](/home/box/work/chats/fork/demo/outbox/示例报告.md)
+
+    *以上仅为测试资料。*
+    """
+    private static let isReport = ["report", "report-long"].contains(CoreUIFixture.mode ?? "")
+    private static let attachmentName = isReport ? "示例报告.md" : "Session notes.txt"
+    private static let attachmentType = isReport ? "text/markdown" : "text/plain"
+    private static let attachmentBytes: Data = {
+        guard isReport else { return Data("These are the message attachment bytes.".utf8) }
+        let section = report.components(separatedBy: "[下载")[0]
+        let body = CoreUIFixture.mode == "report-long"
+            ? String(repeating: section, count: 8) + "报告结束"
+            : section
+        return Data(("# 示例报告\n\n" + body).utf8)
+    }()
     private static let deliverableBytes = Data("Studio delivery is ready for review.".utf8)
 
     private var typingStream: CoreUIEventStream?
@@ -138,7 +164,7 @@ actor CoreUITransport: StreamingTransport {
                                        scopes: ["chat:write", "agents:read", "work:decide"], createdAt: Self.timestamp, expiresAt: Self.timestamp)
             ))
         case ("GET", Self.root + "/conversations"):
-            return try json(ConversationPage(items: opener == nil && !showsApproval && !["history", "export", "export-long"].contains(CoreUIFixture.mode ?? "") ? [] : [conversation]))
+            return try json(ConversationPage(items: opener == nil && !showsApproval && !["report", "report-long", "history", "export", "export-long"].contains(CoreUIFixture.mode ?? "") ? [] : [conversation]))
         case ("POST", Self.root + "/conversations"):
             let value = try input(StartConversation.self, request)
             guard value.agentId == conversation.agentId, !value.text.isEmpty,
@@ -197,8 +223,14 @@ actor CoreUITransport: StreamingTransport {
             if CoreUIFixture.mode == "remote" { otherDeviceDecided = true }
             if let received { return try json(MessagePage(items: [received])) }
             let attachment = try JSONDecoder().decode(MessageAttachment.self, from: Data(
-                #"{"id":"studio-attachment","name":"Session notes.txt","mimeType":"text/plain"}"#.utf8
+                #"{"id":"studio-attachment","name":"\#(Self.attachmentName)","mimeType":"\#(Self.attachmentType)"}"#.utf8
             ))
+            if Self.isReport {
+                return try json(MessagePage(items: [
+                    Message(id: "report", conversationId: conversation.id, kind: .known(.agent),
+                            text: Self.report, attachments: [attachment])
+                ]))
+            }
             if CoreUIFixture.mode?.hasPrefix("turns") == true || CoreUIFixture.mode == "markdown" {
                 let draft = switch CoreUIFixture.mode {
                 case "turns-zh": "会议纪要已经整理好了，附件中列出了各项决定的负责人、交付日期和仍需确认的两个问题。请在发布前核对。"
@@ -229,7 +261,7 @@ actor CoreUITransport: StreamingTransport {
         case ("GET", Self.root + "/changes"):
             return try json(Changes(items: [], durableSeq: 0, hasMore: false, reset: false))
         case ("GET", Self.attachment):
-            return raw(#"{"id":"studio-attachment","conversationId":"studio-chat","name":"Session notes.txt","mimeType":"text/plain","sizeBytes":\#(Self.attachmentBytes.count),"sha256":"\#(digest(Self.attachmentBytes))","url":"\#(Self.attachmentContent)","urlExpiresAt":"\#(Self.timestamp)"}"#)
+            return raw(#"{"id":"studio-attachment","conversationId":"studio-chat","name":"\#(Self.attachmentName)","mimeType":"\#(Self.attachmentType)","sizeBytes":\#(Self.attachmentBytes.count),"sha256":"\#(digest(Self.attachmentBytes))","url":"\#(Self.attachmentContent)","urlExpiresAt":"\#(Self.timestamp)"}"#)
         case ("GET", Self.attachment + "/content") where request.path == Self.attachmentContent && !request.requiresCredential:
             return TransportResponse(statusCode: 200, body: Self.attachmentBytes)
         case ("GET", Self.root + "/inbox"):
@@ -287,7 +319,7 @@ actor CoreUITransport: StreamingTransport {
         switch request.path {
         case Self.chat + "/stream":
             if CoreUIFixture.mode?.hasPrefix("turns") == true { return CoreUIEventStream([]) }
-            if ["delivery", "export", "export-long"].contains(CoreUIFixture.mode ?? "") { return CoreUIEventStream([]) }
+            if ["report", "report-long", "delivery", "export", "export-long"].contains(CoreUIFixture.mode ?? "") { return CoreUIEventStream([]) }
             if CoreUIFixture.mode == "markdown" {
                 let rows = (1...60).map { "| 文件\($0) | 完成 | \($0) |" }.joined(separator: "\n")
                 let code = (1...60).map { "let item\($0) = \"内容\"" }.joined(separator: "\n")

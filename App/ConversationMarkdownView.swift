@@ -22,10 +22,13 @@ struct ConversationMarkdownView: View {
     @ScaledMetric private var paragraphGap = 12
     @ScaledMetric private var tightGap = 6
     @ScaledMetric private var measure = 600
-    let text: String
+    let blocks: [MarkdownBlockParser.Block]
     /// The agent's work: a task the words name by its id is a link to its page (`AgentWork`).
     var work: [Work] = []
-    private var blocks: [MarkdownBlockParser.Block] { MarkdownBlockParser.parse(text) }
+    var attachments: [MessageAttachment] = []
+    var openFile: (MessageAttachment) -> Void = { _ in }
+    @Environment(\.openURL) private var openURL
+    @State private var missingFile = false
 
     var body: some View {
         VStack(alignment: .leading, spacing: paragraphGap) {
@@ -36,9 +39,29 @@ struct ConversationMarkdownView: View {
                 case .code(let language, let code):
                     CodeBlockView(language: language, code: code)
                 case .table(let headers, let rows):
-                    MarkdownTableView(headers: headers, rows: rows)
+                    MarkdownTableView(headers: headers, rows: rows, inline: inline)
                 }
             }
+        }
+        .environment(\.openURL, OpenURLAction { url in
+            if url.scheme == nil {
+                if let host = url.host, !host.isEmpty, let web = URL(string: "https:" + url.absoluteString) {
+                    openURL(web)
+                } else if let file = MarkdownBlockParser.attachment(for: url, in: attachments) {
+                    openFile(file)
+                } else {
+                    missingFile = true
+                }
+                return .handled
+            }
+            guard !url.isFileURL else { return .discarded }
+            openURL(url)
+            return .handled
+        })
+        .alert("Could not open it", isPresented: $missingFile) {
+            Button("OK", role: .cancel) {}
+        } message: {
+            Text("This file is no longer available.")
         }
     }
 
@@ -47,6 +70,8 @@ struct ConversationMarkdownView: View {
         return VStack(alignment: .leading, spacing: tightGap) {
             ForEach(Array(parts.enumerated()), id: \.offset) { index, part in
                 switch part {
+                case .divider:
+                    Divider().padding(.vertical, tightGap)
                 case .heading(let level, let text):
                     inline(text)
                         .font(level <= 2 ? .title3.weight(.semibold) : .headline)
@@ -85,7 +110,14 @@ struct ConversationMarkdownView: View {
     /// is shown as it is.
     private static func attributed(_ prose: String) -> AttributedString {
         let options = AttributedString.MarkdownParsingOptions(interpretedSyntax: .inlineOnlyPreservingWhitespace)
-        return (try? AttributedString(markdown: prose, options: options)) ?? AttributedString(prose)
+        guard var words = try? AttributedString(markdown: prose, options: options) else {
+            return AttributedString(prose)
+        }
+        // Some scripts have no italic face in the system font.
+        for run in words.runs where run.inlinePresentationIntent?.contains(.emphasized) == true && run.link == nil {
+            words[run.range].foregroundColor = Color.secondary
+        }
+        return words
     }
 }
 
@@ -141,33 +173,33 @@ struct CodeBlockView: View {
 struct MarkdownTableView: View {
     let headers: [String]
     let rows: [[String]]
-
-    private var columnCount: Int { headers.count }
+    let inline: (String) -> Text
+    @ScaledMetric(relativeTo: .footnote) private var cellWidth = 98
 
     var body: some View {
-        ScrollView(.horizontal, showsIndicators: false) {
-            Grid(alignment: .leading, horizontalSpacing: 12, verticalSpacing: 6) {
-                GridRow {
-                    ForEach(Array(headers.enumerated()), id: \.offset) { _, header in
-                        Text(header)
-                            .font(.caption.weight(.semibold))
-                    }
-                }
+        ScrollView(.horizontal) {
+            VStack(alignment: .leading, spacing: 10) {
+                row(headers).fontWeight(.semibold)
                 Divider()
-                    .gridCellColumns(max(columnCount, 1))
-                ForEach(Array(rows.enumerated()), id: \.offset) { _, row in
-                    GridRow {
-                        ForEach(Array(row.enumerated()), id: \.offset) { _, cell in
-                            Text(cell)
-                                .font(.caption)
-                                .textSelection(.enabled)
-                        }
-                    }
+                ForEach(Array(rows.enumerated()), id: \.offset) { _, cells in
+                    row(cells)
                 }
             }
+            .font(.footnote)
+            .textSelection(.enabled)
             .padding(8)
         }
         .background(.fill.quaternary, in: RoundedRectangle(cornerRadius: 8))
+    }
+
+    private func row(_ cells: [String]) -> some View {
+        HStack(alignment: .top, spacing: 8) {
+            ForEach(Array(cells.enumerated()), id: \.offset) { _, cell in
+                inline(cell)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .frame(width: cellWidth, alignment: .leading)
+            }
+        }
     }
 }
 
