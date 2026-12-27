@@ -566,6 +566,20 @@ public final class HonestWorkingStateMachine {
 /// Splits agent Markdown into prose, fenced code blocks (preserving language tag), and GFM pipe
 /// tables for native rendering in SwiftUI (`INV-2281`).
 public enum MarkdownBlockParser {
+    /// An outbox path identifies an attachment, never a local file or a download URL.
+    public static func attachment(for url: URL, in attachments: [MessageAttachment]) -> MessageAttachment? {
+        guard url.scheme == nil, url.host == nil, url.query == nil, url.fragment == nil else { return nil }
+        let path = url.path(percentEncoded: false)
+        let parts = path.split(separator: "/", omittingEmptySubsequences: false)
+        guard path.hasPrefix("/home/box/work/chats/"), parts.count >= 8,
+              parts.dropFirst().allSatisfy({ !$0.isEmpty && $0 != "." && $0 != ".." }),
+              parts[parts.count - 2] == "outbox", let name = parts.last else { return nil }
+        let matches = attachments.filter { $0.name == name }
+        guard matches.count == 1, let file = matches.first,
+              file.unavailable != true || file.deliverableId != nil else { return nil }
+        return file
+    }
+
     public enum Block: Equatable, Sendable {
         case prose(String)
         case code(language: String?, code: String)
@@ -576,6 +590,7 @@ public enum MarkdownBlockParser {
         case heading(level: Int, text: String)
         case paragraph(String)
         case bullet(String)
+        case divider
     }
 
     /// Only for prose, after fences and tables are isolated. Keep ordinary line breaks
@@ -595,6 +610,13 @@ public enum MarkdownBlockParser {
         for line in prose.split(separator: "\n", omittingEmptySubsequences: false) {
             if line.allSatisfy(\.isWhitespace) {
                 flush()
+                continue
+            }
+            let marks = line.lazy.filter { !$0.isWhitespace }
+            if let marker = marks.first, "-*_".contains(marker),
+               marks.prefix(3).count == 3, marks.allSatisfy({ $0 == marker }) {
+                flush()
+                result.append(.divider)
                 continue
             }
             let level = line.prefix { $0 == "#" }.count

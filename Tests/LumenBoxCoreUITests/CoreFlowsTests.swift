@@ -269,6 +269,46 @@ final class CoreFlowsTests: XCTestCase {
         capture("composer-options")
     }
 
+    func testMarkdownReport() {
+        let app = launch("report", chinese: true)
+        element("roster.agent.studio-agent", in: app).tap()
+        let attachment = app.buttons["conversation.file.studio-attachment"]
+        XCTAssertTrue(attachment.waitForExistence(timeout: 10))
+        XCTAssertTrue(app.staticTexts["Aurora"].exists)
+        XCTAssertFalse(app.staticTexts["---"].exists)
+        let mixed = app.staticTexts["支持中文和 English 混排"]
+        let second = app.staticTexts["长文本表格中的换行和阅读体验"]
+        XCTAssertLessThan(mixed.frame.maxY, second.frame.minY)
+        capture("report-chat")
+        let share = element("deliverable.saveOrShare", in: app)
+        element("下载 示例报告", in: app).tap()
+        XCTAssertTrue(share.waitForExistence(timeout: 10))
+        XCTAssertTrue(app.staticTexts["示例报告"].exists)
+        capture("report-link")
+        app.buttons["deliverable.done"].tap()
+        XCTAssertTrue(share.waitForNonExistence(timeout: 5))
+        attachment.tap()
+        XCTAssertTrue(share.waitForExistence(timeout: 10))
+        XCTAssertTrue(app.staticTexts["示例报告"].exists)
+        capture("report-card")
+    }
+
+    func testLongMarkdownReportKeepsActionsVisible() {
+        let app = launch("report-long", chinese: true)
+        element("roster.agent.studio-agent", in: app).tap()
+        app.buttons["conversation.file.studio-attachment"].tap()
+        let done = app.buttons["deliverable.done"]
+        XCTAssertTrue(done.waitForExistence(timeout: 10))
+        let end = app.staticTexts["报告结束"]
+        XCTAssertFalse(end.isHittable)
+        for _ in 0..<8 where !end.isHittable { app.swipeUp() }
+        XCTAssertTrue(end.isHittable)
+        XCTAssertTrue(element("deliverable.saveOrShare", in: app).isHittable)
+        capture("report-end")
+        done.tap()
+        XCTAssertTrue(done.waitForNonExistence(timeout: 5))
+    }
+
     func testTypingDuringMarkdownStream() {
         let app = launch("markdown")
         app.tabBars.buttons["Matters"].tap()

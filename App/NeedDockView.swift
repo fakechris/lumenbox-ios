@@ -710,31 +710,47 @@ struct AgentWorkScreen: View {
     }
 }
 
-/// A deliverable in the system's preview (`QuickLook`), with the way to keep it: the share sheet
+/// A rendered report or Quick Look preview, with the way to keep it: the share sheet
 /// offers Files, among others. The bytes stay under complete file protection until the preview
 /// closes (`PreparedPreviewFile`).
 struct DeliverablePreviewSheet: View {
+    @Environment(\.dismiss) private var dismiss
     let file: PreparedPreviewFile
 
     var body: some View {
-        QuickLookPreview(file: file)
-            .ignoresSafeArea()
-            .safeAreaInset(edge: .bottom, spacing: 0) {
-                HStack(spacing: 8) {
-                    Text(file.url.lastPathComponent)
-                        .font(.footnote)
-                        .lineLimit(1)
-                        .truncationMode(.middle)
-                    Spacer(minLength: 0)
-                    ShareLink(item: file.url) {
-                        Label("Save or share…", systemImage: "square.and.arrow.down")
-                    }
-                    .accessibilityIdentifier("deliverable.saveOrShare")
+        Group {
+            if let markdown = file.markdown, !markdown.isEmpty {
+                ScrollView {
+                    ConversationMarkdownView(text: markdown)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding()
                 }
-                .padding(.horizontal, 16)
-                .padding(.vertical, 10)
-                .background(.bar)
+                .presentationDragIndicator(.visible)
+            } else {
+                QuickLookPreview(file: file)
+                    .ignoresSafeArea()
             }
+        }
+        .safeAreaInset(edge: .bottom, spacing: 0) {
+            HStack(spacing: 8) {
+                Text(file.url.lastPathComponent)
+                    .font(.footnote)
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+                Spacer(minLength: 0)
+                ShareLink(item: file.url) {
+                    Label("Save or share…", systemImage: "square.and.arrow.down")
+                }
+                .accessibilityIdentifier("deliverable.saveOrShare")
+                if file.markdown?.isEmpty == false {
+                    Button("Done") { dismiss() }
+                        .accessibilityIdentifier("deliverable.done")
+                }
+            }
+            .padding(.horizontal, 16)
+            .padding(.vertical, 10)
+            .background(.bar)
+        }
     }
 }
 

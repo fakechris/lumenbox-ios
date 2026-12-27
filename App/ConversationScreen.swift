@@ -1528,7 +1528,8 @@ struct AgentWordsView: View {
                     .foregroundStyle(.secondary)
             }
             if !text.isEmpty {
-                ConversationMarkdownView(text: text, work: surroundings.work)
+                ConversationMarkdownView(text: text, work: surroundings.work,
+                                         attachments: attachments ?? [], openFile: surroundings.openFile)
             }
             if let attachments {
                 ForEach(attachments.indices, id: \.self) { index in

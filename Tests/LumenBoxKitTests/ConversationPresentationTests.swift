@@ -741,6 +741,30 @@ struct HonestWorkingStateMachineTests {
 
 @Suite("The agent's Markdown as blocks", .timeLimit(.minutes(1)))
 struct MarkdownBlockParserTests {
+    @Test func rulesAreNotBulletsOrCode() {
+        #expect(MarkdownBlockParser.paragraphs("前言\n---\n* * *\n___\n- 项目\n\n--") == [
+            .paragraph("前言"), .divider, .divider, .divider, .bullet("项目"), .paragraph("--")
+        ])
+        #expect(MarkdownBlockParser.parse("```\n---\n```") == [.code(language: nil, code: "---")])
+    }
+
+    @Test func outboxLinksRequireOneMatchingMessageFile() throws {
+        let file = try JSONDecoder().decode(MessageAttachment.self, from: Data(
+            #"{"id":"report","name":"示例报告.md"}"#.utf8
+        ))
+        let path = "/home/box/work/chats/fork/demo/outbox/示例报告.md"
+        let link = try AttributedString(markdown: "[下载](\(path))", options: .init(interpretedSyntax: .inlineOnlyPreservingWhitespace))
+        let url = try #require(link.runs.first?.link)
+        #expect(MarkdownBlockParser.attachment(for: url, in: [file]) == file)
+        #expect(MarkdownBlockParser.attachment(for: url, in: []) == nil)
+        #expect(MarkdownBlockParser.attachment(for: url, in: [file, file]) == nil)
+        for invalid in ["file://" + path, "https://example.org" + path, "/tmp/示例报告.md",
+                        path + ".txt", "/home/box/work/chats/../outbox/示例报告.md"] {
+            let target = try #require(URL(string: invalid))
+            #expect(MarkdownBlockParser.attachment(for: target, in: [file]) == nil)
+        }
+    }
+
     @Test func proseGroupsKeepInlineSourceAndContinuationLines() {
         let text = "## 发布前检查\n这次更新解决了LumenBox在弱网下的问题。\n见 `sync-report.json`\n \n### 确认\n- **断网**\n继续\n* [恢复](https://example.org)\n\n如果30秒后仍显示Pending"
         #expect(MarkdownBlockParser.paragraphs(text) == [
