@@ -313,7 +313,9 @@ public enum ConversationTimeline {
                         card: message.card,
                         question: message.question,
                         steps: nil,
-                        attachments: message.attachments
+                        attachments: message.attachments,
+                        sidePoint: message.sidePoint,
+                        sidechats: message.sidechats
                     )))
                 }
 

@@ -1,6 +1,94 @@
 {
   "sourceLanguage": "en",
   "strings": {
+    "Start side chat here": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "从这里开旁聊"
+          }
+        }
+      }
+    },
+    "Side chat": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "旁聊"
+          }
+        }
+      }
+    },
+    "Back to chat": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "返回主对话"
+          }
+        }
+      }
+    },
+    "Includes visible text through this message. Replies stay in the side chat.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "只带入截至这条消息的可见文字。回复只留在旁聊。"
+          }
+        }
+      }
+    },
+    "Ask a separate question": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "在旁聊中提问"
+          }
+        }
+      }
+    },
+    "This message is unavailable. Refresh and choose a message again. Your question will be kept.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "这条消息已不可用。请刷新后重选消息，问题会保留。"
+          }
+        }
+      }
+    },
+    "Refresh and choose again": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "刷新并重选"
+          }
+        }
+      }
+    },
+    "Send to side chat": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "发送到旁聊"
+          }
+        }
+      }
+    },
     "Host received your choice: “%@”": {
       "extractionState": "manual",
       "localizations": {

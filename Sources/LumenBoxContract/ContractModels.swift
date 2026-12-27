@@ -371,6 +371,7 @@ public struct Changes: Codable, Sendable, Equatable {
 
 /// `Conversation`.
 public struct Conversation: Codable, Sendable, Equatable, Identifiable {
+    public private(set) var mainConversationId: String?
     public private(set) var routineId: String?
     public private(set) var hasUnread: Bool?
     public private(set) var unreadCount: Int64?
@@ -462,8 +463,27 @@ public struct MessageQuestion: Codable, Sendable, Equatable {
     }
 }
 
+public struct SidechatLink: Codable, Sendable, Equatable {
+    public let conversationId: String
+    public let title: String
+}
+
+public struct StartSidechat: Codable, Sendable, Equatable {
+    public let sidePoint: String
+    public let text: String
+    public let clientMessageId: String
+
+    public init(sidePoint: String, text: String, clientMessageId: String = UUID().uuidString) {
+        self.sidePoint = sidePoint
+        self.text = text
+        self.clientMessageId = clientMessageId
+    }
+}
+
 /// `Message`: one message of a conversation. Ids rise in the order of the conversation.
 public struct Message: Codable, Sendable, Equatable, Identifiable {
+    public private(set) var sidePoint: String?
+    public private(set) var sidechats: [SidechatLink]?
     public private(set) var attachments: [MessageAttachment]?
     public private(set) var routineId: String?
 
@@ -514,8 +534,12 @@ public struct Message: Codable, Sendable, Equatable, Identifiable {
         card: MessageCard? = nil,
         question: MessageQuestion? = nil,
         steps: [String]? = nil,
-        attachments: [MessageAttachment]? = nil
+        attachments: [MessageAttachment]? = nil,
+        sidePoint: String? = nil,
+        sidechats: [SidechatLink]? = nil
     ) {
+        self.sidePoint = sidePoint
+        self.sidechats = sidechats
         self.id = id
         self.conversationId = conversationId
         self.kind = kind
@@ -547,6 +571,8 @@ public struct Message: Codable, Sendable, Equatable, Identifiable {
         card = try? fields.decodeIfPresent(MessageCard.self, forKey: .card)
         question = try fields.decodeIfPresent(MessageQuestion.self, forKey: .question)
         steps = try fields.decodeIfPresent([String].self, forKey: .steps)
+        sidePoint = try? fields.decodeIfPresent(String.self, forKey: .sidePoint)
+        sidechats = try? fields.decodeIfPresent([SidechatLink].self, forKey: .sidechats)
         routineId = try fields.decodeIfPresent(String.self, forKey: .routineId)
         if var items = try? fields.nestedUnkeyedContainer(forKey: .attachments) {
             var cards: [MessageAttachment] = []

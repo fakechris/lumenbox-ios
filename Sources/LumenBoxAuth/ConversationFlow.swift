@@ -524,6 +524,26 @@ public final class ConversationFlow {
         }
     }
 
+    @ObservationIgnored private var sourceCursors: [String: String] = [:]
+
+    /// Refresh older links in place, without moving the page or replacing newer messages.
+    public func refreshSidechatSource(_ source: Message) async {
+        guard let cursor = sourceCursors[source.id] else {
+            try? await refreshNewest()
+            return
+        }
+        let asked = generation
+        let path = "\(Self.messagesPath(conversationId))?limit=50&cursor=\(Self.query(cursor))"
+        guard let transport = try? await transportProvider(),
+              let data = try? await get(path, over: transport),
+              let page = try? JSONDecoder().decode(MessagePage.self, from: data),
+              generation == asked, !sessionStore.isReplaced,
+              let updated = page.items.first(where: { $0.id == source.id }),
+              let index = messages.firstIndex(where: { $0.id == source.id && $0.sidePoint == source.sidePoint }) else { return }
+        messages[index] = updated
+        remember()
+    }
+
     private func prepend(_ page: MessagePage) {
         let known = Set(messages.map(\.id))
         messages = page.items.filter { !known.contains($0.id) } + messages
@@ -544,6 +564,7 @@ public final class ConversationFlow {
             let page = try JSONDecoder().decode(MessagePage.self, from: try await get("\(Self.messagesPath(conversationId))?limit=50&cursor=\(Self.query(cursor))", over: transport))
             guard asked == generation else { return }
             guard olderCursor == cursor else { return }
+            for message in page.items where message.sidePoint != nil { sourceCursors[message.id] = cursor }
             prepend(page)
         } catch {
             guard asked == generation else { return }
@@ -677,6 +698,7 @@ public final class ConversationFlow {
             rejectedSendResults[id] = .accessRemoved
         }
         messages = []
+        sourceCursors.removeAll()
         echoes = []
         pending = []
         incompleteStandIns = []

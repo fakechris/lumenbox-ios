@@ -53,6 +53,66 @@ final class CoreFlowsTests: XCTestCase {
         capture("held")
     }
 
+    func testSidechatExpiredSource() {
+        let app = launch("sidechat", chinese: true)
+        element("roster.agent.studio-agent", in: app).tap()
+        let source = app.staticTexts["Plan B"]
+        XCTAssertTrue(source.waitForExistence(timeout: 10))
+        source.press(forDuration: 1)
+        element("从这里开旁聊", in: app).tap()
+        let question = element("sidechat.input", in: app)
+        question.tap()
+        question.typeText("How long?")
+        app.buttons["发送到旁聊"].tap()
+        let refresh = app.buttons["刷新并重选"]
+        XCTAssertTrue(refresh.waitForExistence(timeout: 5))
+        capture("sidechat-recovery")
+        refresh.tap()
+        app.staticTexts["Plan A"].press(forDuration: 1)
+        element("从这里开旁聊", in: app).tap()
+        XCTAssertTrue(question.waitForExistence(timeout: 5))
+        XCTAssertEqual(question.value as? String, "How long?")
+        capture("sidechat-reselected")
+    }
+
+    func testSidechat() {
+        let app = launch("sidechat")
+        element("roster.agent.studio-agent", in: app).tap()
+        let source = app.staticTexts["Plan A"]
+        XCTAssertTrue(source.waitForExistence(timeout: 10))
+        let input = element("conversation.input", in: app)
+        input.tap()
+        input.typeText("Main draft")
+        source.press(forDuration: 1)
+        element("Start side chat here", in: app).tap()
+        let question = element("sidechat.input", in: app)
+        question.tap()
+        question.typeText("How long?")
+        capture("sidechat-source")
+        app.buttons["Send to side chat"].tap()
+        let reply = app.staticTexts["Plan A takes two days."]
+        XCTAssertTrue(reply.waitForExistence(timeout: 10))
+        capture("sidechat-answer")
+        app.buttons["Back to chat"].tap()
+        XCTAssertTrue(source.waitForExistence(timeout: 5))
+        XCTAssertEqual(input.value as? String, "Main draft")
+        XCTAssertFalse(reply.exists)
+        capture("sidechat-return")
+        source.press(forDuration: 1)
+        element("How long?", in: app).tap()
+        XCTAssertTrue(reply.waitForExistence(timeout: 5))
+        let follow = element("sidechat.follow", in: app)
+        follow.tap()
+        follow.typeText("When can we start?")
+        app.buttons["sidechat.send"].tap()
+        XCTAssertTrue(app.staticTexts["When can we start?"].waitForExistence(timeout: 5))
+        app.buttons["Back to chat"].tap()
+        source.press(forDuration: 1)
+        element("How long?", in: app).tap()
+        XCTAssertTrue(app.staticTexts["Monday."].waitForExistence(timeout: 5))
+        capture("sidechat-follow")
+    }
+
     func testMessageExport() throws {
         let app = launch("export")
         element("roster.agent.studio-agent", in: app).tap()

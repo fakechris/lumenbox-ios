@@ -763,6 +763,36 @@ public final class ConversationsFlow {
 
     // MARK: - Inside
 
+    public func supportsSidechat() async -> Bool {
+        struct Meta: Decodable { let capabilities: [String] }
+        guard let data = try? await composerOptions("/api/v1/meta"),
+              let meta = try? JSONDecoder().decode(Meta.self, from: data) else { return false }
+        return meta.capabilities.contains("startSidechat")
+    }
+
+    public func startSidechat(from mainId: String, request: StartSidechat) async throws -> String {
+        guard !sessionStore.isReplaced, let main = conversations.first(where: { $0.id == mainId }),
+              main.kind == .known(.main), main.mainConversationId == nil, main.canWrite,
+              conversation(mainId).canWrite else { throw InstallationProblem.notWritable }
+        guard !request.sidePoint.isEmpty, !request.text.isEmpty else { throw InstallationProblem.wordsMissing }
+        let transport = try await transportProvider()
+        guard !sessionStore.isReplaced else { throw InstallationProblem.accessRemoved }
+        let response = try await transport.send(TransportRequest(
+            method: "POST", path: ConversationFlow.conversationPath(mainId) + "/sidechats",
+            headers: ["accept": "application/json", "content-type": "application/json"],
+            body: try JSONEncoder().encode(request), idempotencyKey: request.clientMessageId
+        ))
+        guard !sessionStore.isReplaced else { throw InstallationProblem.accessRemoved }
+        if let problem = InstallationProblem.check(response) { throw problem }
+        let sent = try JSONDecoder().decode(MessageSent.self, from: response.body)
+        guard sent.clientMessageId == request.clientMessageId,
+              !sent.conversationId.isEmpty, sent.conversationId != mainId else {
+            throw InstallationProblem.unexpected
+        }
+        conversation(sent.conversationId).recordStarted(sent, text: request.text, running: false)
+        return sent.conversationId
+    }
+
     public func starterPrompts(for agentId: String) async throws -> [StarterPrompt] {
         let data = try await composerOptions("/api/v1/templates")
         return try StarterPrompt.options(from: data, for: agentId)

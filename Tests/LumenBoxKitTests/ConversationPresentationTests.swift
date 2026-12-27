@@ -13,6 +13,23 @@ struct ConversationTimelineTests {
         Message(id: id, conversationId: "c-1", kind: .known(kind), text: text, from: from, aside: aside, files: files, steps: steps)
     }
 
+    @Test("Folding process steps preserves the source cutoff and every linked side chat")
+    func sidechatLinks() throws {
+        let data = Data(#"""
+        {"id":"m","conversationId":"main","kind":"agent","steps":["lookup"],"text":"Plan A",
+         "sidePoint":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","sidechats":[
+           {"conversationId":"a","title":"Costs"},{"conversationId":"b","title":"Time"}]}
+        """#.utf8)
+        let message = try JSONDecoder().decode(Message.self, from: data)
+        guard case .message(let shown) = ConversationTimeline.build(from: [message]).last else {
+            Issue.record("Missing reply")
+            return
+        }
+        #expect(shown.steps == nil)
+        #expect(shown.sidePoint == String(repeating: "a", count: 32))
+        #expect(shown.sidechats?.map(\.conversationId) == ["a", "b"])
+    }
+
     @Test("Question numbers follow page order but repeated prompts keep distinct row IDs")
     func questions() {
         let other = [message("a", .agent), message("q", .question), message("s", .steps)]
