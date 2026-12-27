@@ -132,6 +132,11 @@ public struct CardSurface {
     /// Bound both depth and total expansion (cycles, repeated children and list templates).
     public var roots: [Node] {
         var remaining = 512
+        func childIDs(_ item: Object) -> [String] {
+            if let template = item["children"] as? Object, let id = template["componentId"] as? String { return [id] }
+            return item["children"] as? [String] ?? (item["tabs"] as? [Object])?.compactMap { $0["child"] as? String }
+                ?? ["child", "trigger", "content"].compactMap { item[$0] as? String }
+        }
         func build(_ id: String, scope: String, ancestors: Set<String>) -> Node? {
             guard remaining > 0, ancestors.count < 32, !ancestors.contains(id), let item = components[id] else { return nil }
             remaining -= 1
@@ -147,16 +152,12 @@ public struct CardSurface {
                     for i in rows.indices.prefix(remaining) { add(child, base + "/" + String(i)) }
                 }
             } else {
-                let ids = item["children"] as? [String] ?? (item["tabs"] as? [Object])?.compactMap { $0["child"] as? String }
-                    ?? ["child", "trigger", "content"].compactMap { item[$0] as? String }
-                for child in ids.prefix(remaining) { add(child, scope) }
+                for child in childIDs(item).prefix(remaining) { add(child, scope) }
             }
             return Node(properties: item, scope: scope, children: children)
         }
         // Older cards may have several unparented components instead of a root.
-        let referenced = Set(components.values.flatMap { item in
-            (item["children"] as? [String] ?? []) + [item["child"] as? String].compactMap { $0 }
-        })
+        let referenced = Set(components.values.flatMap(childIDs))
         let ids = components["root"] == nil ? order.filter { !referenced.contains($0) } : ["root"]
         return ids.prefix(remaining).compactMap { build($0, scope: "", ancestors: []) }
     }

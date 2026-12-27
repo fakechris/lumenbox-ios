@@ -86,9 +86,14 @@ private struct CardDateField: View {
         formatter.dateFormat = day ? (time ? "yyyy-MM-dd'T'HH:mm:ss" : "yyyy-MM-dd") : "HH:mm"
         let start = formatter.date(from: minimum) ?? .distantPast
         let end = max(start, formatter.date(from: maximum) ?? .distantFuture)
-        let selection = Binding<Date>(get: { min(end, max(start, formatter.date(from: value) ?? Date())) },
+        let selected = min(end, max(start, formatter.date(from: value) ?? Date()))
+        let selection = Binding<Date>(get: { selected },
                                       set: { value = formatter.string(from: $0) })
         let components: DatePickerComponents = day ? (time ? [.date, .hourAndMinute] : .date) : .hourAndMinute
         return DatePicker(label, selection: selection, in: start...end, displayedComponents: components)
+            .onChange(of: [value, minimum, maximum, formatter.dateFormat], initial: true) {
+                let normalized = formatter.string(from: selected)
+                if value != normalized { value = normalized }
+            }
     }
 }

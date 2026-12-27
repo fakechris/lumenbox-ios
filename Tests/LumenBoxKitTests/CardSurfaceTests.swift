@@ -43,6 +43,19 @@ struct CardSurfaceTests {
         #expect(card.evaluate("formatString", ["value": "${multiply(a: ${/n}, b: 40)} g"], scope: "") as? String == "80 g")
     }
 
+    @Test func rootlessLayoutsDoNotRepeatNestedContent() {
+        let card = CardSurface(surfaceId: "s", a2ui: #"""
+        [{"updateComponents":{"components":[
+            {"id":"tabs","component":"Tabs","tabs":[{"child":"modal"}]},
+            {"id":"modal","component":"Modal","trigger":"open","content":"list"},
+            {"id":"open","component":"Text"},
+            {"id":"list","component":"List","children":{"componentId":"item","path":"/rows"}},
+            {"id":"item","component":"Text"}
+        ]}}]
+        """#)
+        #expect(card.roots.map(\.id) == ["tabs"])
+    }
+
     @Test func boundedAndIsolated() throws {
         let drawing = #"""
         [{"updateComponents":{"components":[{"id":"root","component":"Column","children":["root","missing","decision"]},

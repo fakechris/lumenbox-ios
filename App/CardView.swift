@@ -39,7 +39,6 @@ struct CardView: View {
         .background(.fill.quaternary, in: RoundedRectangle(cornerRadius: 12))
         .onChange(of: card.a2ui) {
             surface.refresh(surfaceId: card.surfaceId, a2ui: card.a2ui)
-            sent.removeAll()
             problem = nil
         }
     }
