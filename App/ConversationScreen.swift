@@ -1387,7 +1387,8 @@ struct MessageView: View {
             }
         case .known(.card):
             if let card = message.card {
-                CardView(card: card, flow: flow)
+                CardView(card: card, flow: flow, surroundings: surroundings, attachments: message.attachments ?? [])
+                    .id(card.surfaceId)
             }
         case .known(.question):
             QuestionView(question: message.question, flow: flow)
@@ -1766,49 +1767,6 @@ struct WordsView: View {
     private static func attributed(_ prose: String) -> AttributedString {
         let options = AttributedString.MarkdownParsingOptions(interpretedSyntax: .inlineOnlyPreservingWhitespace)
         return (try? AttributedString(markdown: prose, options: options)) ?? AttributedString(prose)
-    }
-}
-
-/// A card the agent drew (`CardMessages`): its words and its buttons, each sending its event.
-struct CardView: View {
-    let card: MessageCard
-    let flow: ConversationFlow
-    @State private var problem: InstallationProblem?
-    private var messages: CardMessages { CardMessages(a2ui: card.a2ui) }
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            if let title = card.title {
-                Text(title)
-                    .font(.headline)
-            }
-            ForEach(Array(messages.texts.enumerated()), id: \.offset) { _, text in
-                Text(text.text)
-                    .font(text.heading ? .headline : .body)
-            }
-            ForEach(Array(messages.buttons.enumerated()), id: \.offset) { _, button in
-                Button {
-                    Task {
-                        await flow.act(surfaceId: card.surfaceId, action: button.action, contextJson: button.contextJson)
-                        problem = flow.lastProblem
-                        // The button's event went, or did not (`INV-2281`).
-                        if problem == nil { ChatHaptics.success() } else { ChatHaptics.failure() }
-                    }
-                } label: {
-                    Text(button.label)
-                        .frame(maxWidth: .infinity)
-                }
-                .buttonStyle(.bordered)
-                .disabled(card.closed == true)
-            }
-            if let problem {
-                problem.message
-                    .font(.caption)
-                    .foregroundStyle(.red)
-            }
-        }
-        .padding(12)
-        .background(.fill.quaternary, in: RoundedRectangle(cornerRadius: 12))
     }
 }
 

@@ -9,6 +9,50 @@ final class CoreFlowsTests: XCTestCase {
         continueAfterFailure = false
     }
 
+    func testCardFormAndApproval() {
+        let app = launch("cards")
+        element("roster.agent.studio-agent", in: app).tap()
+        XCTAssertTrue(app.staticTexts["Release review"].waitForExistence(timeout: 10))
+        app.swipeDown()
+        XCTAssertTrue(app.staticTexts["Build health"].isHittable)
+        XCTAssertTrue(app.staticTexts["On track"].exists)
+        capture("build-health")
+        let beta = app.buttons["Beta"]
+        if !beta.isHittable { app.swipeUp() }
+        beta.tap()
+        let owner = app.textFields["Owner"]
+        owner.tap()
+        owner.typeText("Mina\n")
+        app.switches["Notify team"].firstMatch.coordinate(withNormalizedOffset: CGVector(dx: 0.93, dy: 0.5)).tap()
+        let send = app.buttons["Send review"]
+        if !send.isHittable { app.swipeUp() }
+        capture("release-review")
+        send.tap()
+        XCTAssertTrue(element("card.sent./send", in: app).waitForExistence(timeout: 5))
+        XCTAssertFalse(app.textFields["Owner"].exists)
+        XCTAssertFalse(app.buttons["Beta"].exists)
+        XCTAssertFalse(app.switches["Notify team"].firstMatch.exists)
+        app.swipeUp()
+        app.buttons["Publish"].tap()
+        XCTAssertTrue(element("card.sent./root", in: app).waitForExistence(timeout: 5))
+        XCTAssertEqual(element("card.sent./root", in: app).label, "Host received your choice: “Publish”")
+        XCTAssertFalse(app.buttons["Hold"].exists)
+        XCTAssertTrue(element("card.sent./root", in: app).isHittable)
+        capture("published")
+    }
+
+    func testCardHold() {
+        let app = launch("cards-hold")
+        element("roster.agent.studio-agent", in: app).tap()
+        let hold = app.buttons["Hold"]
+        XCTAssertTrue(hold.waitForExistence(timeout: 10))
+        hold.tap()
+        XCTAssertTrue(element("card.sent./root", in: app).waitForExistence(timeout: 5))
+        XCTAssertEqual(element("card.sent./root", in: app).label, "Host received your choice: “Hold”")
+        XCTAssertFalse(app.buttons["Publish"].exists)
+        capture("held")
+    }
+
     func testMessageExport() throws {
         let app = launch("export")
         element("roster.agent.studio-agent", in: app).tap()

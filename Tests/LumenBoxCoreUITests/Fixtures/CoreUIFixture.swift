@@ -106,6 +106,7 @@ actor CoreUITransport: StreamingTransport {
     private static let deliverableBytes = Data("Studio delivery is ready for review.".utf8)
 
     private var typingStream: CoreUIEventStream?
+    private var cardReceipts = Set<String>()
     private var exportCount = 0
     private var exportAnswer: String {
         guard CoreUIFixture.mode == "export-long" else { return "Ready for Sam." }
@@ -133,6 +134,48 @@ actor CoreUITransport: StreamingTransport {
         id: "studio-chat", agentId: "studio-agent", agentName: "Studio Assistant",
         kind: .known(.main), title: "Studio conversation", running: false, canWrite: true
     )
+
+    private var cards: [Message] {
+        [
+            Message(id: "card-metrics", conversationId: conversation.id, kind: .known(.card),
+                    card: MessageCard(surfaceId: "metrics", title: "Build health", a2ui: #"""
+                    [
+                    {"version":"v0.9","createSurface":{"surfaceId":"metrics","catalogId":"https://lumenbox.dev/a2ui/catalog.json"}},
+                    {"version":"v0.9","updateComponents":{"surfaceId":"metrics","components":[
+                        {"id":"root","component":"Column","children":["summary","trend","jobs"]},
+                        {"id":"summary","component":"Row","children":["stat","status"]},
+                        {"id":"stat","component":"Stat","label":"Passed","value":"18","unit":"/20"},
+                        {"id":"status","component":"Badge","text":"On track","tone":"ok"},
+                        {"id":"trend","component":"Chart","title":"Duration","kind":"line","unit":"s","points":{"path":"/points"}},
+                        {"id":"jobs","component":"Progress","value":90,"label":"Verifying builds"}]}},
+                    {"version":"v0.9","updateDataModel":{"surfaceId":"metrics","path":"/","value":{"points":[{"label":"Mon","value":12},{"label":"Tue","value":8},{"label":"Wed","value":10}]}}}
+                    ]
+                    """#)),
+            Message(id: "card-release", conversationId: conversation.id, kind: .known(.card),
+                    card: MessageCard(surfaceId: "release", title: "Release review", a2ui: #"""
+                    [
+                    {"version":"v0.9","createSurface":{"surfaceId":"release","catalogId":"https://lumenbox.dev/a2ui/catalog.json"}},
+                    {"version":"v0.9","updateComponents":{"surfaceId":"release","components":[
+                        {"id":"root","component":"Column","children":["builds","owner","notify","send"]},
+                        {"id":"builds","component":"Table","columns":[{"key":"name","label":"Build"},{"key":"tests","label":"Tests","kind":"number"}],"rows":{"path":"/rows"},"rowKey":"id","selectable":true,"value":{"path":"/picked"}},
+                        {"id":"owner","component":"TextField","label":"Owner","value":{"path":"/form/owner"}},
+                        {"id":"notify","component":"CheckBox","label":"Notify team","value":{"path":"/notify"}},
+                        {"id":"send","component":"Button","child":"caption","action":{"event":{"name":"submit","context":{"owner":{"path":"/form/owner"},"notify":{"path":"/notify"},"builds":{"path":"/picked"},"batch":7}}}},
+                        {"id":"caption","component":"Text","text":"Send review"}]}},
+                    {"version":"v0.9","updateDataModel":{"surfaceId":"release","path":"/","value":{"rows":[{"id":"a","name":"Alpha","tests":18},
+                        {"id":"b","name":"Beta","tests":20}],"picked":[],"form":{"owner":""},"notify":false}}}
+                    ]
+                    """#)),
+            Message(id: "card-decision", conversationId: conversation.id, kind: .known(.card),
+                    card: MessageCard(surfaceId: "decision", title: "Next step", a2ui: #"""
+                    [
+                    {"version":"v0.9","createSurface":{"surfaceId":"decision","catalogId":"https://lumenbox.dev/a2ui/catalog.json"}},
+                    {"version":"v0.9","updateComponents":{"surfaceId":"decision","components":[
+                        {"id":"root","component":"Approve","title":"Publish notes?","detail":"Release 7","onApprove":{"event":{"name":"publish","context":{"batch":7}}},"approveLabel":"Publish","rejectLabel":"Hold","onReject":{"event":{"name":"reject"}}}]}}
+                    ]
+                    """#))
+        ]
+    }
 
     func send(_ request: TransportRequest) async throws -> TransportResponse {
         let path = request.path.split(separator: "?", maxSplits: 1).first.map(String.init) ?? request.path
@@ -164,7 +207,7 @@ actor CoreUITransport: StreamingTransport {
                                        scopes: ["chat:write", "agents:read", "work:decide"], createdAt: Self.timestamp, expiresAt: Self.timestamp)
             ))
         case ("GET", Self.root + "/conversations"):
-            return try json(ConversationPage(items: opener == nil && !showsApproval && !["report", "report-long", "history", "export", "export-long"].contains(CoreUIFixture.mode ?? "") ? [] : [conversation]))
+            return try json(ConversationPage(items: opener == nil && !showsApproval && !["report", "report-long", "history", "export", "export-long", "cards", "cards-hold"].contains(CoreUIFixture.mode ?? "") ? [] : [conversation]))
         case ("POST", Self.root + "/conversations"):
             let value = try input(StartConversation.self, request)
             guard value.agentId == conversation.agentId, !value.text.isEmpty,
@@ -200,7 +243,24 @@ actor CoreUITransport: StreamingTransport {
             exportCount += 1
             let answer = exportCount == 2 ? "Updated" : exportAnswer
             return try raw(#"{"items":[{"id":"m_question","kind":"person","text":"Send to [hidden]?"},{"id":"m_answer","kind":"agent","text":\#(string(answer))}]}"#)
+        case ("POST", Self.chat + "/card-actions"):
+            let action = try input(CardAction.self, request)
+            let hold = CoreUIFixture.mode == "cards-hold"
+            let valid: Bool
+            switch (action.surfaceId, action.action) {
+            case ("release", "submit") where !hold:
+                valid = action.contextJson == #"{"batch":7,"builds":["b"],"notify":true,"owner":"Mina"}"#
+            case ("decision", "publish") where !hold:
+                valid = action.contextJson == #"{"batch":7}"#
+            case ("decision", "reject") where hold:
+                valid = action.contextJson == nil
+            default: valid = false
+            }
+            guard valid, action.clientMessageId == request.idempotencyKey,
+                  cardReceipts.insert(action.surfaceId).inserted else { return TransportResponse(statusCode: 400) }
+            return raw("{}")
         case ("GET", Self.chat + "/messages"):
+            if CoreUIFixture.mode?.hasPrefix("cards") == true { return try json(MessagePage(items: cards)) }
             if CoreUIFixture.mode?.hasPrefix("export") == true {
                 return try json(MessagePage(items: [
                     Message(id: "m_question", conversationId: conversation.id, kind: .known(.person),
@@ -319,7 +379,7 @@ actor CoreUITransport: StreamingTransport {
         switch request.path {
         case Self.chat + "/stream":
             if CoreUIFixture.mode?.hasPrefix("turns") == true { return CoreUIEventStream([]) }
-            if ["report", "report-long", "delivery", "export", "export-long"].contains(CoreUIFixture.mode ?? "") { return CoreUIEventStream([]) }
+            if ["report", "report-long", "delivery", "export", "export-long", "cards", "cards-hold"].contains(CoreUIFixture.mode ?? "") { return CoreUIEventStream([]) }
             if CoreUIFixture.mode == "markdown" {
                 let rows = (1...60).map { "| 文件\($0) | 完成 | \($0) |" }.joined(separator: "\n")
                 let code = (1...60).map { "let item\($0) = \"内容\"" }.joined(separator: "\n")

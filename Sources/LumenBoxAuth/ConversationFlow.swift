@@ -1222,9 +1222,10 @@ public final class ConversationFlow {
     }
 
     /// Presses a button of a card the agent put in (`POST /conversations/{id}/card-actions`).
-    public func act(surfaceId: String, action: String, contextJson: String? = nil) async {
+    @discardableResult
+    public func act(surfaceId: String, action: String, contextJson: String? = nil) async -> InstallationProblem? {
         let body = CardAction(clientMessageId: "act_\(UUID().uuidString.lowercased())", surfaceId: surfaceId, action: action, contextJson: contextJson)
-        await post("\(Self.conversationPath(conversationId))/card-actions", body: body, idempotencyKey: body.clientMessageId)
+        return await post("\(Self.conversationPath(conversationId))/card-actions", data: try? JSONEncoder().encode(body), idempotencyKey: body.clientMessageId)
     }
 
     /// Puts a file where a file sent in this conversation goes (`POST /uploads`), to send with a
@@ -1622,19 +1623,20 @@ public final class ConversationFlow {
         pending[index].state = state
     }
 
-    private func post<Body: Encodable & Sendable>(_ path: String, body: Body, idempotencyKey: String?) async {
-        await post(path, data: try? JSONEncoder().encode(body), idempotencyKey: idempotencyKey)
-    }
-
-    private func post(_ path: String, data: Data?, idempotencyKey: String?) async {
+    @discardableResult
+    private func post(_ path: String, data: Data?, idempotencyKey: String?) async -> InstallationProblem? {
         lastProblem = nil
         do {
             let transport = try await transportProvider()
             let headers = data == nil ? ["accept": "application/json"] : Self.json
             let response = try await transport.send(TransportRequest(method: "POST", path: path, headers: headers, body: data, idempotencyKey: idempotencyKey))
-            if let problem = InstallationProblem.check(response) { lastProblem = problem }
+            let problem = InstallationProblem.check(response)
+            if let problem { lastProblem = problem }
+            return problem
         } catch {
-            lastProblem = InstallationProblem.of(error)
+            let problem = InstallationProblem.of(error)
+            lastProblem = problem
+            return problem
         }
     }
 
