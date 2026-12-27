@@ -721,7 +721,7 @@ struct DeliverablePreviewSheet: View {
         Group {
             if let markdown = file.markdown, !markdown.isEmpty {
                 ScrollView {
-                    ConversationMarkdownView(text: markdown)
+                    ConversationMarkdownView(blocks: markdown)
                         .frame(maxWidth: .infinity, alignment: .leading)
                         .padding()
                 }

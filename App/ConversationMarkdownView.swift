@@ -22,14 +22,13 @@ struct ConversationMarkdownView: View {
     @ScaledMetric private var paragraphGap = 12
     @ScaledMetric private var tightGap = 6
     @ScaledMetric private var measure = 600
-    let text: String
+    let blocks: [MarkdownBlockParser.Block]
     /// The agent's work: a task the words name by its id is a link to its page (`AgentWork`).
     var work: [Work] = []
     var attachments: [MessageAttachment] = []
     var openFile: (MessageAttachment) -> Void = { _ in }
     @Environment(\.openURL) private var openURL
     @State private var missingFile = false
-    private var blocks: [MarkdownBlockParser.Block] { MarkdownBlockParser.parse(text) }
 
     var body: some View {
         VStack(alignment: .leading, spacing: paragraphGap) {
@@ -46,7 +45,9 @@ struct ConversationMarkdownView: View {
         }
         .environment(\.openURL, OpenURLAction { url in
             if url.scheme == nil {
-                if let file = MarkdownBlockParser.attachment(for: url, in: attachments) {
+                if let host = url.host, !host.isEmpty, let web = URL(string: "https:" + url.absoluteString) {
+                    openURL(web)
+                } else if let file = MarkdownBlockParser.attachment(for: url, in: attachments) {
                     openFile(file)
                 } else {
                     missingFile = true

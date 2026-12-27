@@ -665,6 +665,12 @@ public enum MarkdownBlockParser {
     }
 
     public static func parse(_ text: String) -> [Block] {
+        previewBlocks(text) ?? [.prose(text)]
+    }
+
+    /// Rows are padded to header width. Bound the expanded size across the entire document.
+    public static func previewBlocks(_ text: String) -> [Block]? {
+        var remainingCells = 4096
         // Lines as written, whether the text ends them with LF, CRLF, or CR.
         let lines = text
             .replacingOccurrences(of: "\r\n", with: "\n")
@@ -705,6 +711,8 @@ public enum MarkdownBlockParser {
                let headers = parseTableRow(line),
                headers.count >= 2,
                isTableDelimiter(lines[index + 1], expectedColumns: headers.count) {
+                guard headers.count <= 64, headers.count <= remainingCells else { return nil }
+                remainingCells -= headers.count
                 flushProse()
                 index += 2
                 var rows: [[String]] = []
@@ -714,6 +722,8 @@ public enum MarkdownBlockParser {
                     let rowLine = lines[index]
                     if rowLine.trimmingCharacters(in: .whitespaces).isEmpty || Fence.opening(rowLine) != nil { break }
                     guard let cells = parseTableRow(rowLine) else { break }
+                    guard headers.count <= remainingCells else { return nil }
+                    remainingCells -= headers.count
                     rows.append(normalize(cells, count: headers.count))
                     index += 1
                 }

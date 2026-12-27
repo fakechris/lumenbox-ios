@@ -986,7 +986,7 @@ final class PreparedPreviewFile: Identifiable {
     let directory: URL
     let url: URL
 
-    let markdown: String?
+    let markdown: [MarkdownBlockParser.Block]?
 
     init(file: BoardFlow.File) throws {
         // Strip directory components and traversal segments; QuickLook goes by extension, so
@@ -1014,7 +1014,11 @@ final class PreparedPreviewFile: Identifiable {
         let type = file.mimeType.split(separator: ";").first?.lowercased()
         let isMarkdown = ["md", "markdown"].contains(target.pathExtension.lowercased()) || type == "text/markdown"
         // Bound eager SwiftUI layout; Quick Look remains available for large or non-UTF8 files.
-        markdown = isMarkdown && file.data.count <= 512 * 1024 ? String(data: file.data, encoding: .utf8) : nil
+        if isMarkdown, file.data.count <= 512 * 1024, let text = String(data: file.data, encoding: .utf8) {
+            markdown = MarkdownBlockParser.previewBlocks(text)
+        } else {
+            markdown = nil
+        }
     }
 
     deinit {

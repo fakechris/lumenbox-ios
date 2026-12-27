@@ -741,6 +741,16 @@ struct HonestWorkingStateMachineTests {
 
 @Suite("The agent's Markdown as blocks", .timeLimit(.minutes(1)))
 struct MarkdownBlockParserTests {
+    @Test func previewBoundsExpandedTablesBeforePaddingRows() {
+        let wide = String(repeating: "|a", count: 65) + "|\n" + String(repeating: "|---", count: 65) + "|"
+        #expect(MarkdownBlockParser.previewBlocks(wide) == nil)
+        let table = "a|b\n---|---\n" + String(repeating: "|x|\n", count: 1023)
+        #expect(MarkdownBlockParser.previewBlocks(table + "\n" + table) != nil)
+        let overflow = table + "\n" + table + "|x|"
+        #expect(MarkdownBlockParser.previewBlocks(overflow) == nil)
+        #expect(MarkdownBlockParser.parse(overflow) == [.prose(overflow)])
+    }
+
     @Test func rulesAreNotBulletsOrCode() {
         #expect(MarkdownBlockParser.paragraphs("前言\n---\n* * *\n___\n- 项目\n\n--") == [
             .paragraph("前言"), .divider, .divider, .divider, .bullet("项目"), .paragraph("--")
