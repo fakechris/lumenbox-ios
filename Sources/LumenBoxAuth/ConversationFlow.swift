@@ -1208,6 +1208,14 @@ public final class ConversationFlow {
         sendNowFailure = SendNowFailure(sentId: sentId, problem: problem)
     }
 
+    public func previewExport(_ ids: [String]) async throws -> MessageExport {
+        try await MessageExport.load(ids, path: Self.conversationPath(conversationId), over: transportProvider())
+    }
+
+    public func confirmExport(_ preview: MessageExport) async throws {
+        try await preview.verify(path: Self.conversationPath(conversationId), over: transportProvider())
+    }
+
     /// Asks the agent to stop the turn (`POST /conversations/{id}/stop`).
     public func stopTurn() async {
         await post("\(Self.conversationPath(conversationId))/stop", data: nil, idempotencyKey: "stop_\(UUID().uuidString.lowercased())")

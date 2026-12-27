@@ -9,6 +9,64 @@ final class CoreFlowsTests: XCTestCase {
         continueAfterFailure = false
     }
 
+    func testMessageExport() throws {
+        let app = launch("export")
+        element("roster.agent.studio-agent", in: app).tap()
+        let share = app.buttons["conversation.export"]
+        XCTAssertTrue(share.waitForExistence(timeout: 10))
+        share.tap()
+        let answer = app.buttons["export.m_answer"]
+        XCTAssertTrue(answer.waitForExistence(timeout: 5))
+        answer.tap()
+        app.buttons["export.m_question"].tap()
+        capture("selected-messages")
+        let preview = app.buttons["Preview image"]
+        preview.tap()
+        let image = element("export.preview", in: app)
+        XCTAssertTrue(image.waitForExistence(timeout: 5))
+        XCTAssertEqual(image.label, "Send to [hidden]?\nReady for Sam.")
+        app.buttons["Share image"].tap()
+        XCTAssertTrue(app.staticTexts["Messages changed. Review the selection and preview again."].waitForExistence(timeout: 5))
+        XCTAssertFalse(image.exists)
+        preview.tap()
+        let field = app.secureTextFields["Text to hide"]
+        XCTAssertTrue(field.waitForExistence(timeout: 5))
+        field.tap()
+        field.typeText("Sam")
+        app.buttons["Hide"].tap()
+        XCTAssertEqual(image.label, "Send to [hidden]?\nReady for •••.")
+        capture("masked-preview")
+        app.buttons["Share image"].tap()
+        XCTAssertTrue(app.otherElements["ActivityListView"].waitForExistence(timeout: 10))
+        capture("native-image-share")
+    }
+
+    func testLongMessageExport() {
+        let app = launch("export-long", chinese: true)
+        element("roster.agent.studio-agent", in: app).tap()
+        let share = app.buttons["conversation.export"]
+        XCTAssertTrue(share.waitForExistence(timeout: 10))
+        share.tap()
+        let answer = app.buttons["export.m_answer"]
+        XCTAssertTrue(answer.waitForExistence(timeout: 5))
+        answer.tap()
+        app.buttons["export.m_question"].tap()
+        app.buttons["预览长图"].tap()
+        let image = element("export.preview", in: app)
+        XCTAssertTrue(image.waitForExistence(timeout: 5))
+        XCTAssertTrue(image.label.hasSuffix("已完成 · End of report"))
+        let action = app.buttons["分享长图"]
+        let position = action.frame
+        let scroll = app.scrollViews["export.scroll"]
+        XCTAssertGreaterThan(image.frame.height, scroll.frame.height)
+        capture("long-preview-start")
+        scroll.swipeUp()
+        scroll.swipeUp()
+        XCTAssertEqual(action.frame, position)
+        XCTAssertTrue(action.isHittable)
+        capture("long-preview-end")
+    }
+
     func testQuestionHistory() throws {
         let app = launch("history")
         element("roster.agent.studio-agent", in: app).tap()

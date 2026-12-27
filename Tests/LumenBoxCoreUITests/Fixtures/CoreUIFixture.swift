@@ -80,6 +80,13 @@ actor CoreUITransport: StreamingTransport {
     private static let deliverableBytes = Data("Studio delivery is ready for review.".utf8)
 
     private var typingStream: CoreUIEventStream?
+    private var exportCount = 0
+    private var exportAnswer: String {
+        guard CoreUIFixture.mode == "export-long" else { return "Ready for Sam." }
+        return (1...9).map { index in
+            "第\(index) 项 · Project review\n请确认交付日期、负责人和下一步安排。Check the release notes before sharing."
+        }.joined(separator: "\n\n") + "\n\n已完成 · End of report"
+    }
     private var opener: Message?
     private var received: Message?
     private var answered = false
@@ -131,7 +138,7 @@ actor CoreUITransport: StreamingTransport {
                                        scopes: ["chat:write", "agents:read", "work:decide"], createdAt: Self.timestamp, expiresAt: Self.timestamp)
             ))
         case ("GET", Self.root + "/conversations"):
-            return try json(ConversationPage(items: opener == nil && !showsApproval && CoreUIFixture.mode != "history" ? [] : [conversation]))
+            return try json(ConversationPage(items: opener == nil && !showsApproval && !["history", "export", "export-long"].contains(CoreUIFixture.mode ?? "") ? [] : [conversation]))
         case ("POST", Self.root + "/conversations"):
             let value = try input(StartConversation.self, request)
             guard value.agentId == conversation.agentId, !value.text.isEmpty,
@@ -159,7 +166,23 @@ actor CoreUITransport: StreamingTransport {
             received = Message(id: "record", conversationId: conversation.id, kind: .known(.person),
                                text: value.text, sentIds: [sent])
             throw URLError(.networkConnectionLost)
+        case ("POST", Self.chat + "/message-export"):
+            let body = try input([String: [String]].self, request)
+            guard body == ["messageIds": ["m_question", "m_answer"]] else {
+                return TransportResponse(statusCode: 400)
+            }
+            exportCount += 1
+            let answer = exportCount == 2 ? "Updated" : exportAnswer
+            return try raw(#"{"items":[{"id":"m_question","kind":"person","text":"Send to [hidden]?"},{"id":"m_answer","kind":"agent","text":\#(string(answer))}]}"#)
         case ("GET", Self.chat + "/messages"):
+            if CoreUIFixture.mode?.hasPrefix("export") == true {
+                return try json(MessagePage(items: [
+                    Message(id: "m_question", conversationId: conversation.id, kind: .known(.person),
+                            text: "Send to the studio?"),
+                    Message(id: "m_answer", conversationId: conversation.id, kind: .known(.agent),
+                            text: exportAnswer)
+                ]))
+            }
             if CoreUIFixture.mode == "history" {
                 let older = request.path.contains("cursor=older")
                 let items = (older ? 1...2 : 3...14).flatMap { number in
@@ -264,7 +287,7 @@ actor CoreUITransport: StreamingTransport {
         switch request.path {
         case Self.chat + "/stream":
             if CoreUIFixture.mode?.hasPrefix("turns") == true { return CoreUIEventStream([]) }
-            if CoreUIFixture.mode == "delivery" { return CoreUIEventStream([]) }
+            if ["delivery", "export", "export-long"].contains(CoreUIFixture.mode ?? "") { return CoreUIEventStream([]) }
             if CoreUIFixture.mode == "markdown" {
                 let rows = (1...60).map { "| 文件\($0) | 完成 | \($0) |" }.joined(separator: "\n")
                 let code = (1...60).map { "let item\($0) = \"内容\"" }.joined(separator: "\n")

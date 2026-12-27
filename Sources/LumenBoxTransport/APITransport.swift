@@ -216,6 +216,9 @@ public final class DirectHTTPSTransport: APITransport, StreamingTransport, @unch
         components.percentEncodedQuery = query
         guard let url = components.url else { throw URLError(.badURL) }
         var urlRequest = URLRequest(url: url)
+        if request.headers["cache-control"]?.contains("no-cache") == true {
+            urlRequest.cachePolicy = .reloadIgnoringLocalCacheData
+        }
         urlRequest.httpMethod = request.method
         urlRequest.httpBody = request.body
         for (k, v) in request.headers {
