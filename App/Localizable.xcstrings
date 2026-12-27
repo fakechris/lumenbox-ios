@@ -1,6 +1,226 @@
 {
   "sourceLanguage": "en",
   "strings": {
+    "Share as image": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "分享为长图"
+          }
+        }
+      }
+    },
+    "Select messages": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "选择消息"
+          }
+        }
+      }
+    },
+    "Review image": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "预览长图"
+          }
+        }
+      }
+    },
+    "Reselect": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "重选"
+          }
+        }
+      }
+    },
+    "Person": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "用户"
+          }
+        }
+      }
+    },
+    "Share image": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "分享长图"
+          }
+        }
+      }
+    },
+    "Preview image": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "预览长图"
+          }
+        }
+      }
+    },
+    "Text to hide": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "输入要遮盖的文字"
+          }
+        }
+      }
+    },
+    "Hide": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "遮盖"
+          }
+        }
+      }
+    },
+    "%lld of 50 selected": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已选 %lld / 50 条"
+          }
+        }
+      }
+    },
+    "Check the entire image. Hide any other private text before sharing.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "请检查整张长图，分享前可继续遮盖隐私信息。"
+          }
+        }
+      }
+    },
+    "Only loaded text messages can be shared. The host checks access and masks sensitive text before preview.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "仅可分享已加载的文字消息。预览前主机会检查权限并遮盖敏感信息。"
+          }
+        }
+      }
+    },
+    "No eligible messages": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "暂无可分享的消息"
+          }
+        }
+      }
+    },
+    "Load earlier messages or wait for a reply.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "请加载更早的消息或等待回复。"
+          }
+        }
+      }
+    },
+    "Sharing denied. Check your sign-in and export permissions.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "无法分享，请检查登录状态和导出权限。"
+          }
+        }
+      }
+    },
+    "Messages changed. Review the selection and preview again.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "消息已变化，请检查选择并重新预览。"
+          }
+        }
+      }
+    },
+    "Mask too large. Try a more specific phrase or reselect messages.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "遮盖后图片过大，请输入更具体的文字或重选消息。"
+          }
+        }
+      }
+    },
+    "Image too long. Select fewer or shorter messages.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "图片太长，请减少消息数量或选择较短的消息。"
+          }
+        }
+      }
+    },
+    "Couldn’t verify messages. Check your connection or update the host, then preview again.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "无法验证消息，请检查网络或更新主机后重新预览。"
+          }
+        }
+      }
+    },
+    "No matching text in the image.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "图片中没有匹配的文字。"
+          }
+        }
+      }
+    },
     "Question history": {
       "extractionState": "manual",
       "localizations": {

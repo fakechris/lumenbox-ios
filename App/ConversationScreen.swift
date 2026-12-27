@@ -123,6 +123,7 @@ struct ConversationScreen: View {
     @State private var collapsedTurns: Set<String> = []
     /// Process capsules opened by hand or by a search hit.
     @State private var expandedGroups: Set<String> = []
+    @State private var exporting = false
     @State private var showingQuestions = false
     @State private var questionTarget: String?
     @AccessibilityFocusState private var focusedQuestion: String?
@@ -330,6 +331,7 @@ struct ConversationScreen: View {
             }
             .navigationTitle(title)
         .navigationBarTitleDisplayMode(.inline)
+        .sheet(isPresented: $exporting) { MessageExportSheet(flow: flow) }
         // Entering a conversation, the tab bar goes: the room is the conversation's (`INV-2698`) —
         // not where the roster stands beside it: there the screen is the tabs' still (`INV-2688`).
         .toolbar(rosterBeside ? .automatic : .hidden, for: .tabBar)
@@ -358,6 +360,14 @@ struct ConversationScreen: View {
                     Image(systemName: "lock")
                         .accessibilityLabel("Read only")
                 }
+                Button {
+                    composing = false
+                    searchFocused = false
+                    exporting = true
+                } label: {
+                    Label("Share as image", systemImage: "square.and.arrow.up")
+                }
+                .accessibilityIdentifier("conversation.export")
                 Button {
                     anchor.beginPreview()
                     composing = false
