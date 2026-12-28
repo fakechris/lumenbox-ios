@@ -593,11 +593,24 @@ public enum MarkdownBlockParser {
         case paragraph(String)
         case bullet(String)
         case divider
+        case equation(String, source: String)
     }
 
     /// Only for prose, after fences and tables are isolated. Keep ordinary line breaks
     /// together so inline marks and links can span multiple lines.
     public static func paragraphs(_ prose: String) -> [Prose] {
+        var result: [Prose] = []
+        var start = prose.startIndex
+        for formula in MarkdownMath.formulas(in: prose) where formula.display {
+            result += textParagraphs(String(prose[start..<formula.range.lowerBound]))
+            result.append(.equation(formula.latex, source: String(prose[formula.range])))
+            start = formula.range.upperBound
+        }
+        result += textParagraphs(String(prose[start...]))
+        return result
+    }
+
+    private static func textParagraphs(_ prose: String) -> [Prose] {
         var result: [Prose] = []
         var lines: [Substring] = []
         var bullet = false

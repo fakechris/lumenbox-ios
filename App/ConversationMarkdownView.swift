@@ -21,6 +21,7 @@ extension View {
 struct ConversationMarkdownView: View {
     @ScaledMetric private var paragraphGap = 12
     @ScaledMetric private var tightGap = 6
+    @ScaledMetric private var mathSize = 17
     @ScaledMetric private var measure = 600
     let blocks: [MarkdownBlockParser.Block]
     /// The agent's work: a task the words name by its id is a link to its page (`AgentWork`).
@@ -70,6 +71,17 @@ struct ConversationMarkdownView: View {
         return VStack(alignment: .leading, spacing: tightGap) {
             ForEach(Array(parts.enumerated()), id: \.offset) { index, part in
                 switch part {
+                case .equation(let latex, let source):
+                    if let math = ConversationMath.render(latex, size: mathSize, display: true) {
+                        ScrollView(.horizontal) {
+                            Image(uiImage: math.image)
+                                .accessibilityLabel(Text(verbatim: latex))
+                                .accessibilityIdentifier("markdown.equation")
+                                .containerRelativeFrame(.horizontal) { width, _ in max(width, math.image.size.width) }
+                        }
+                    } else {
+                        Text(verbatim: source).readingText()
+                    }
                 case .divider:
                     Divider().padding(.vertical, tightGap)
                 case .heading(let level, let text):
@@ -103,7 +115,33 @@ struct ConversationMarkdownView: View {
     }
 
     private func inline(_ text: String) -> Text {
-        Text(AgentWork.linking(Self.attributed(text), to: work))
+        let formulas = MarkdownMath.formulas(in: text)
+        guard !formulas.isEmpty else { return Text(AgentWork.linking(Self.attributed(text), to: work)) }
+
+        // Parse Markdown once so emphasis and links spanning a formula stay intact.
+        let marker = UUID().uuidString
+        var masked = text
+        for formula in formulas.reversed() { masked.replaceSubrange(formula.range, with: marker) }
+        let words = AgentWork.linking(Self.attributed(masked), to: work)
+        var remaining = words[words.startIndex...]
+        var result = Text(verbatim: "")
+        for formula in formulas {
+            guard let range = remaining.range(of: marker) else { return Text(verbatim: text) }
+            result = result + Text(AttributedString(remaining[..<range.lowerBound]))
+            let attributes = remaining[range].runs.first?.attributes ?? AttributeContainer()
+            // SwiftUI Text cannot carry a link on an embedded image. Keep a tappable label.
+            if attributes.link != nil || attributes.inlinePresentationIntent?.contains(.code) == true {
+                result = result + Text(AttributedString(String(text[formula.range]), attributes: attributes))
+            } else if let math = ConversationMath.render(formula.latex, size: mathSize, display: formula.display),
+               let cgImage = math.image.cgImage {
+                let icon = Image(cgImage, scale: math.image.scale, label: Text(verbatim: formula.latex)).renderingMode(.template)
+                result = result + Text(icon).baselineOffset(-math.descent)
+            } else {
+                result = result + Text(AttributedString(String(text[formula.range]), attributes: attributes))
+            }
+            remaining = remaining[range.upperBound...]
+        }
+        return result + Text(AttributedString(remaining))
     }
 
     /// Inline marks only — bold, links, inline code — as the agent wrote them; what cannot be read

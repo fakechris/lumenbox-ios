@@ -231,7 +231,7 @@ actor CoreUITransport: StreamingTransport {
                                        scopes: ["chat:write", "agents:read", "work:decide"], createdAt: Self.timestamp, expiresAt: Self.timestamp)
             ))
         case ("GET", Self.root + "/conversations"):
-            return try json(ConversationPage(items: opener == nil && !showsApproval && !["report", "report-long", "history", "export", "export-long", "cards", "cards-hold", "sidechat", "sidechat-long"].contains(CoreUIFixture.mode ?? "") ? [] : [conversation]))
+            return try json(ConversationPage(items: opener == nil && !showsApproval && !["report", "report-long", "math", "history", "export", "export-long", "cards", "cards-hold", "sidechat", "sidechat-long"].contains(CoreUIFixture.mode ?? "") ? [] : [conversation]))
         case ("POST", Self.root + "/conversations"):
             let value = try input(StartConversation.self, request)
             guard value.agentId == conversation.agentId, !value.text.isEmpty,
@@ -343,6 +343,23 @@ actor CoreUITransport: StreamingTransport {
             let attachment = try JSONDecoder().decode(MessageAttachment.self, from: Data(
                 #"{"id":"studio-attachment","name":"\#(Self.attachmentName)","mimeType":"\#(Self.attachmentType)"}"#.utf8
             ))
+            if CoreUIFixture.mode == "math" {
+                let text = #"""
+                用公式表示：
+                \[
+                p=\arg\min_{k\in\{0,\ldots,9\}}
+                \left(\sum_{j=1}^{54} W_{k,j}\phi_j(X)\right)
+                \]
+                其中：
+                - \(X\)：输入图片；
+                - \(\phi(X)\)：从图片计算出来的 54 个特征；
+                - $W$：由字符串生成的 $10\times54$ 权重矩阵；
+                - $p$：最终预测的数字。
+                """#
+                return try json(MessagePage(items: [
+                    Message(id: "math", conversationId: conversation.id, kind: .known(.agent), text: text)
+                ]))
+            }
             if Self.isReport {
                 return try json(MessagePage(items: [
                     Message(id: "report", conversationId: conversation.id, kind: .known(.agent),
@@ -439,7 +456,7 @@ actor CoreUITransport: StreamingTransport {
             return CoreUIEventStream([])
         case Self.chat + "/stream":
             if CoreUIFixture.mode?.hasPrefix("turns") == true { return CoreUIEventStream([]) }
-            if ["report", "report-long", "delivery", "export", "export-long", "cards", "cards-hold", "sidechat", "sidechat-long"].contains(CoreUIFixture.mode ?? "") { return CoreUIEventStream([]) }
+            if ["report", "report-long", "math", "delivery", "export", "export-long", "cards", "cards-hold", "sidechat", "sidechat-long"].contains(CoreUIFixture.mode ?? "") { return CoreUIEventStream([]) }
             if CoreUIFixture.mode == "markdown" {
                 let rows = (1...60).map { "| 文件\($0) | 完成 | \($0) |" }.joined(separator: "\n")
                 let code = (1...60).map { "let item\($0) = \"内容\"" }.joined(separator: "\n")
