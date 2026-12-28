@@ -461,6 +461,12 @@ final class CoreFlowsTests: XCTestCase {
         let equation = element("markdown.equation", in: app)
         XCTAssertTrue(equation.waitForExistence(timeout: 10))
         XCTAssertTrue(equation.isHittable)
+        let inline = app.staticTexts.containing(NSPredicate(format: "label CONTAINS %@", "个特征")).firstMatch
+        XCTAssertTrue(inline.exists)
+        XCTAssertFalse(inline.label.contains(#"\("#))
+        let weights = app.staticTexts.containing(NSPredicate(format: "label CONTAINS %@", "权重矩阵")).firstMatch
+        XCTAssertTrue(weights.exists)
+        XCTAssertFalse(weights.label.contains("$"))
         capture("chat-math")
     }
 

@@ -1028,4 +1028,13 @@ struct ConversationSearchTests {
         #expect(MarkdownMath.formulas(in: #"\\[escaped\\] $$unfinished"#).isEmpty)
         #expect(MarkdownBlockParser.parse("~~~\n$$a$$\n~~~") == [.code(language: nil, code: "$$a$$")])
     }
+
+    @Test func mathBoundaries() {
+        let line = #"[link](https://example.org/(a)/$x$) and $2 + 2 = 4$"#
+        #expect(MarkdownMath.formulas(in: line).map(\.latex) == ["2 + 2 = 4"])
+        let escaped = #"\[ [a \\] + b \] and \( (a \\) + b \)"#
+        #expect(MarkdownMath.formulas(in: escaped).map(\.latex) == [#"[a \\] + b"#, #"(a \\) + b"#])
+        #expect(MarkdownMath.formulas(in: #"\[ a \\] and \( a \\)"#).isEmpty)
+        #expect(MarkdownMath.formulas(in: String(repeating: #"\[\("#, count: 10000)).isEmpty)
+    }
 }

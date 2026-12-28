@@ -128,12 +128,16 @@ struct ConversationMarkdownView: View {
         for formula in formulas {
             guard let range = remaining.range(of: marker) else { return Text(verbatim: text) }
             result = result + Text(AttributedString(remaining[..<range.lowerBound]))
-            if let math = ConversationMath.render(formula.latex, size: mathSize, display: formula.display),
+            let attributes = remaining[range].runs.first?.attributes ?? AttributeContainer()
+            // SwiftUI Text cannot carry a link on an embedded image. Keep a tappable label.
+            if attributes.link != nil || attributes.inlinePresentationIntent?.contains(.code) == true {
+                result = result + Text(AttributedString(String(text[formula.range]), attributes: attributes))
+            } else if let math = ConversationMath.render(formula.latex, size: mathSize, display: formula.display),
                let cgImage = math.image.cgImage {
                 let icon = Image(cgImage, scale: math.image.scale, label: Text(verbatim: formula.latex)).renderingMode(.template)
                 result = result + Text(icon).baselineOffset(-math.descent)
             } else {
-                result = result + Text(verbatim: String(text[formula.range]))
+                result = result + Text(AttributedString(String(text[formula.range]), attributes: attributes))
             }
             remaining = remaining[range.upperBound...]
         }

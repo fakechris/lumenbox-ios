@@ -12,15 +12,16 @@ public enum MarkdownMath {
     private static let tokens = try! NSRegularExpression(pattern: #"""
     (?x)
     (?<!\x60)(\x60++)(?!\x60)[\s\S]*?(?<!\x60)\1(?!\x60)
-    | \]\([^\n)]*\)
-    | \\\[ ([\s\S]*?) \\\]
+    | \]\((?:[^()\\\n]|\\.| \((?:[^()\\\n]|\\.)*+\))*+\)
+    | \\\[ ((?:[^\\]|\\[^\[\]])++) \\\]
     | \$\$ ([\s\S]*?) \$\$
-    | \\\( ([^\n]*?) \\\)
-    | (?<!\$)\$(?![\s$]|\d+(?:[.,]\d+)?[\s，。]) ((?:\\.|[^\n$\x60\\])++) (?<!\s)\$(?![\d$])
+    | \\\( ((?:[^\\\n]|\\[^()\n])++) \\\)
+    | (?<!\$)\$(?![\s$]|\d+(?:[.,]\d+)?(?:[，。]|\s+[a-zA-Z\p{Han}])) ((?:\\.|[^\n$\x60\\])++) (?<!\s)\$(?![\d$])
     | \\.
     """#)
 
     public static func formulas(in text: String) -> [Formula] {
+        guard text.utf8.count <= 65536 else { return [] }
         guard text.contains("$") || text.contains(#"\("#) || text.contains(#"\["#) else { return [] }
         var result: [Formula] = []
         tokens.enumerateMatches(in: text, range: NSRange(text.startIndex..., in: text)) { match, _, stop in
