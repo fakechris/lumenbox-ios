@@ -1008,3 +1008,24 @@ struct ConversationSearchTests {
         #expect(ConversationSearch.previousIndex(current: nil, count: 0) == nil)
     }
 }
+
+@Suite struct MarkdownMathTests {
+    @Test func displayBeforeMarkdown() {
+        let tex = #"""
+        p=\arg\min_{k\in\{0,\ldots,9\}}
+        \left(\sum_{j=1}^{54} W_{k,j}\phi_j(X)\right)
+        """#
+        for block in ["\\[\n\(tex)\n\\]", "$$\(tex)$$"] {
+            #expect(MarkdownBlockParser.paragraphs("用公式表示：\n\(block)\n- $X$") == [
+                .paragraph("用公式表示："), .equation(tex, source: block), .bullet("$X$")
+            ])
+        }
+    }
+
+    @Test func inlineAndLiteral() {
+        let words = #"变量 \(\phi(X)\) 和 $x_i^2$，价格 $5 和 $10，\$(USD) `\(a\)` ``$x$`` [link](a$b$c)"#
+        #expect(MarkdownMath.formulas(in: words).map(\.latex) == [#"\phi(X)"#, "x_i^2"])
+        #expect(MarkdownMath.formulas(in: #"\\[escaped\\] $$unfinished"#).isEmpty)
+        #expect(MarkdownBlockParser.parse("~~~\n$$a$$\n~~~") == [.code(language: nil, code: "$$a$$")])
+    }
+}

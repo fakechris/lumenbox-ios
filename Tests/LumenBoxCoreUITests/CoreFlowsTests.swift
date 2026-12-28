@@ -455,6 +455,15 @@ final class CoreFlowsTests: XCTestCase {
         capture("composer-options")
     }
 
+    func testMarkdownMath() {
+        let app = launch("math", chinese: true)
+        element("roster.agent.studio-agent", in: app).tap()
+        let equation = element("markdown.equation", in: app)
+        XCTAssertTrue(equation.waitForExistence(timeout: 10))
+        XCTAssertTrue(equation.isHittable)
+        capture("chat-math")
+    }
+
     func testMarkdownReport() {
         let app = launch("report", chinese: true)
         element("roster.agent.studio-agent", in: app).tap()
