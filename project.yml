@@ -53,6 +53,10 @@ targets:
         NSCameraUsageDescription: The camera reads the QR code a Mac shows to pair with it.
         # A voice memo is sent to the agent in a conversation (`INV-2247`).
         NSMicrophoneUsageDescription: The microphone records a voice memo you send to the agent.
+        # Bonjour discovery finds a paired personal Mac on the same Wi-Fi even after its LAN IP changes (`docs/110 §3.1`).
+        NSLocalNetworkUsageDescription: LumenBox finds your paired Mac on the local network to connect directly.
+        NSBonjourServices:
+          - _lumenbox._tcp
         # The sign-in browser comes back to `lumenbox://oauth/callback` (docs/110 §4.1), and a
         # signed-in page's pairing QR code opens `lumenbox://pair#…`.
         CFBundleURLTypes:

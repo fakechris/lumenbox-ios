@@ -388,7 +388,30 @@ public final class PersonalMacFlow {
                 attempts = 0
                 phase = .online(path: relay.path)
                 await refresh()
-                _ = await relay.closed()
+                var current = relay
+                let pathWatcher = Task { [weak self] in
+                    guard let self else { return }
+                    for await upgradedPath in await self.session.pathUpdates() {
+                        guard number == self.run else { return }
+                        if case .online = self.phase {
+                            self.phase = .online(path: upgradedPath)
+                        }
+                    }
+                }
+                while number == run, !Task.isCancelled {
+                    _ = await current.closed()
+                    guard number == run else {
+                        pathWatcher.cancel()
+                        return
+                    }
+                    if let upgraded = await session.activeSession(), upgraded.id != current.id {
+                        current = upgraded
+                        phase = .online(path: current.path)
+                        continue
+                    }
+                    break
+                }
+                pathWatcher.cancel()
                 guard number == run else { return }
                 attempts += 1
                 if case .sleeping = phase {

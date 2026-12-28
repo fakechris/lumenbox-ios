@@ -7,6 +7,7 @@ import LumenBoxRelay
 import LumenBoxSecurity
 import LumenBoxStorage
 import LumenBoxTransport
+import Network
 import Observation
 import UIKit
 import UserNotifications
@@ -61,6 +62,7 @@ final class AppModel {
     /// Sessions that ended with something still to destroy.
     @ObservationIgnored private var unfinished: [String: DeviceSession] = [:]
     @ObservationIgnored private var watchers: [String: Task<Void, Never>] = [:]
+    @ObservationIgnored private let networkMonitor = NWPathMonitor()
     /// The installations on this phone, as the screens show them: one leaves the list when its
     /// session ends, which is how every screen learns of it.
     private(set) var installations: [InstallationConnection] = []
@@ -103,17 +105,26 @@ final class AppModel {
             keychain: keychain,
             rootDirectory: container.appendingPathComponent("installations", isDirectory: true)
         )
+        let personalSession = PersonalRelaySession(
+            store: store,
+            keychain: keychain,
+            connector: WebSocketRelayConnector(lanDiscovery: NWBrowsingLanDiscovery()),
+            lockFileURL: container.appendingPathComponent("device-refresh.lock")
+        )
         personal = PersonalMacFlow(
-            session: PersonalRelaySession(
-                store: store,
-                keychain: keychain,
-                lockFileURL: container.appendingPathComponent("device-refresh.lock")
-            ),
+            session: personalSession,
             store: store,
             deviceName: UIDevice.current.name,
             stepUp: Self.stepUpRegistration(signer: coordinator),
             macDisplayName: String(localized: "Personal Mac")
         )
+        // Re-probe Bonjour and Tailscale direct paths whenever network reachability changes
+        // (for example, returning to Wi-Fi or enabling Tailscale while on a relay session).
+        networkMonitor.pathUpdateHandler = { path in
+            guard path.status == .satisfied else { return }
+            Task { await personalSession.triggerDirectUpgrade() }
+        }
+        networkMonitor.start(queue: DispatchQueue(label: "com.lumenopen.lumenbox.network-path"))
         // With a Mac paired, a session is kept open with it from here on; with none, it waits for
         // the camera.
         Task { await personal.start() }

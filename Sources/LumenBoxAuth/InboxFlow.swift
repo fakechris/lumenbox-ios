@@ -221,7 +221,7 @@ public final class InboxFlow {
     /// or is away.
     public func cachedItems() -> [InboxItem] {
         guard let offline = try? sessionStore.offline() else { return [] }
-        return ((try? InboxCache.items(in: offline)) ?? []).filter(isVisible)
+        return ((try? InboxCache.items(in: offline)) ?? []).filter { isVisible($0) }
     }
 
     /// Answers kept from before go first, each under its own key; then the list is read anew and
@@ -425,7 +425,7 @@ public final class InboxFlow {
                 report.problem = .notAllowedHere
                 break
             }
-            let eligible = group.filter(isVisible)
+            let eligible = group.filter { isVisible($0) }
             guard !eligible.isEmpty else { continue }
             do {
                 let response = try await transport.send(TransportRequest(

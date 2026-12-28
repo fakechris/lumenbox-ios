@@ -94,6 +94,7 @@ public struct RelaySession: Sendable {
         case transport
     }
 
+    public let id: UUID
     public let mux: RelayMux
     public let deviceId: String
     public let scopes: [String]
@@ -117,6 +118,7 @@ public struct RelaySession: Sendable {
     }
 
     init(
+        id: UUID = UUID(),
         mux: RelayMux,
         deviceId: String,
         scopes: [String],
@@ -125,6 +127,7 @@ public struct RelaySession: Sendable {
         pump: Task<Void, Never>,
         ended: SessionEnd
     ) {
+        self.id = id
         self.mux = mux
         self.deviceId = deviceId
         self.scopes = scopes
@@ -160,19 +163,25 @@ public struct WebSocketRelayConnector: Sendable {
     public var probeTimeout: TimeInterval
     public var handshakeTimeout: TimeInterval
     public var probeReachable: @Sendable (URL, TimeInterval) async -> Bool
+    public var lanDiscovery: (any LanDiscoveryProvider)?
+    public var lanDiscoveryTimeout: TimeInterval
 
     public init(
         makeSessionConfiguration: @escaping @Sendable () -> URLSessionConfiguration = { .default },
         initialWindowBytes: Int = RelayMux.defaultInitialWindowBytes,
         probeTimeout: TimeInterval = 0.45,
         handshakeTimeout: TimeInterval = 10,
-        probeReachable: @escaping @Sendable (URL, TimeInterval) async -> Bool = RelayTCPProbe.isReachable
+        probeReachable: @escaping @Sendable (URL, TimeInterval) async -> Bool = RelayTCPProbe.isReachable,
+        lanDiscovery: (any LanDiscoveryProvider)? = nil,
+        lanDiscoveryTimeout: TimeInterval = 0.45
     ) {
         self.makeSessionConfiguration = makeSessionConfiguration
         self.initialWindowBytes = initialWindowBytes
         self.probeTimeout = probeTimeout
         self.handshakeTimeout = handshakeTimeout
         self.probeReachable = probeReachable
+        self.lanDiscovery = lanDiscovery
+        self.lanDiscoveryTimeout = lanDiscoveryTimeout
     }
 
     /// Pairs this phone with the Mac named by a `#fragment` QR offer using `Noise_NK`, registering the
@@ -242,41 +251,111 @@ public struct WebSocketRelayConnector: Sendable {
     /// live multiplexer. A revoked device fails here: the host refuses the handshake.
     public func connect(
         _ endpoint: RelayEndpoint,
-        onHostSleeping: (@Sendable (HostSleepingNotice) -> Void)? = nil
+        onHostSleeping: (@Sendable (HostSleepingNotice) -> Void)? = nil,
+        onDirectCandidates: (@Sendable (DirectCandidatesNotice) -> Void)? = nil
     ) async throws -> RelaySession {
         try await withHandshakeDeadline {
             try await self.withChannel(endpoint, keepsSocket: true) { socket, path in
-                let (message1, state) = try NoiseHandshakes.startIKInitiator(
-                    initiatorStaticKeypair: endpoint.deviceKeypair,
-                    responderStaticPublicKey: endpoint.hostPublicKey
-                )
-                try await socket.sendText(try Self.envelope("ik_hello", message: message1))
-                let ready = try await awaitEnvelope(socket, expecting: "ik_ready")
-                let (payload, session) = try state.completeMessage2(try Self.message(from: ready, type: "ik_ready"))
-                let admission = try Self.object(from: payload)
-                guard let deviceId = admission["deviceId"] as? String else {
-                    throw RelayConnectorError.invalidHandshakePayload
-                }
-                let mux = RelayMux(
-                    role: .client,
-                    session: session,
-                    sendWire: { wire in socket.sendWire(wire) },
-                    initialWindowBytes: initialWindowBytes,
-                    onHostSleeping: onHostSleeping
-                )
-                let ended = RelaySession.SessionEnd()
-                let pump = Task { await Self.pump(socket: socket, mux: mux, ended: ended) }
-                return RelaySession(
-                    mux: mux,
-                    deviceId: deviceId,
-                    scopes: (admission["scopes"] as? [String]) ?? [],
-                    path: path,
+                try await self.handshakeIK(
                     socket: socket,
-                    pump: pump,
-                    ended: ended
+                    path: path,
+                    endpoint: endpoint,
+                    onHostSleeping: onHostSleeping,
+                    onDirectCandidates: onDirectCandidates
                 )
             }
         }
+    }
+
+    /// Probes only direct candidates (Bonjour + explicit URLs, never falling back to the relay)
+    /// and completes a `Noise_IK` handshake. Used for background make-before-break relay upgrades.
+    public func connectDirectOnly(
+        _ endpoint: RelayEndpoint,
+        extraDirectURLs: [URL] = [],
+        onHostSleeping: (@Sendable (HostSleepingNotice) -> Void)? = nil,
+        onDirectCandidates: (@Sendable (DirectCandidatesNotice) -> Void)? = nil
+    ) async throws -> RelaySession {
+        var merged: [URL] = []
+        for url in extraDirectURLs + endpoint.directURLs where !merged.contains(url) {
+            merged.append(url)
+        }
+        let directEndpoint = RelayEndpoint(
+            hostPublicKey: endpoint.hostPublicKey,
+            deviceKeypair: endpoint.deviceKeypair,
+            relayURL: endpoint.relayURL,
+            routeId: endpoint.routeId,
+            directURLs: merged
+        )
+        return try await withHandshakeDeadline {
+            let directOnly = (await self.candidates(for: directEndpoint)).filter { $0.path == .direct }
+            guard !directOnly.isEmpty else {
+                throw RelayConnectorError.transport("No reachable direct candidate")
+            }
+            var lastError: Error?
+            for candidate in directOnly {
+                let socket = WebSocketClient(url: candidate.url, configuration: self.makeSessionConfiguration())
+                let watchdog = Self.watchdog(socket, timeout: self.handshakeTimeout)
+                do {
+                    let session = try await self.handshakeIK(
+                        socket: socket,
+                        path: .direct,
+                        endpoint: directEndpoint,
+                        onHostSleeping: onHostSleeping,
+                        onDirectCandidates: onDirectCandidates
+                    )
+                    watchdog.cancel()
+                    return session
+                } catch {
+                    watchdog.cancel()
+                    socket.cancel()
+                    if Self.isTransportFailure(error) {
+                        lastError = error
+                        continue
+                    }
+                    throw error
+                }
+            }
+            throw lastError ?? RelayConnectorError.transport("Direct upgrade failed")
+        }
+    }
+
+    private func handshakeIK(
+        socket: WebSocketClient,
+        path: RelayPath,
+        endpoint: RelayEndpoint,
+        onHostSleeping: (@Sendable (HostSleepingNotice) -> Void)?,
+        onDirectCandidates: (@Sendable (DirectCandidatesNotice) -> Void)?
+    ) async throws -> RelaySession {
+        let (message1, state) = try NoiseHandshakes.startIKInitiator(
+            initiatorStaticKeypair: endpoint.deviceKeypair,
+            responderStaticPublicKey: endpoint.hostPublicKey
+        )
+        try await socket.sendText(try Self.envelope("ik_hello", message: message1))
+        let ready = try await awaitEnvelope(socket, expecting: "ik_ready")
+        let (payload, session) = try state.completeMessage2(try Self.message(from: ready, type: "ik_ready"))
+        let admission = try Self.object(from: payload)
+        guard let deviceId = admission["deviceId"] as? String else {
+            throw RelayConnectorError.invalidHandshakePayload
+        }
+        let mux = RelayMux(
+            role: .client,
+            session: session,
+            sendWire: { wire in socket.sendWire(wire) },
+            initialWindowBytes: initialWindowBytes,
+            onHostSleeping: onHostSleeping,
+            onDirectCandidates: onDirectCandidates
+        )
+        let ended = RelaySession.SessionEnd()
+        let pump = Task { await Self.pump(socket: socket, mux: mux, ended: ended) }
+        return RelaySession(
+            mux: mux,
+            deviceId: deviceId,
+            scopes: (admission["scopes"] as? [String]) ?? [],
+            path: path,
+            socket: socket,
+            pump: pump,
+            ended: ended
+        )
     }
 
     /// Answers within `handshakeTimeout` even when the networking stack stalls. Cancelling a stuck
@@ -312,10 +391,19 @@ public struct WebSocketRelayConnector: Sendable {
 
     // MARK: - Candidate paths
 
-    /// Ordered candidates: every reachable direct URL (in the order given), then the relay.
+    /// Ordered candidates: every reachable direct URL (Bonjour first, then cached/advertised), then the relay.
     func candidates(for endpoint: RelayEndpoint) async -> [(url: URL, path: RelayPath)] {
-        guard !endpoint.directURLs.isEmpty else { return [(endpoint.relayURL, .relay)] }
-        let probes = endpoint.directURLs
+        let discovered: [URL]
+        if let lanDiscovery {
+            discovered = await lanDiscovery.discoverDirectURLs(routeId: endpoint.routeId, timeout: lanDiscoveryTimeout)
+        } else {
+            discovered = []
+        }
+        var probes: [URL] = []
+        for url in discovered + endpoint.directURLs where !probes.contains(url) {
+            probes.append(url)
+        }
+        guard !probes.isEmpty else { return [(endpoint.relayURL, .relay)] }
         let timeout = probeTimeout
         let probe = probeReachable
         let reachable: [Bool] = await withTaskGroup(of: (Int, Bool).self) { group in

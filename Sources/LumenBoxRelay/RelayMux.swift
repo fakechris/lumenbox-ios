@@ -1,5 +1,17 @@
 import Foundation
 
+public struct DirectCandidatesNotice: Sendable, Equatable {
+    public let version: Int
+    public let revision: Int
+    public let urls: [String]
+
+    public init(version: Int = 1, revision: Int, urls: [String]) {
+        self.version = version
+        self.revision = revision
+        self.urls = urls
+    }
+}
+
 /// Control frames of `src/mobile-relay/mux.ts`: JSON on stream 0 inside `kindControl` records.
 /// Field names, value shapes and the bytes of the JSON mirror the server exactly; unknown frame
 /// types decode to nil and are ignored, as the server ignores frame types it does not know.
@@ -12,6 +24,7 @@ enum RelayControlFrame: Equatable, Sendable {
     case streamOpened(streamId: UInt32)
     case windowUpdate(streamId: UInt32, deltaBytes: Int)
     case hostSleeping(at: String, reason: String)
+    case directCandidates(version: Int, revision: Int, urls: [String])
 
     static func decode(_ payload: Data) throws -> RelayControlFrame? {
         guard let object = try? JSONSerialization.jsonObject(with: payload),
@@ -54,6 +67,13 @@ enum RelayControlFrame: Equatable, Sendable {
             return .windowUpdate(streamId: try streamId(), deltaBytes: delta)
         case "host_sleeping":
             return .hostSleeping(at: string("at"), reason: string("reason"))
+        case "direct_candidates":
+            guard let version = dictionary["version"] as? Int, version == 1,
+                let revision = dictionary["revision"] as? Int, revision >= 0,
+                let rawUrls = dictionary["urls"] as? [Any]
+            else { return nil }
+            let urls = rawUrls.compactMap { $0 as? String }
+            return .directCandidates(version: version, revision: revision, urls: urls)
         default:
             return nil
         }
@@ -90,6 +110,13 @@ enum RelayControlFrame: Equatable, Sendable {
             fields = [("type", .string("window_update")), ("streamId", .int(Int(streamId))), ("deltaBytes", .int(deltaBytes))]
         case .hostSleeping(let at, let reason):
             fields = [("type", .string("host_sleeping")), ("at", .string(at)), ("reason", .string(reason))]
+        case .directCandidates(let version, let revision, let urls):
+            fields = [
+                ("type", .string("direct_candidates")),
+                ("version", .int(version)),
+                ("revision", .int(revision)),
+                ("urls", .array(urls.map { .string($0) })),
+            ]
         }
         return RelayJSON.object(fields).data()
     }
@@ -104,6 +131,7 @@ private enum RelayJSON {
     case string(String)
     case int(Int)
     case bool(Bool)
+    case array([RelayJSON])
     case object([(String, RelayJSON)])
 
     static func headers(_ headers: [String: String]) -> RelayJSON {
@@ -124,6 +152,13 @@ private enum RelayJSON {
             out.append(contentsOf: String(int).utf8)
         case .bool(let bool):
             out.append(contentsOf: (bool ? "true" : "false").utf8)
+        case .array(let items):
+            out.append(UInt8(ascii: "["))
+            for (index, item) in items.enumerated() {
+                if index > 0 { out.append(UInt8(ascii: ",")) }
+                item.write(to: &out)
+            }
+            out.append(UInt8(ascii: "]"))
         case .object(let fields):
             out.append(UInt8(ascii: "{"))
             for (index, field) in fields.enumerated() {
@@ -201,6 +236,7 @@ public actor RelayMux {
     private let initialWindowBytes: Int
     private let maxRecordBytes: Int
     private let onHostSleeping: (@Sendable (HostSleepingNotice) -> Void)?
+    private let onDirectCandidates: (@Sendable (DirectCandidatesNotice) -> Void)?
     private let onProtocolError: (@Sendable (Error) -> Void)?
 
     private var nextStreamIdValue: UInt32
@@ -248,6 +284,7 @@ public actor RelayMux {
         initialWindowBytes: Int = RelayMux.defaultInitialWindowBytes,
         maxRecordBytes: Int = RecordFramer.defaultMaxRecordBytes,
         onHostSleeping: (@Sendable (HostSleepingNotice) -> Void)? = nil,
+        onDirectCandidates: (@Sendable (DirectCandidatesNotice) -> Void)? = nil,
         onProtocolError: (@Sendable (Error) -> Void)? = nil
     ) {
         self.role = role
@@ -258,6 +295,7 @@ public actor RelayMux {
         self.initialWindowBytes = initialWindowBytes
         self.maxRecordBytes = maxRecordBytes
         self.onHostSleeping = onHostSleeping
+        self.onDirectCandidates = onDirectCandidates
         self.onProtocolError = onProtocolError
         nextStreamIdValue = role == .client ? 1 : 2
     }
@@ -326,6 +364,11 @@ public actor RelayMux {
         sendControl(.hostSleeping(at: at ?? Self.timestamp(), reason: reason))
     }
 
+    /// Host only: shares current direct LAN / Tailscale URLs over an authenticated session.
+    public func notifyDirectCandidates(_ urls: [String], revision: Int) {
+        sendControl(.directCandidates(version: 1, revision: revision, urls: urls))
+    }
+
     // MARK: - Inbound
 
     /// Feeds one sealed wire record from the transport socket.
@@ -384,6 +427,9 @@ public actor RelayMux {
 
         case .hostSleeping(let at, let reason):
             onHostSleeping?(HostSleepingNotice(at: at, reason: reason))
+
+        case .directCandidates(let version, let revision, let urls):
+            onDirectCandidates?(DirectCandidatesNotice(version: version, revision: revision, urls: urls))
 
         case .httpRequest(let streamId, let method, let path, let headers, let hasBody):
             guard role == .host else { return }
