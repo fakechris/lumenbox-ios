@@ -222,8 +222,9 @@ public struct WebSocketRelayConnector: Sendable {
                     payload: try JSONSerialization.data(withJSONObject: request)
                 )
                 try await socket.sendText(try Self.envelope("pair_hello", message: message1))
-                let ready = try await awaitEnvelope(socket, expecting: "pair_ready")
-                let (payload, _) = try state.completeMessage2(try Self.message(from: ready, type: "pair_ready"))
+                let (payload, _) = try await authenticatedReply(socket, path: path, expecting: "pair_ready") {
+                    try state.completeMessage2($0)
+                }
                 let reply = try Self.object(from: payload)
                 guard let deviceId = reply["deviceId"] as? String, let connId = reply["connId"] as? String else {
                     throw RelayConnectorError.invalidHandshakePayload
@@ -331,8 +332,9 @@ public struct WebSocketRelayConnector: Sendable {
             responderStaticPublicKey: endpoint.hostPublicKey
         )
         try await socket.sendText(try Self.envelope("ik_hello", message: message1))
-        let ready = try await awaitEnvelope(socket, expecting: "ik_ready")
-        let (payload, session) = try state.completeMessage2(try Self.message(from: ready, type: "ik_ready"))
+        let (payload, session) = try await authenticatedReply(socket, path: path, expecting: "ik_ready") {
+            try state.completeMessage2($0)
+        }
         let admission = try Self.object(from: payload)
         guard let deviceId = admission["deviceId"] as? String else {
             throw RelayConnectorError.invalidHandshakePayload
@@ -459,9 +461,24 @@ public struct WebSocketRelayConnector: Sendable {
         throw lastDirectFailure ?? RelayConnectorError.invalidEndpoint("no candidate path")
     }
 
+    /// A direct endpoint cannot speak for the Mac until Noise authenticates its reply.
+    /// Decode admission and tokens outside this boundary: those failures must be final.
+    private func authenticatedReply<T>(
+        _ socket: WebSocketClient, path: RelayPath, expecting type: String, authenticate: (Data) throws -> T
+    ) async throws -> T {
+        do {
+            let ready = try await awaitEnvelope(socket, expecting: type, direct: path == .direct)
+            return try authenticate(Self.message(from: ready, type: type))
+        } catch {
+            try Task.checkCancellation()
+            guard path == .direct, !(error is CancellationError), !Self.isTransportFailure(error) else { throw error }
+            throw RelayConnectorError.transport("Unauthenticated direct handshake failed")
+        }
+    }
+
     /// Reads text envelopes until `expecting` arrives. Relay and host notices are mapped to typed
-    /// errors; other text frames are skipped.
-    private func awaitEnvelope(_ socket: WebSocketClient, expecting: String) async throws -> [String: Any] {
+    /// errors; only the relay can interleave control frames before the handshake reply.
+    private func awaitEnvelope(_ socket: WebSocketClient, expecting: String, direct: Bool = false) async throws -> [String: Any] {
         while true {
             let message: URLSessionWebSocketTask.Message
             do {
@@ -470,7 +487,11 @@ public struct WebSocketRelayConnector: Sendable {
                 throw socket.mapFailure(error)
             }
             guard case .string(let text) = message, let envelope = Self.dictionary(from: Data(text.utf8)),
-                let type = envelope["type"] as? String else { continue }
+                let type = envelope["type"] as? String else {
+                if direct { throw RelayConnectorError.invalidEnvelope(expecting) }
+                continue
+            }
+            if direct && type != expecting { throw RelayConnectorError.invalidEnvelope(expecting) }
             switch type {
             case expecting:
                 return envelope

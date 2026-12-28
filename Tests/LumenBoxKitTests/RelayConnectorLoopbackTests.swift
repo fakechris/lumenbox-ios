@@ -263,6 +263,62 @@ struct RelayConnectorLoopbackTests {
         await session.close()
     }
 
+    @Test("An unauthenticated Bonjour response cannot block pairing or reconnect via relay",
+          arguments: [#"{"type":"relay_error","reason":"host_offline"}"#, "not JSON"])
+    func untrustedBonjourFallback(response: String) async throws {
+        let host = try LoopbackRelayHost(handlers: RelayMux.HostHandlers(onHttpRequest: { _, _ in HostHttpResponse(status: 200) }))
+        try await host.start()
+        defer { Task { await host.stop() } }
+        let relay = try #require(await host.relayURL)
+        let direct = try #require(await host.directURL)
+        let connector = WebSocketRelayConnector(
+            makeSessionConfiguration: loopbackSessionConfiguration,
+            lanDiscovery: StaticLanDiscovery(urls: [direct])
+        )
+        let phone = try X25519Keypair.generate()
+        let key = host.hostKeypair.publicKey
+        let offer = try pairingOffer(hostPublicKey: key, relay: relay, route: "host_loopback", secret: Data(repeating: 0x5a, count: 32), direct: [])
+        await host.setDirectError(response)
+        let pairing = try await connector.pair(offer: offer, deviceKeypair: phone, deviceName: "iPhone")
+        #expect(pairing.path == .relay)
+        let endpoint = RelayEndpoint(hostPublicKey: key, deviceKeypair: phone, relayURL: relay, routeId: "host_loopback")
+        await host.setDirectError(#"{"type":"ik_ready","message":"AA"}"#)
+        let session = try await connector.connect(endpoint)
+        #expect(session.path == .relay)
+        #expect(session.deviceId == pairing.deviceId)
+        await session.close()
+        #expect(await host.directHellos == ["pair_hello", "ik_hello"])
+        #expect(await host.pairAttempts == 1)
+    }
+
+    @Test("An authenticated invalid pairing reply never spends the offer again via relay")
+    func authenticatedPairFailureIsFinal() async throws {
+        let frame = LoopbackClientApiFrame()
+        frame.nullTokens = true
+        let host = try LoopbackRelayHost(
+            signsInWith: frame,
+            handlers: RelayMux.HostHandlers(onHttpRequest: { _, _ in HostHttpResponse(status: 200) })
+        )
+        try await host.start()
+        defer { Task { await host.stop() } }
+        let relay = try #require(await host.relayURL)
+        let direct = try #require(await host.directURL)
+        let connector = WebSocketRelayConnector(
+            makeSessionConfiguration: loopbackSessionConfiguration,
+            lanDiscovery: StaticLanDiscovery(urls: [direct])
+        )
+        let phone = try X25519Keypair.generate()
+        let offer = try pairingOffer(
+            hostPublicKey: host.hostKeypair.publicKey, relay: relay, route: "host_loopback",
+            secret: Data(repeating: 0x5a, count: 32), direct: []
+        )
+        await #expect(throws: RelayConnectorError.invalidHandshakePayload) {
+            try await connector.pair(offer: offer, deviceKeypair: phone, deviceName: "iPhone")
+        }
+        #expect(await host.directHellos == ["pair_hello"])
+        #expect(await host.pairAttempts == 1)
+    }
+
     @Test("A revoked device is refused on reconnect, and an unregistered relay host reports hostOffline")
     func revocationAndOffline() async throws {
         let host = try LoopbackRelayHost(handlers: RelayMux.HostHandlers(onHttpRequest: { _, _ in HostHttpResponse(status: 200) }))

@@ -402,6 +402,13 @@ actor LoopbackRelayHost {
     private var nextDeviceNumber = 1
     private var muxes: [RelayMux] = []
     private var sockets: [LoopbackSocket] = []
+    private(set) var directHellos: [String] = []
+    private var directError: String?
+
+    func setDirectError(_ response: String?) {
+        directError = response
+    }
+
     private(set) var pairAttempts = 0
     private var pairHold: (reached: Gate, release: Gate)?
     private var sessionHold: (reached: Gate, release: Gate)?
@@ -523,6 +530,13 @@ actor LoopbackRelayHost {
             else {
                 socket.close(code: 4001, reason: "Invalid routing JSON")
                 return
+            }
+            if channel == .direct {
+                directHellos.append(type)
+                if let directError {
+                    socket.send(.text(directError))
+                    return
+                }
             }
             switch type {
             case "pair_hello":
