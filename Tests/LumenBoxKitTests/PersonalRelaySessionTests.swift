@@ -348,6 +348,35 @@ struct PersonalRelaySessionTests {
         await relaunched.disconnect()
     }
 
+    @Test("A same-path reconnect wakes the open conversation during a long retry delay")
+    @MainActor
+    func reconnectWakesConversation() async throws {
+        let world = try await makeWorld()
+        defer { Task { await self.tearDown(world) } }
+        let (session, _) = try await paired(world)
+        let messages = "/api/v1/conversations/c-1/messages?limit=50"
+        world.frame.script("GET", messages, status: 200, body: Data(#"{"items":[]}"#.utf8))
+        let (pauses, signal) = AsyncStream<Int>.makeStream()
+        let flow = ConversationFlow(
+            connectionId: PersonalRelaySession.installationId, conversationId: "c-1", canWrite: true,
+            store: world.store, transportProvider: { PersonalSessionTransport(session: session) },
+            reconnectDelay: { attempt in signal.yield(attempt); return 60 }
+        )
+        await flow.start()
+        defer { flow.stop() }
+        // The loopback frame ends its first stream immediately.
+        var iterator = pauses.makeAsyncIterator()
+        _ = await iterator.next()
+        #expect(world.frame.streamRequests.count == 1)
+        await session.disconnect()
+        let next = try await session.connect()
+        #expect(next.path == .relay)
+        try await waitUntil { world.frame.allRequests.filter { $0.path == messages }.count >= 2 }
+        #expect(world.frame.streamRequests.count == 2)
+        #expect(world.frame.allRequests.filter { $0.path == messages }.count == 2)
+        await session.disconnect()
+    }
+
     @Test("The events and conversation streams open with the bearer, as the requests do")
     func streamsCarryTheBearer() async throws {
         let world = try await makeWorld()

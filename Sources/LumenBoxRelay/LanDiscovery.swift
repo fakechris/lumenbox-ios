@@ -114,6 +114,11 @@ public enum LanDirectURL {
             // Bare IPv6 literals need brackets and a percent-encoded zone index.
             let inner = host.hasPrefix("[") && host.hasSuffix("]") ? String(host.dropFirst().dropLast()) : host
             authority = "[\(inner.replacingOccurrences(of: "%", with: "%25"))]"
+        } else if let zone = host.firstIndex(of: "%") {
+            // Network.framework includes the resolving interface even for IPv4.
+            let address = String(host[..<zone])
+            guard IPv4Address(address) != nil else { return nil }
+            authority = address
         } else {
             authority = host
         }
@@ -176,7 +181,7 @@ public final class NWBrowsingLanDiscovery: LanDiscoveryProvider, @unchecked Send
     }
 
     private func discoverDirectURLs(matchingRoute routeId: String?) -> AsyncStream<URL> {
-        let browser = NWBrowser(for: .bonjour(type: LanDirectURL.serviceType, domain: nil), using: .tcp)
+        let browser = NWBrowser(for: .bonjourWithTXTRecord(type: LanDirectURL.serviceType, domain: nil), using: .tcp)
         lock.withLock {
             stopLocked()
             self.routeFilter = routeId

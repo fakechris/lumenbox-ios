@@ -316,7 +316,7 @@ public actor PersonalRelaySession {
         }
     }
 
-    /// Emits each time the live session upgrades transport path (e.g. `.relay` → `.direct`).
+    /// Emits when a connection is published, including same-path reconnects and direct upgrades.
     public func pathUpdates() -> AsyncStream<RelayPath> {
         AsyncStream { continuation in
             let id = UUID()
@@ -595,6 +595,9 @@ public actor PersonalRelaySession {
         }
         sessionTransport.attach(session.mux)
         state = .online(session.path)
+        for reader in pathReaders.values {
+            reader.yield(session.path)
+        }
         // Seen awake now, whatever was written before — unless the Mac said it was going to sleep
         // while the session was being opened: then that stands.
         let seen = ISO8601DateFormatter()
