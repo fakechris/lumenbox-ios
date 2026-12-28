@@ -38,6 +38,8 @@ struct DirectDiscoveryAndUpgradeTests {
         #expect(LanDirectURL.path(fromTXTRecord: [:]) == "/direct")
 
         let lanIP = ["192", "168", "1", "42"].joined(separator: ".")
+        #expect(LanDirectURL.make(host: "\(lanIP)%en0", port: 7799)?.absoluteString == "ws://\(lanIP):7799/direct")
+        #expect(LanDirectURL.make(host: "bad%en0", port: 7799) == nil)
         let rfc10IP = ["10", "0", "0", "5"].joined(separator: ".")
         let cgnatIP = ["100", "88", "1", "9"].joined(separator: ".")
         let tailnetHost = ["mac", "tail1234", "ts", "net"].joined(separator: ".")

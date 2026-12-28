@@ -2,6 +2,7 @@ import CryptoKit
 import Foundation
 import LumenBoxHealth
 import LumenBoxContract
+import LumenBoxRelay
 import LumenBoxStorage
 import LumenBoxTransport
 import Observation
@@ -765,6 +766,8 @@ public final class ConversationFlow {
                 await pause(attempt: &attempt)
                 continue
             }
+            // Subscribe before opening so a reconnect during a failed read also wakes the retry.
+            let paths = await (transport as? PersonalSessionTransport)?.session.pathUpdates()
             var openedStream: (any ServerEventStream)?
             do {
                 let events = try await transport.openEvents(TransportRequest(
@@ -793,7 +796,7 @@ public final class ConversationFlow {
                             streamConnected = false
                         }
                         openedStream = nil
-                        await pause(attempt: &attempt)
+                        await pause(attempt: &attempt, paths: paths)
                         continue
                     }
                     needsCatchUp = false
@@ -849,7 +852,7 @@ public final class ConversationFlow {
                 }
                 needsCatchUp = true
             }
-            await pause(attempt: &attempt)
+            await pause(attempt: &attempt, paths: paths)
         }
     }
 
@@ -911,10 +914,22 @@ public final class ConversationFlow {
         }
     }
 
-    private func pause(attempt: inout Int) async {
+    private func pause(attempt: inout Int, paths: AsyncStream<RelayPath>? = nil) async {
         attempt += 1
         let delay = reconnectDelay(attempt)
-        if delay > 0 { try? await Task.sleep(for: .seconds(delay)) }
+        guard delay > 0 else { return }
+        guard let paths else {
+            try? await Task.sleep(for: .seconds(delay))
+            return
+        }
+        await withTaskGroup(of: Void.self) { group in
+            group.addTask { try? await Task.sleep(for: .seconds(delay)) }
+            group.addTask {
+                for await _ in paths { break }
+            }
+            await group.next()
+            group.cancelAll()
+        }
     }
 
     /// What one event of the stream asks for once it is applied.
