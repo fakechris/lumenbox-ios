@@ -177,6 +177,8 @@ public actor PersonalRelaySession {
     private let lockFileURL: URL
     private let now: @Sendable () -> Date
     private let refreshMargin: TimeInterval
+    private let allowLoopbackCandidates: Bool
+    private let upgradeDrainDelay: TimeInterval
     private var installationIdentity: InstallationConnection?
     private let sessionTransport = SessionTransport()
     private var relay: RelaySession?
@@ -184,8 +186,14 @@ public actor PersonalRelaySession {
     /// How the sign-in ended, once it did: told to whoever asks for its events after the fact.
     private var signEndedBy: DeviceSessionEvent?
     private var watcher: Task<Void, Never>?
+    /// Background task attempting make-before-break relay → direct upgrade.
+    private var upgradeTask: Task<Void, Never>?
+    /// Highest `direct_candidates` revision handled on the current session.
+    private var lastCandidatesRevision: Int?
     /// Readers of the Mac's `host_sleeping` notices, each with a stream of their own.
     private var sleepingReaders: [UUID: AsyncStream<HostSleepingNotice>.Continuation] = [:]
+    /// Readers of live transport path upgrades (`relay` → `direct`).
+    private var pathReaders: [UUID: AsyncStream<RelayPath>.Continuation] = [:]
     /// Which session is being opened, and which is open: a sleep notice is kept only when it
     /// comes from one of them, so a notice of a replaced session says nothing about the Mac now.
     /// Internal for a test to say which session a notice came from.
@@ -231,7 +239,9 @@ public actor PersonalRelaySession {
         connector: WebSocketRelayConnector = WebSocketRelayConnector(),
         lockFileURL: URL,
         now: @escaping @Sendable () -> Date = Date.init,
-        refreshMargin: TimeInterval = 30
+        refreshMargin: TimeInterval = 30,
+        allowLoopbackCandidates: Bool = false,
+        upgradeDrainDelay: TimeInterval = 5
     ) {
         connectionId = Self.installationId
         state = store.connection(byId: Self.installationId) == nil ? .unpaired : .disconnected
@@ -241,12 +251,15 @@ public actor PersonalRelaySession {
         self.lockFileURL = lockFileURL
         self.now = now
         self.refreshMargin = refreshMargin
+        self.allowLoopbackCandidates = allowLoopbackCandidates
+        self.upgradeDrainDelay = upgradeDrainDelay
         installationIdentity = try? store.currentConnection(byId: Self.installationId)
     }
 
     deinit {
         // The watcher would otherwise keep waiting on the sign-in's events, and keep the sign-in alive.
         watcher?.cancel()
+        upgradeTask?.cancel()
     }
 
     /// The device the Mac signed in, when it did: what a step-up proof names (`StepUpChallenge`).
@@ -300,6 +313,119 @@ public actor PersonalRelaySession {
             continuation.onTermination = { _ in
                 Task { await self.stopReadingSleep(id) }
             }
+        }
+    }
+
+    /// Emits each time the live session upgrades transport path (e.g. `.relay` → `.direct`).
+    public func pathUpdates() -> AsyncStream<RelayPath> {
+        AsyncStream { continuation in
+            let id = UUID()
+            pathReaders[id] = continuation
+            continuation.onTermination = { _ in
+                Task { await self.stopReadingPath(id) }
+            }
+        }
+    }
+
+    private func stopReadingPath(_ id: UUID) {
+        pathReaders[id] = nil
+    }
+
+    /// The currently active session, if any — allows callers to follow make-before-break upgrades.
+    public func activeSession() -> RelaySession? {
+        relay
+    }
+
+    /// Re-probes Bonjour and cached direct candidates while connected over the relay (e.g., after
+    /// returning to Wi-Fi or enabling Tailscale), upgrading make-before-break when direct succeeds.
+    public func triggerDirectUpgrade() {
+        guard let current = relay, current.path == .relay, let connId = connection else { return }
+        scheduleDirectUpgrade(extraURLs: [], forConnection: connId, startedFor: generation)
+    }
+
+    func receivedDirectCandidates(_ notice: DirectCandidatesNotice, from session: UUID) {
+        guard session == connection || session == connecting else { return }
+        if let previous = lastCandidatesRevision, notice.revision <= previous { return }
+        lastCandidatesRevision = notice.revision
+
+        let validURLs = notice.urls
+            .compactMap { URL(string: $0) }
+            .filter { LanDirectURL.isAllowedDirectCandidate($0, allowLoopback: allowLoopbackCandidates) }
+
+        if !validURLs.isEmpty {
+            let encoded = validURLs.map(\.absoluteString)
+            if let data = try? JSONEncoder().encode(encoded) {
+                try? keychain.write(namespace: namespace, key: Keys.directURLs, data: data)
+            }
+        }
+
+        guard let current = relay, current.path == .relay, session == connection, !validURLs.isEmpty else { return }
+        scheduleDirectUpgrade(extraURLs: validURLs, forConnection: session, startedFor: generation)
+    }
+
+    private func scheduleDirectUpgrade(extraURLs: [URL], forConnection connId: UUID, startedFor: Int) {
+        upgradeTask?.cancel()
+        upgradeTask = Task { [weak self] in
+            await self?.attemptDirectUpgrade(extraURLs: extraURLs, forConnection: connId, startedFor: startedFor)
+        }
+    }
+
+    private func attemptDirectUpgrade(extraURLs: [URL], forConnection connId: UUID, startedFor: Int) async {
+        guard !Task.isCancelled,
+              generation == startedFor,
+              connection == connId,
+              let standing = relay,
+              standing.path == .relay,
+              let installation = store.connection(byId: connectionId),
+              let endpoint = try? endpoint(for: installation)
+        else { return }
+
+        let upgradedId = UUID()
+        let directSession: RelaySession
+        do {
+            directSession = try await connector.connectDirectOnly(
+                endpoint,
+                extraDirectURLs: extraURLs,
+                onHostSleeping: { [weak self] notice in
+                    Task { await self?.macWentToSleep(notice, from: upgradedId) }
+                },
+                onDirectCandidates: { [weak self] notice in
+                    Task { await self?.receivedDirectCandidates(notice, from: upgradedId) }
+                }
+            )
+        } catch {
+            return
+        }
+
+        // Verify nothing changed while the direct Noise_IK handshake was running.
+        guard !Task.isCancelled,
+              generation == startedFor,
+              connection == connId,
+              let previous = relay,
+              previous.id == standing.id,
+              previous.path == .relay,
+              store.connection(byId: connectionId) != nil
+        else {
+            await directSession.close()
+            return
+        }
+
+        relay = directSession
+        connection = upgradedId
+        lastCandidatesRevision = nil
+        sessionTransport.attach(directSession.mux)
+        state = .online(.direct)
+        for reader in pathReaders.values {
+            reader.yield(.direct)
+        }
+
+        let drain = upgradeDrainDelay
+        Task {
+            if drain > 0 {
+                try? await Task.sleep(for: .seconds(drain))
+            }
+            sessionTransport.detach(previous.mux)
+            await previous.close()
         }
     }
 
@@ -418,9 +544,15 @@ public actor PersonalRelaySession {
         // used to be, a reach could begin while it closed and be overtaken unseen.
         var previous: RelaySession?
         do {
-            session = try await connector.connect(endpoint) { [weak self] notice in
-                Task { await self?.macWentToSleep(notice, from: opening) }
-            }
+            session = try await connector.connect(
+                endpoint,
+                onHostSleeping: { [weak self] notice in
+                    Task { await self?.macWentToSleep(notice, from: opening) }
+                },
+                onDirectCandidates: { [weak self] notice in
+                    Task { await self?.receivedDirectCandidates(notice, from: opening) }
+                }
+            )
         } catch {
             // Only its own: a reach begun meanwhile is still the one being opened.
             if connecting == opening { connecting = nil }
@@ -453,6 +585,9 @@ public actor PersonalRelaySession {
             relay = session
             connecting = nil
             connection = opening
+            lastCandidatesRevision = nil
+            upgradeTask?.cancel()
+            upgradeTask = nil
         } catch {
             if connecting == opening { connecting = nil }
             await session.close()
@@ -479,6 +614,8 @@ public actor PersonalRelaySession {
     public func disconnect() async {
         // A reach begun before is nobody's now, and says so when it comes to publish.
         connecting = nil
+        upgradeTask?.cancel()
+        upgradeTask = nil
         await closeRelay()
         state = store.connection(byId: connectionId) == nil ? .unpaired : .disconnected
     }
@@ -487,6 +624,8 @@ public actor PersonalRelaySession {
     /// could not be destroyed is thrown, and tried again by the next call or `retryCleanup()`.
     public func unpair() async throws {
         connecting = nil
+        upgradeTask?.cancel()
+        upgradeTask = nil
         await closeRelay()
         generation += 1
         watcher?.cancel()
