@@ -106,6 +106,7 @@ actor CoreUITransport: StreamingTransport {
     private static let deliverableBytes = Data("Studio delivery is ready for review.".utf8)
 
     private var typingStream: CoreUIEventStream?
+    private let replay = AnswerReplay()
     private var cardReceipts = Set<String>()
     private var exportCount = 0
     private var exportAnswer: String {
@@ -231,7 +232,7 @@ actor CoreUITransport: StreamingTransport {
                                        scopes: ["chat:write", "agents:read", "work:decide"], createdAt: Self.timestamp, expiresAt: Self.timestamp)
             ))
         case ("GET", Self.root + "/conversations"):
-            return try json(ConversationPage(items: opener == nil && !showsApproval && !["report", "report-long", "math", "history", "export", "export-long", "cards", "cards-hold", "sidechat", "sidechat-long", "blocked"].contains(CoreUIFixture.mode ?? "") ? [] : [conversation]))
+            return try json(ConversationPage(items: opener == nil && !showsApproval && !["report", "report-long", "math", "history", "export", "export-long", "cards", "cards-hold", "sidechat", "sidechat-long", "blocked", "answer-replay"].contains(CoreUIFixture.mode ?? "") ? [] : [conversation]))
         case ("POST", Self.root + "/conversations"):
             let value = try input(StartConversation.self, request)
             guard value.agentId == conversation.agentId, !value.text.isEmpty,
@@ -317,6 +318,12 @@ actor CoreUITransport: StreamingTransport {
               {"id":"c","conversationId":"studio-chat","kind":"agent","text":"Plan C","sidePoint":"cccccccccccccccccccccccccccccccc"}
             ]}
             """#)
+        case ("GET", Self.chat + "/messages") where CoreUIFixture.mode == "answer-replay":
+            let saved = await replay.saved
+            return try json(MessagePage(items: [
+                Message(id: "request", conversationId: conversation.id, kind: .known(.person), text: "请整理发布说明和周报。"),
+                Message(id: "report", conversationId: conversation.id, kind: .known(.agent), text: "周报还缺一份数据，需要等周五的统计吗？")
+            ] + saved))
         case ("GET", Self.chat + "/messages") where CoreUIFixture.mode == "blocked":
             return try json(MessagePage(items: [
                 Message(id: "request", conversationId: conversation.id, kind: .known(.person), text: "请整理发布说明和周报。"),
@@ -472,6 +479,7 @@ actor CoreUITransport: StreamingTransport {
         case Self.root + "/conversations/side/stream":
             return CoreUIEventStream([])
         case Self.chat + "/stream":
+            if CoreUIFixture.mode == "answer-replay" { return replay }
             if CoreUIFixture.mode?.hasPrefix("turns") == true { return CoreUIEventStream([]) }
             if ["report", "report-long", "math", "delivery", "export", "export-long", "cards", "cards-hold", "sidechat", "sidechat-long", "blocked"].contains(CoreUIFixture.mode ?? "") { return CoreUIEventStream([]) }
             if CoreUIFixture.mode == "markdown" {
@@ -544,6 +552,58 @@ actor CoreUITransport: StreamingTransport {
     private func digest(_ bytes: Data) -> String {
         SHA256.hash(data: bytes).map { String(format: "%02x", $0) }.joined()
     }
+}
+
+private actor AnswerReplay: ServerEventStream {
+    private var remaining = (1...20).map { index in
+        "## 第\(index)节 部署说明\n\n" + String(repeating: "流式回答需要保持阅读位置，完整显示每一段。", count: 10)
+            + " [企业版部署文档](https://example.org/" + String(repeating: "abcdef", count: 19)
+            + ")\n\n|项目|状态|\n|---|---|\n|配置|完成|\n\n"
+    }.joined()
+    private var text = ""
+    private var closed = false
+    private var ended = false
+    private var tools = ["Research", "Compare"]
+    private(set) var saved: [Message] = []
+
+    func next() async throws -> ServerEvent? {
+        if closed { return nil }
+        if !tools.isEmpty {
+            let step = StreamStep(phrase: tools.removeFirst(), state: .known(.started))
+            return try event("step", ConversationEvent(kind: .known(.step), step: step))
+        }
+        if text.count >= 5000 && saved.isEmpty { return try save() }
+        if !remaining.isEmpty {
+            try await Task.sleep(for: .milliseconds(36))
+            let delta = String(remaining.prefix(32))
+            remaining.removeFirst(delta.count)
+            text += delta
+            return try event("text", ConversationEvent(kind: .known(.text), text: StreamText(delta: delta)))
+        }
+        if !ended {
+            try await Task.sleep(for: .milliseconds(600))
+            ended = true
+            return try event("turn", ConversationEvent(kind: .known(.turn), turn: StreamTurn(state: .known(.ended))))
+        }
+        if saved.first?.text != text {
+            try await Task.sleep(for: .milliseconds(600))
+            return try save()
+        }
+        while !closed { try await Task.sleep(for: .seconds(1)) }
+        return nil
+    }
+
+    private func save() throws -> ServerEvent {
+        saved = [Message(id: "answer", conversationId: "studio-chat", kind: .known(.agent),
+                         text: text, steps: ["Research", "Compare"])]
+        return try event("message", ConversationEvent(kind: .known(.message), message: StreamMessage(id: "answer")))
+    }
+
+    private func event(_ name: String, _ value: ConversationEvent) throws -> ServerEvent {
+        ServerEvent(name: name, data: String(decoding: try JSONEncoder().encode(value), as: UTF8.self))
+    }
+
+    func close() { closed = true }
 }
 
 private actor CoreUIEventStream: ServerEventStream {

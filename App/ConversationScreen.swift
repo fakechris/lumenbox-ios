@@ -195,11 +195,13 @@ struct ConversationScreen: View {
     private var trimmed: String { drafting.trimmingCharacters(in: .whitespacesAndNewlines) }
 
     private var timeline: [ConversationTimelineItem] {
-        ConversationTimeline.build(from: flow.messages, echoes: flow.echoes)
+        ConversationTimeline.build(from: flow.displayedMessages, echoes: flow.echoes)
     }
 
     private var liveProcess: (group: ProcessGroup?, visibleText: String) {
-        var result = ConversationTimeline.liveProcessGroup(from: flow.displayedLive, isWorking: working.phase == .working)
+        var result = ConversationTimeline.liveProcessGroup(
+            from: flow.displayedLive, isWorking: flow.displayedLive.running && working.phase == .working
+        )
         // Out of reach, nothing is under way: the steps are shown as they stood, without the breath.
         if !hostIsReachable { result.group = result.group?.asItStood() }
         return result
@@ -570,24 +572,63 @@ struct ConversationScreen: View {
         focusedQuestion = target
     }
 
+    private struct Row: Identifiable {
+        let id: String
+        let item: ConversationTimelineItem
+
+        var tail: Tail {
+            if case .message(let message) = item {
+                return Tail(id: id, text: message.text, attachments: message.attachments)
+            }
+            return Tail(id: id)
+        }
+    }
+
+    private struct Tail: Equatable {
+        let id: String
+        var text: String?
+        var attachments: [MessageAttachment]?
+    }
+
+    private func rowID(_ id: String) -> String {
+        guard let colon = id.firstIndex(of: ":"),
+              let alias = flow.savedRowIDs[String(id[id.index(after: colon)...])] else { return id }
+        return String(id[...colon]) + alias
+    }
+
+    private func rows(_ items: [ConversationTimelineItem]) -> [Row] {
+        var result = items.map { Row(id: rowID($0.id), item: $0) }
+        let live = liveProcess
+        if let group = live.group {
+            result.append(Row(id: "proc:" + flow.liveRowID, item: .processGroup(group)))
+        }
+        if !live.visibleText.isEmpty {
+            let message = Message(id: flow.liveRowID, conversationId: flow.conversationId,
+                                  kind: .known(.agent), text: live.visibleText)
+            result.append(Row(id: "msg:" + message.id, item: .message(message)))
+        }
+        return result
+    }
+
     private func timelineList(_ proxy: ScrollViewProxy, viewportHeight: CGFloat) -> some View {
-        let liveProcess = self.liveProcess
         let items = timeline
         let turns = ProcessTurns(items)
+        let visible = rows(turns.visible(items, collapsed: collapsedTurns))
         return List {
             if flow.hasOlder {
                 Section {
                     Button("Load earlier messages") { Task { await flow.loadOlder() } }
                 }
             }
-            ForEach(turns.visible(items, collapsed: collapsedTurns)) { item in
+            ForEach(visible) { row in
+                let item = row.item
                 switch item {
                 case .message(let message):
                     MessageView(
                         message: message, flow: flow, surroundings: surroundings,
                         installation: connection?.kind ?? .organisation
                     )
-                        .modifier(SidechatMenu(message: message, enabled: sidechatSupported && mainChat,
+                        .modifier(SidechatMenu(message: message, enabled: sidechatSupported && mainChat && message.id != flow.liveRowID,
                                                mainId: flow.conversationId) { route in
                             composing = false
                             anchor.beginPreview()
@@ -599,27 +640,16 @@ struct ConversationScreen: View {
                         })
                         .listRowBackground(anchor.readingQuestionID == item.id ? Color.accentColor.opacity(0.12) : nil)
                         .accessibilityFocused($focusedQuestion, equals: item.id)
-                        .id(item.id)
+                        .id(row.id)
                     if let groups = turns.groups[message.id], groups.count > 1 || collapsedTurns.contains(message.id) {
                         turnDisclosure(message.id)
                             .listRowInsets(EdgeInsets(top: 0, leading: 16, bottom: 0, trailing: 16))
                             .id("turn:" + message.id)
                     }
                 case .processGroup(let group):
-                    ProcessCapsule(group: group, expandedGroups: $expandedGroups)
-                        .id(item.id)
+                    ProcessCapsule(group: group, rowID: row.id, expandedGroups: $expandedGroups)
+                        .id(row.id)
                 }
-            }
-            if let group = liveProcess.group {
-                ProcessCapsule(group: group, expandedGroups: $expandedGroups)
-                    .id("proc:live")
-            }
-            if !liveProcess.visibleText.isEmpty {
-                AgentWordsView(
-                    text: liveProcess.visibleText, from: nil,
-                    incomplete: flow.displayedLive.missedWords, surroundings: surroundings
-                )
-                .id("live:text")
             }
             ForEach(flow.pending) { pending in
                 PendingView(pending: pending, flow: flow, restore: { restore(pending) }) {
@@ -640,11 +670,8 @@ struct ConversationScreen: View {
             .id("bottom")
         }
         .coordinateSpace(.named(Self.timelineSpace))
-        .onChange(of: flow.messages.last?.id) { _, _ in
-            feelNewQuestions()
-            follow(proxy)
-        }
-        .onChange(of: flow.echoes.count) { _, _ in follow(proxy) }
+        .onChange(of: flow.messages.last?.id) { _, _ in feelNewQuestions() }
+        .onChange(of: visible.last?.tail) { _, _ in follow(proxy) }
         .onChange(of: flow.pending.map(\.id)) { old, new in
             // One's own words just queued bring the person back to the bottom; one that the server
             // took and removed does not pull them away from what they are reading.
@@ -656,7 +683,6 @@ struct ConversationScreen: View {
                 feltFirstWord = true
                 ChatHaptics.firstWord()
             }
-            follow(proxy)
         }
         .onChange(of: flow.displayedLive.running) { _, running in
             if !running { feltFirstWord = false }
@@ -690,29 +716,38 @@ struct ConversationScreen: View {
 
     private struct BottomTracking: ViewModifier {
         let anchor: ConversationScrollAnchor
-
         func body(content: Content) -> some View {
+            let tracked = content.simultaneousGesture(DragGesture(minimumDistance: 3).onChanged { value in
+                if value.translation.height > abs(value.translation.width) {
+                    anchor.userScrolledAwayFromBottom()
+                }
+            })
             if #available(iOS 18, *) {
-                content.onScrollGeometryChange(for: Bool.self) { geometry in
-                    geometry.contentOffset.y + geometry.containerSize.height + 24
-                        >= geometry.contentSize.height + geometry.contentInsets.bottom
-                } action: { _, atBottom in
-                    update(atBottom)
+                // A growing row can move the sentinel without the user scrolling at all.
+                tracked.onScrollGeometryChange(for: Position.self) { geometry in
+                    Position(offset: geometry.contentOffset.y, bottom: geometry.contentSize.height
+                             + geometry.contentInsets.bottom - geometry.containerSize.height)
+                } action: { old, new in
+                    if new.bottom == old.bottom {
+                        if new.offset + 24 < new.bottom, new.offset < old.offset {
+                            anchor.userScrolledAwayFromBottom()
+                        } else if new.offset + 24 >= new.bottom, new.offset > old.offset {
+                            anchor.userReachedBottom()
+                        }
+                    }
                 }
             } else {
-                content.onPreferenceChange(ConversationBottomPreferenceKey.self) { atBottom in
-                    Task { @MainActor in update(atBottom) }
+                tracked.onPreferenceChange(ConversationBottomPreferenceKey.self) { atBottom in
+                    if atBottom { Task { @MainActor in anchor.userReachedBottom() } }
                 }
             }
         }
 
-        private func update(_ atBottom: Bool) {
-            if atBottom {
-                anchor.userReachedBottom()
-            } else {
-                anchor.userScrolledAwayFromBottom()
-            }
+        private struct Position: Equatable {
+            let offset: CGFloat
+            let bottom: CGFloat
         }
+
     }
 
     /// The capsule that counts what is new while the person reads earlier words.
@@ -757,7 +792,7 @@ struct ConversationScreen: View {
     /// new is counted for the capsule instead, and the scroll is never taken from them.
     private func follow(_ proxy: ScrollViewProxy) {
         if anchor.recordIncomingUpdate() {
-            // Let List apply the live-to-record row replacement before resolving the sentinel.
+            // Let List lay out the new tail before resolving the sentinel.
             DispatchQueue.main.async {
                 if anchor.isPinnedToBottom { proxy.scrollTo("bottom", anchor: .bottom) }
             }
@@ -798,7 +833,7 @@ struct ConversationScreen: View {
                 } else {
                     offlineBanner("Not connected. Nothing moves until the line is back.", systemImage: "wifi.slash")
                 }
-            } else if working.phase == .working {
+            } else if working.phase == .working && flow.displayedLive.running && flow.displayedLive.text.isEmpty {
                 HStack(spacing: 6) {
                     BreathingDot()
                     Text("Working on it")
@@ -873,10 +908,10 @@ struct ConversationScreen: View {
         let match = matches[next]
         if let groupID = match.processGroupID {
             if let turn = ProcessTurns(timeline).owner[groupID] { collapsedTurns.remove(turn) }
-            expandedGroups.insert(groupID)
+            expandedGroups.insert(rowID("proc:" + groupID))
         }
         ChatHaptics.tap()
-        DispatchQueue.main.async { scrollProxy?.scrollTo(match.itemID, anchor: .center) }
+        DispatchQueue.main.async { scrollProxy?.scrollTo(rowID(match.itemID), anchor: .center) }
     }
 
     // MARK: - The dock
@@ -1408,10 +1443,12 @@ struct MessageView: View {
                 anotherPersons
             }
         case .known(.agent), .known(.teammate):
+            let live = message.id == flow.liveRowID
             AgentWordsView(
                 text: message.text ?? "", from: message.from, attachments: message.attachments,
                 legacyFiles: message.files ?? [],
-                incomplete: flow.incompleteStandIns.contains(message.id), surroundings: surroundings
+                incomplete: live ? flow.displayedLive.missedWords : flow.incompleteStandIns.contains(message.id),
+                live: live, surroundings: surroundings
             )
         case .known(.notice):
             Label(message.label ?? message.text ?? String(localized: "A turn started"), systemImage: "bolt")
@@ -1552,11 +1589,14 @@ struct MessageView: View {
 /// or came back to it after a drop (`ConversationFlow.Live.missedWords`, `INV-2663`) — and one line
 /// above them says so, until the record's whole ones take their place.
 struct AgentWordsView: View {
+    @State private var markdown = MarkdownBlockParser.Stream()
+    @State private var peak = CGSize.zero
     let text: String
     let from: String?
     var attachments: [MessageAttachment]? = nil
     var legacyFiles: [String] = []
     var incomplete = false
+    var live = false
     /// The tasks the words may name, and what the files open as (`INV-2698`).
     var surroundings = ConversationSurroundings()
 
@@ -1573,8 +1613,12 @@ struct AgentWordsView: View {
                     .foregroundStyle(.secondary)
             }
             if !text.isEmpty {
-                ConversationMarkdownView(blocks: MarkdownBlockParser.parse(text), work: surroundings.work,
+                ConversationMarkdownView(blocks: markdown.blocks(for: text, live: live), work: surroundings.work,
                                          attachments: attachments ?? [], openFile: surroundings.openFile)
+                    .onGeometryChange(for: CGSize.self) { $0.size } action: { size in
+                        if live, size.width != peak.width || size.height > peak.height { peak = size }
+                    }
+                    .frame(minHeight: live ? peak.height : nil, alignment: .top)
             }
             if let attachments {
                 ForEach(attachments.indices, id: \.self) { index in

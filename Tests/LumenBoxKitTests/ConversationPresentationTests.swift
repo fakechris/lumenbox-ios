@@ -9,6 +9,29 @@ import Testing
 /// as blocks, and a search over all of it.
 @Suite("The conversation's texture", .timeLimit(.minutes(2)))
 struct ConversationTimelineTests {
+    @Test("Streaming links hide destinations until complete; saved text stays lossless")
+    func streamedLinks() {
+        let stream = MarkdownBlockParser.Stream()
+        let link = "[文档](https://example.org/path_(1)"
+        #expect(stream.blocks(for: "Start\n\n" + link, live: true) == [.prose("Start"), .prose("文档")])
+        #expect(stream.blocks(for: "Start\n\n" + link + ")", live: true) == [.prose("Start"), .prose(link + ")")])
+        #expect(stream.blocks(for: link, live: true) == [.prose("文档")])
+        #expect(stream.blocks(for: link, live: false) == [.prose(link)])
+        #expect(stream.blocks(for: "`" + link, live: true) == [.prose("`" + link)])
+    }
+
+    @Test("Sealed blocks respect fences, tables and the document-wide expansion limit")
+    func streamedBlocks() {
+        let stream = MarkdownBlockParser.Stream()
+        let code = "~~~swift\nlet a = 1\n\nlet b = 2\n~~~\n\n"
+        let table = "|a|b|\n|---|---|\n|1|2|\n\n"
+        var text = ""
+        for character in code + table { text.append(character); _ = stream.blocks(for: text, live: true) }
+        #expect(stream.blocks(for: text, live: false) == MarkdownBlockParser.parse(text))
+        let huge = String(repeating: table, count: 1025)
+        #expect(stream.blocks(for: huge, live: true) == [.prose(huge)])
+    }
+
     private func message(_ id: String, _ kind: Message.Kind, text: String? = nil, from: String? = nil, aside: Bool? = nil, files: [String]? = nil, steps: [String]? = nil) -> Message {
         Message(id: id, conversationId: "c-1", kind: .known(kind), text: text, from: from, aside: aside, files: files, steps: steps)
     }

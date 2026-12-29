@@ -679,6 +679,83 @@ public enum MarkdownBlockParser {
         }
     }
 
+    /// A per-answer cache. Only a blank line outside a fence can seal a paragraph:
+    /// the next line could still turn a header into a table. Keep display math together.
+    public final class Stream {
+        private var source = ""
+        private var sealedBytes = 0
+        private var sealed: [Block] = []
+        private var cells = 4096
+        private var rendered: [Block] = []
+        private var wasLive = false
+
+        public init() {}
+
+        public func blocks(for text: String, live: Bool) -> [Block] {
+            if source == text, live == wasLive { return rendered }
+            if !text.utf8.starts(with: source.utf8) {
+                sealedBytes = 0
+                sealed = []
+                cells = 4096
+            }
+            source = text
+            wasLive = live
+            let tail = String(decoding: text.utf8.dropFirst(sealedBytes), as: UTF8.self)
+            var start = tail.startIndex
+            var fence: Fence?
+            for line in tail.split(omittingEmptySubsequences: false, whereSeparator: \.isNewline) {
+                guard line.endIndex < tail.endIndex else { break }
+                if let open = fence {
+                    if open.isClosed(by: String(line)) { fence = nil }
+                } else if let open = Fence.opening(String(line)) {
+                    fence = open
+                } else if line.contains("$$") || line.contains(#"\["#) {
+                    break
+                } else if line.allSatisfy(\.isWhitespace) {
+                    let end = tail.index(after: line.endIndex)
+                    let segment = String(tail[start..<end])
+                    guard let blocks = previewBlocks(segment, remainingCells: &cells) else {
+                        cells = -1
+                        break
+                    }
+                    sealed += blocks
+                    sealedBytes += segment.utf8.count
+                    start = end
+                }
+            }
+            var budget = cells
+            guard budget >= 0, var pending = previewBlocks(String(tail[start...]), remainingCells: &budget) else {
+                rendered = [.prose(text)]
+                return rendered
+            }
+            if live, case .prose(let words) = pending.last {
+                pending[pending.count - 1] = .prose(Self.visibleTail(words))
+            }
+            rendered = sealed + pending
+            return rendered
+        }
+
+        // Never display a multi-line URL just to remove it when its closing ')' arrives.
+        // No synthetic target: the label becomes tappable only once the link is complete.
+        private static func visibleTail(_ words: String) -> String {
+            guard let marker = words.range(of: "](", options: .backwards),
+                  let open = words[..<marker.lowerBound].lastIndex(of: "["),
+                  !words[open...].contains("\n"),
+                  !words[..<open].hasSuffix("\\"),
+                  words[..<open].filter({ $0 == "`" }).count.isMultiple(of: 2) else { return words }
+            var depth = 1
+            var escaped = false
+            for character in words[marker.upperBound...] {
+                if escaped { escaped = false; continue }
+                if character == "\\" { escaped = true }
+                if character == "(" { depth += 1 }
+                if character == ")" { depth -= 1 }
+                if depth == 0 { return words }
+            }
+            return String(words[..<open]) + words[words.index(after: open)..<marker.lowerBound]
+        }
+    }
+
     public static func parse(_ text: String) -> [Block] {
         previewBlocks(text) ?? [.prose(text)]
     }
@@ -686,6 +763,10 @@ public enum MarkdownBlockParser {
     /// Rows are padded to header width. Bound the expanded size across the entire document.
     public static func previewBlocks(_ text: String) -> [Block]? {
         var remainingCells = 4096
+        return previewBlocks(text, remainingCells: &remainingCells)
+    }
+
+    private static func previewBlocks(_ text: String, remainingCells: inout Int) -> [Block]? {
         // Lines as written, whether the text ends them with LF, CRLF, or CR.
         let lines = text
             .replacingOccurrences(of: "\r\n", with: "\n")

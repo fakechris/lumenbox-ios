@@ -159,6 +159,36 @@ struct ConversationFlowTests {
         #expect(flow.displayedLive == ConversationFlow.Live())
     }
 
+    @Test("A saved prefix never duplicates a reply that is still growing")
+    func earlyRecord() async throws {
+        let world = try makeWorld()
+        defer { try? FileManager.default.removeItem(at: world.root) }
+        let flow = makeFlow(world)
+        await flow.start()
+        defer { flow.stop() }
+        try await waitUntil { world.server.opened.count == 1 }
+        let stream = try #require(world.server.opened.first)
+        await stream.push(turnEvent(.started))
+        await stream.push(textEvent("First"))
+        try await waitUntil { flow.live.text == "First" }
+        let row = flow.liveRowID
+        world.server.messages["c-1"] = [message("answer", "First")]
+        await stream.push(messageEvent("answer"))
+        await stream.push(textEvent(" and last"))
+        try await waitUntil { flow.displayedLive.text == "First and last" }
+        #expect(flow.displayedMessages.isEmpty)
+        #expect(flow.messages.first?.text == "First")
+        await stream.push(turnEvent(.ended))
+        try await waitUntil { !flow.live.running && world.server.reads(messagesPath + "?").count >= 3 }
+        #expect(flow.displayedMessages.map(\.id) == [row])
+        world.server.messages["c-1"] = [message("answer", "First and last")]
+        await stream.push(messageEvent("answer"))
+        try await waitUntil { flow.displayedMessages.first?.id == "answer" }
+        #expect(flow.displayedMessages.count == 1)
+        #expect(flow.savedRowIDs["answer"] == row)
+        #expect(flow.liveRowID != row)
+    }
+
     @Test("The agent's words show as they come, and stand in for the message that keeps them until the server says it is kept")
     func streaming() async throws {
         let world = try makeWorld()

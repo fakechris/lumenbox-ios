@@ -527,6 +527,36 @@ final class CoreFlowsTests: XCTestCase {
         XCTAssertTrue(done.waitForNonExistence(timeout: 5))
     }
 
+    func testStreamedAnswerHandoff() {
+        let app = launch("answer-replay")
+        element("roster.agent.studio-agent", in: app).tap()
+        let stop = app.buttons["Stop"]
+        XCTAssertTrue(stop.waitForExistence(timeout: 10))
+        let end = app.staticTexts["第20节 部署说明"]
+        XCTAssertTrue(end.wait(for: \.isHittable, toEqual: true, timeout: 30))
+        XCTAssertTrue(stop.waitForNonExistence(timeout: 15))
+        XCTAssertFalse(app.buttons["Back to bottom"].exists)
+        XCTAssertTrue(end.isHittable)
+    }
+
+    func testReadDuringStreamedAnswer() {
+        let app = launch("answer-replay")
+        element("roster.agent.studio-agent", in: app).tap()
+        let section = app.staticTexts["第8节 部署说明"]
+        XCTAssertTrue(section.wait(for: \.isHittable, toEqual: true, timeout: 20))
+        let start = app.coordinate(withNormalizedOffset: .init(dx: 0.5, dy: 0.35))
+        start.press(forDuration: 0.1, thenDragTo: start.withOffset(.init(dx: 0, dy: 240)),
+                    withVelocity: .slow, thenHoldForDuration: 0.3)
+        let latest = app.buttons["Back to bottom"]
+        XCTAssertTrue(latest.waitForExistence(timeout: 5))
+        let position = section.frame.minY
+        XCTAssertTrue(app.buttons["Stop"].waitForNonExistence(timeout: 30))
+        XCTAssertTrue(latest.exists)
+        XCTAssertEqual(section.frame.minY, position, accuracy: 2)
+        latest.tap()
+        XCTAssertTrue(app.staticTexts["第20节 部署说明"].wait(for: \.isHittable, toEqual: true, timeout: 5))
+    }
+
     func testTypingDuringMarkdownStream() {
         let app = launch("markdown")
         app.tabBars.buttons["Matters"].tap()

@@ -20,9 +20,6 @@ extension View {
 /// and pipe tables as native grids.
 struct ConversationMarkdownView: View {
     @ScaledMetric private var paragraphGap = 12
-    @ScaledMetric private var tightGap = 6
-    @ScaledMetric private var mathSize = 17
-    @ScaledMetric private var measure = 600
     let blocks: [MarkdownBlockParser.Block]
     /// The agent's work: a task the words name by its id is a link to its page (`AgentWork`).
     var work: [Work] = []
@@ -34,14 +31,7 @@ struct ConversationMarkdownView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: paragraphGap) {
             ForEach(Array(blocks.enumerated()), id: \.offset) { _, block in
-                switch block {
-                case .prose(let prose):
-                    paragraphs(prose)
-                case .code(let language, let code):
-                    CodeBlockView(language: language, code: code)
-                case .table(let headers, let rows):
-                    MarkdownTableView(headers: headers, rows: rows, inline: inline)
-                }
+                MarkdownBlockView(block: block, work: work).equatable()
             }
         }
         .environment(\.openURL, OpenURLAction { url in
@@ -63,6 +53,30 @@ struct ConversationMarkdownView: View {
             Button("OK", role: .cancel) {}
         } message: {
             Text("This file is no longer available.")
+        }
+    }
+}
+
+private struct MarkdownBlockView: View, Equatable {
+    @ScaledMetric private var paragraphGap = 12
+    @ScaledMetric private var tightGap = 6
+    @ScaledMetric private var mathSize = 17
+    @ScaledMetric private var measure = 600
+    let block: MarkdownBlockParser.Block
+    let work: [Work]
+
+    static func == (lhs: Self, rhs: Self) -> Bool {
+        lhs.block == rhs.block && lhs.work == rhs.work
+    }
+
+    var body: some View {
+        switch block {
+        case .prose(let prose):
+            paragraphs(prose)
+        case .code(let language, let code):
+            CodeBlockView(language: language, code: code)
+        case .table(let headers, let rows):
+            MarkdownTableView(headers: headers, rows: rows, inline: inline)
         }
     }
 
