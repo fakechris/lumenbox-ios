@@ -62,15 +62,17 @@ public struct NeedsYouBox: Equatable, Sendable {
     /// Whether nothing is left behind what was read. False while any installation counted still has
     /// a page to read: the count says at least.
     public let isWhole: Bool
+    private let hasUnreadInstallation: Bool
 
     public init(shares: [NeedsYouShare]) {
         var placed: [(rank: NeedsYouOrdering.Rank, installation: Int, position: Int, entry: Entry)] = []
         var unreachable: [String] = []
         var whole = true
+        var hasUnreadInstallation = false
         for (installation, share) in shares.enumerated() {
             switch share.reach {
             case .unknown:
-                continue
+                hasUnreadInstallation = true
             case .unreachable:
                 unreachable.append(share.installationName)
             case .counted:
@@ -92,6 +94,7 @@ public struct NeedsYouBox: Equatable, Sendable {
         }.map(\.entry)
         self.unreachable = unreachable
         isWhole = whole
+        self.hasUnreadInstallation = hasUnreadInstallation
     }
 
     public var count: Int { entries.count }
@@ -103,4 +106,8 @@ public struct NeedsYouBox: Equatable, Sendable {
     public var overflow: Int { max(0, count - Self.tightCount) }
 
     public var isWaiting: Bool { count > 0 }
+
+    public var isCountConfirmed: Bool { isWhole && unreachable.isEmpty && !hasUnreadInstallation }
+
+    public var isConfirmedEmpty: Bool { !isWaiting && isCountConfirmed }
 }

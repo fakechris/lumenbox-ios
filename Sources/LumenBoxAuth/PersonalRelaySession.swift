@@ -365,26 +365,30 @@ public actor PersonalRelaySession {
         scheduleDirectUpgrade(extraURLs: validURLs, forConnection: session, startedFor: generation)
     }
 
-    func receivedRelayConfig(_ notice: RelayConfigNotice, from session: UUID) {
+    func receivedRelayConfig(_ notice: RelayConfigNotice, from session: UUID) async {
         guard session == connection || session == connecting else { return }
         if let previous = lastRelayConfigRevision, notice.revision <= previous { return }
-        lastRelayConfigRevision = notice.revision
-
-        guard let rawURL = notice.relayURL,
-              let normalized = Self.normalizedRelayURL(rawURL, allowLoopback: allowLoopbackCandidates),
-              let existing = store.connection(byId: connectionId),
-              existing.kind == .personalMac,
-              existing.serverOriginOrRelayURL != normalized
+        let normalized: String
+        if let rawURL = notice.relayURL {
+            guard let valid = Self.normalizedRelayURL(rawURL, allowLoopback: allowLoopbackCandidates) else { return }
+            normalized = valid
+        } else {
+            normalized = ""
+        }
+        guard let existing = store.connection(byId: connectionId), existing.kind == .personalMac,
+              let installationIdentity, existing.installationSessionID == installationIdentity.installationSessionID
         else { return }
-
-        try? store.updatePersonalRelayURL(connectionId: existing.id, connId: existing.connId, relayURL: normalized)
-        installationIdentity = InstallationConnection(
-            id: existing.id,
-            connId: existing.connId,
-            kind: existing.kind,
-            displayName: existing.displayName,
-            serverOriginOrRelayURL: normalized
-        )
+        if existing.serverOriginOrRelayURL != normalized {
+            do {
+                try store.updatePersonalRelayURL(for: existing, relayURL: normalized)
+            } catch { return }
+        }
+        lastRelayConfigRevision = notice.revision
+        guard existing.serverOriginOrRelayURL != normalized else { return }
+        if session == connection, relay?.path == .relay {
+            state = .disconnected
+            await closeRelay()
+        }
     }
 
     static func normalizedRelayURL(_ raw: String, allowLoopback: Bool) -> String? {
@@ -590,6 +594,10 @@ public actor PersonalRelaySession {
         do {
             session = try await connector.connect(
                 endpoint,
+                startRelay: { [weak self] start in
+                    guard let self else { throw SessionError.connectSuperseded }
+                    try await self.startRelayDial(for: installation, opening: opening, start: start)
+                },
                 onHostSleeping: { [weak self] notice in
                     Task { await self?.macWentToSleep(notice, from: opening) }
                 },
@@ -628,6 +636,9 @@ public actor PersonalRelaySession {
                 throw SessionError.notPaired
             }
             guard connecting == opening else { throw SessionError.connectSuperseded }
+            if session.path == .relay, !relayConfigurationMatches(installation) {
+                throw SessionError.connectSuperseded
+            }
             previous = relay
             relay = session
             connecting = nil
@@ -659,6 +670,22 @@ public actor PersonalRelaySession {
             await previous.close()
         }
         return session
+    }
+
+    private func startRelayDial(
+        for installation: InstallationConnection, opening: UUID, start: @Sendable () -> Void
+    ) throws {
+        try Task.checkCancellation()
+        guard connecting == opening, relayConfigurationMatches(installation) else {
+            throw SessionError.connectSuperseded
+        }
+        start()
+    }
+
+    private func relayConfigurationMatches(_ expected: InstallationConnection) -> Bool {
+        guard let current = store.connection(byId: connectionId) else { return false }
+        return current.installationSessionID == expected.installationSessionID
+            && current.serverOriginOrRelayURL == expected.serverOriginOrRelayURL
     }
 
     /// Closes the session, if one is open. The pairing and its credential stay.
@@ -823,15 +850,14 @@ public actor PersonalRelaySession {
     private func endpoint(for installation: InstallationConnection) throws -> RelayEndpoint {
         guard let hostPublicKey = try keychain.read(namespace: namespace, key: Keys.hostPublicKey),
               let seed = try keychain.read(namespace: namespace, key: Keys.deviceKeySeed), seed.count == 32,
-              let route = try keychain.read(namespace: namespace, key: Keys.routeId),
-              let relayURL = URL(string: installation.serverOriginOrRelayURL)
+              let route = try keychain.read(namespace: namespace, key: Keys.routeId)
         else { throw SessionError.endpointMissing }
         let direct = (try? keychain.read(namespace: namespace, key: Keys.directURLs))
             .flatMap { try? JSONDecoder().decode([String].self, from: $0) } ?? []
         return RelayEndpoint(
             hostPublicKey: hostPublicKey,
             deviceKeypair: try X25519Keypair(privateKeySeed: seed),
-            relayURL: relayURL,
+            relayURL: installation.serverOriginOrRelayURL.isEmpty ? nil : URL(string: installation.serverOriginOrRelayURL),
             routeId: String(decoding: route, as: UTF8.self),
             directURLs: direct.compactMap { URL(string: $0) }
         )

@@ -92,7 +92,7 @@ enum RelayControlFrame: Equatable, Sendable {
                 let revision = dictionary["revision"] as? Int, revision >= 0
             else { return nil }
             let raw = dictionary["relayUrl"]
-            if raw == nil || raw is NSNull {
+            if raw is NSNull {
                 return .relayConfig(version: version, revision: revision, relayURL: nil)
             }
             guard let relayURL = raw as? String else { return nil }
@@ -403,6 +403,11 @@ public actor RelayMux {
     /// Host only: shares current direct LAN / Tailscale URLs over an authenticated session.
     public func notifyDirectCandidates(_ urls: [String], revision: Int) {
         sendControl(.directCandidates(version: 1, revision: revision, urls: urls))
+    }
+
+    /// Host only: broadcasts a changed (or cleared) relay address on the authenticated session.
+    public func notifyRelayConfig(_ relayURL: String?, revision: Int) {
+        sendControl(.relayConfig(version: 1, revision: revision, relayURL: relayURL))
     }
 
     // MARK: - Inbound

@@ -291,7 +291,26 @@ struct RosterTests {
         let none = NeedsYouBox(shares: [share("Acme", [])])
         #expect(none.count == 0)
         #expect(!none.isWaiting)
+        #expect(none.isConfirmedEmpty)
+        let away = NeedsYouBox(shares: [share("Personal Mac", [], .unreachable)])
+        #expect(!away.isConfirmedEmpty)
+        #expect(away.unreachable == ["Personal Mac"])
         #expect(none.tightest.isEmpty)
+    }
+
+    @Test("An unread installation prevents a confirmed zero or exact count")
+    func unreadInboxIsNotCountedAsEmpty() {
+        let unread = share("Loading", [], .unknown)
+        let empty = share("Acme", [])
+        let waiting = share("Acme", [item("1", .approval)])
+        let onlyUnread = NeedsYouBox(shares: [unread])
+        #expect(!onlyUnread.isWaiting)
+        #expect(!onlyUnread.isConfirmedEmpty)
+        #expect(!NeedsYouBox(shares: [unread, empty]).isConfirmedEmpty)
+        let partial = NeedsYouBox(shares: [unread, waiting])
+        #expect(partial.count == 1)
+        #expect(!partial.isCountConfirmed)
+        #expect(NeedsYouBox(shares: [empty, share("Loading", [])]).isConfirmedEmpty)
     }
 
     @Test("An installation that could not be asked is left out and named; one not answered yet is left out and not named")

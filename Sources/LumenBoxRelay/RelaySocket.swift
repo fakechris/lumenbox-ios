@@ -12,12 +12,14 @@ final class WebSocketClient: @unchecked Sendable {
     private let lock = NSLock()
     private var didTimeOut = false
 
-    init(url: URL, configuration: URLSessionConfiguration) {
+    init(url: URL, configuration: URLSessionConfiguration, startsImmediately: Bool = true) {
         let session = URLSession(configuration: configuration)
         self.session = session
         task = session.webSocketTask(with: url)
-        task.resume()
+        if startsImmediately { start() }
     }
+
+    func start() { task.resume() }
 
     func sendText(_ text: String) async throws {
         try await task.send(.string(text))

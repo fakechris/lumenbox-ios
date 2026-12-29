@@ -95,7 +95,9 @@ struct PersonalRelaySessionTests {
         return configuration
     }
 
-    private func makeWorld(signsIn: Bool = true) async throws -> World {
+    private func makeWorld(
+        signsIn: Bool = true, probeReachable: @escaping @Sendable (URL, TimeInterval) async -> Bool = RelayTCPProbe.isReachable
+    ) async throws -> World {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
         let keychain = RecordingKeychain()
         let store = try InstallationStore(keychain: keychain, rootDirectory: root)
@@ -111,7 +113,8 @@ struct PersonalRelaySessionTests {
             makeSessionConfiguration: Self.loopbackSessionConfiguration,
             initialWindowBytes: 16 * 1024,
             probeTimeout: 1,
-            handshakeTimeout: 10
+            handshakeTimeout: 10,
+            probeReachable: probeReachable
         )
         return World(
             store: store,
@@ -136,18 +139,21 @@ struct PersonalRelaySessionTests {
             keychain: world.keychain,
             connector: world.connector,
             lockFileURL: world.root.appendingPathComponent("refresh.lock"),
-            now: { world.clock.now }
+            now: { world.clock.now },
+            allowLoopbackCandidates: true
         )
     }
 
     /// The `lumenbox://pair#…` offer the way the Mac app renders its QR code, with no direct path, so
     /// the session goes through the relay.
-    private func offerURI(_ world: World, secret: Data = Data(repeating: 0x5a, count: 32)) async throws -> String {
+    private func offerURI(
+        _ world: World, secret: Data = Data(repeating: 0x5a, count: 32), relayOverride: String? = nil
+    ) async throws -> String {
         let relay = try #require(await world.host.relayURL)
         var fragment = URLComponents()
         fragment.queryItems = [
             .init(name: "hostPub", value: world.host.hostKeypair.publicKey.base64URLEncodedString()),
-            .init(name: "relay", value: relay.absoluteString),
+            .init(name: "relay", value: relayOverride ?? relay.absoluteString),
             .init(name: "route", value: "host_loopback"),
             .init(name: "pairSecret", value: secret.base64URLEncodedString()),
         ]
@@ -190,6 +196,124 @@ struct PersonalRelaySessionTests {
     private func json(_ data: Data?) throws -> [String: Any] {
         let data = try #require(data)
         return try #require(try JSONSerialization.jsonObject(with: data) as? [String: Any])
+    }
+
+    @Test("Changing the relay closes the old path, rejects stale and unsafe notices, and survives relaunch")
+    func relayConfigSwitch() async throws {
+        let world = try await makeWorld()
+        defer { Task { await self.tearDown(world) } }
+        let (session, paired) = try await paired(world)
+        let old = try #require(await session.activeSession())
+        let original = try #require(await world.host.relayURL)
+        let identity = try #require(world.store.connection(byId: PersonalRelaySession.installationId))
+        try world.store.setNeedsYouCount(7, forConnectionId: identity.id)
+        let changed = "ws://localhost:\(try #require(original.port))/ws"
+
+        await world.host.broadcastRelayConfig("wss://example.com/ws?token=x", revision: 2)
+        try await Task.sleep(for: .milliseconds(30))
+        #expect(world.store.connection(byId: PersonalRelaySession.installationId)?.serverOriginOrRelayURL == original.absoluteString)
+        await world.host.broadcastRelayConfig(changed, revision: 2)
+        try await waitUntil {
+            world.store.connection(byId: PersonalRelaySession.installationId)?.serverOriginOrRelayURL == changed
+        }
+        try #require(await session.activeSession() == nil)
+        #expect(world.store.isCurrentInstallation(identity))
+        #expect(world.store.connection(byId: identity.id)?.needsYouCount == 7)
+        #expect(await old.closed() == .transport)
+        let new = try await session.connect()
+        #expect(new.path == .relay)
+        #expect(new.id != old.id)
+        await world.host.broadcastRelayConfig(changed, revision: 2)
+        await world.host.broadcastRelayConfig(original.absoluteString, revision: 1)
+        try await Task.sleep(for: .milliseconds(30))
+        #expect(world.store.connection(byId: PersonalRelaySession.installationId)?.serverOriginOrRelayURL == changed)
+        let restored = makeSession(world)
+        #expect(try await restored.connect().path == .relay)
+        #expect(try #require(world.store.connection(byId: PersonalRelaySession.installationId)).connId == paired.connId)
+    }
+
+    @Test("Clearing the relay removes its saved URL; reconnect without direct never dials the old relay")
+    func relayConfigClear() async throws {
+        let world = try await makeWorld()
+        defer { Task { await self.tearDown(world) } }
+        let (session, paired) = try await paired(world)
+        let old = try #require(await session.activeSession())
+        await world.host.broadcastRelayConfig(nil, revision: 3)
+        try await waitUntil {
+            world.store.connection(byId: PersonalRelaySession.installationId)?.serverOriginOrRelayURL == ""
+        }
+        try #require(await session.activeSession() == nil)
+        #expect(await old.closed() == .transport)
+        let restored = makeSession(world)
+        do {
+            _ = try await restored.connect()
+            Issue.record("A cleared relay must not connect through the old address")
+        } catch {
+            #expect(await restored.state == .disconnected)
+        }
+        let direct = try #require(await world.host.directURL)
+        try world.keychain.write(
+            namespace: "conn.\(PersonalRelaySession.installationId)", key: "relay.directURLs",
+            data: try JSONEncoder().encode([direct.absoluteString])
+        )
+        let reconnected = try await restored.connect()
+        #expect(reconnected.path == .direct)
+        #expect(try #require(world.store.connection(byId: PersonalRelaySession.installationId)).connId == paired.connId)
+    }
+
+    @Test("A clear received during direct probes stops an in-flight fallback before opening the old relay")
+    func relayClearDuringProbes() async throws {
+        let probing = Gate()
+        let release = Gate()
+        let count = Counter()
+        let world = try await makeWorld(signsIn: false, probeReachable: { _, _ in
+            if count.increment() != 2 { return true }
+            probing.open()
+            await release.wait()
+            return false
+        })
+        defer { Task { await self.tearDown(world) } }
+        let session = makeSession(world)
+        _ = try await session.pair(offerURI: try await offerURI(world), displayName: "Mac", deviceName: "iPhone", stepUp: nil)
+        let direct = try #require(await world.host.directURL)
+        let id = PersonalRelaySession.installationId
+        try world.keychain.write(
+            namespace: "conn.\(id)", key: "relay.directURLs",
+            data: try JSONEncoder().encode([direct.absoluteString])
+        )
+        let standing = try await session.connect()
+        try #require(standing.path == .direct)
+        let before = await world.host.relayConnections
+        let reach = Task { try await session.connect() }
+        defer { release.open(); reach.cancel() }
+        try await waitUntil { probing.isOpen }
+        try #require(probing.isOpen)
+        await world.host.broadcastRelayConfig(nil, revision: 2)
+        try await waitUntil { world.store.connection(byId: id)?.serverOriginOrRelayURL == "" }
+        try #require(world.store.connection(byId: id)?.serverOriginOrRelayURL == "")
+
+        release.open()
+        await #expect(throws: PersonalRelaySession.SessionError.connectSuperseded) { try await reach.value }
+        #expect(await world.host.relayConnections == before)
+        #expect(await session.activeSession()?.id == standing.id)
+        #expect(try await session.connect().path == .direct)
+        #expect(await world.host.relayConnections == before)
+    }
+
+    @Test("URL encoding does not supersede a relay whose saved configuration is unchanged")
+    func relayURLRoundTrip() async throws {
+        let world = try await makeWorld(signsIn: false)
+        defer { Task { await self.tearDown(world) } }
+        let relay = try #require(await world.host.relayURL)
+        let stored = relay.absoluteString + "/é"
+        try #require(URL(string: stored)?.absoluteString != stored)
+        let session = makeSession(world)
+        _ = try await session.pair(
+            offerURI: try await offerURI(world, relayOverride: stored), displayName: "Mac", deviceName: "iPhone", stepUp: nil
+        )
+        let restored = makeSession(world)
+        #expect(try await restored.connect().path == .relay)
+        #expect(world.store.connection(byId: PersonalRelaySession.installationId)?.serverOriginOrRelayURL == stored)
     }
 
     @Test("The desktop clipboard goes over the session like any request: with the bearer and a fresh key each way (INV-2668)")

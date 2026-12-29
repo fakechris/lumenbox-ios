@@ -56,12 +56,12 @@ public struct PairingResult: Sendable, Equatable {
 public struct RelayEndpoint: Sendable, Equatable {
     public var hostPublicKey: Data
     public var deviceKeypair: X25519Keypair
-    public var relayURL: URL
+    public var relayURL: URL?
     public var routeId: String
     /// Cached direct / tailnet addresses, probed concurrently before falling back to the relay.
     public var directURLs: [URL]
 
-    public init(hostPublicKey: Data, deviceKeypair: X25519Keypair, relayURL: URL, routeId: String, directURLs: [URL] = []) {
+    public init(hostPublicKey: Data, deviceKeypair: X25519Keypair, relayURL: URL?, routeId: String, directURLs: [URL] = []) {
         self.hostPublicKey = hostPublicKey
         self.deviceKeypair = deviceKeypair
         self.relayURL = relayURL
@@ -250,14 +250,16 @@ public struct WebSocketRelayConnector: Sendable {
 
     /// Reconnects a paired phone with `Noise_IK` (mutual zero-knowledge authentication) and returns the
     /// live multiplexer. A revoked device fails here: the host refuses the handshake.
+    /// `startRelay` may validate that the relay still applies before starting its socket.
     public func connect(
         _ endpoint: RelayEndpoint,
+        startRelay: (@Sendable (@Sendable () -> Void) async throws -> Void)? = nil,
         onHostSleeping: (@Sendable (HostSleepingNotice) -> Void)? = nil,
         onDirectCandidates: (@Sendable (DirectCandidatesNotice) -> Void)? = nil,
         onRelayConfig: (@Sendable (RelayConfigNotice) -> Void)? = nil
     ) async throws -> RelaySession {
         try await withHandshakeDeadline {
-            try await self.withChannel(endpoint, keepsSocket: true) { socket, path in
+            try await self.withChannel(endpoint, keepsSocket: true, startRelay: startRelay) { socket, path in
                 try await self.handshakeIK(
                     socket: socket,
                     path: path,
@@ -411,7 +413,7 @@ public struct WebSocketRelayConnector: Sendable {
         for url in discovered + endpoint.directURLs where !probes.contains(url) {
             probes.append(url)
         }
-        guard !probes.isEmpty else { return [(endpoint.relayURL, .relay)] }
+        guard !probes.isEmpty else { return endpoint.relayURL.map { [($0, .relay)] } ?? [] }
         let timeout = probeTimeout
         let probe = probeReachable
         let reachable: [Bool] = await withTaskGroup(of: (Int, Bool).self) { group in
@@ -426,7 +428,7 @@ public struct WebSocketRelayConnector: Sendable {
         }
         var ordered: [(url: URL, path: RelayPath)] = zip(probes, reachable)
             .compactMap { $0.1 ? ($0.0, RelayPath.direct) : nil }
-        ordered.append((endpoint.relayURL, .relay))
+        if let relayURL = endpoint.relayURL { ordered.append((relayURL, .relay)) }
         return ordered
     }
 
@@ -438,14 +440,21 @@ public struct WebSocketRelayConnector: Sendable {
     private func withChannel<T>(
         _ endpoint: RelayEndpoint,
         keepsSocket: Bool = false,
+        startRelay: (@Sendable (@Sendable () -> Void) async throws -> Void)? = nil,
         _ body: (WebSocketClient, RelayPath) async throws -> T
     ) async throws -> T {
         let ordered = await candidates(for: endpoint)
         var lastDirectFailure: Error?
         for candidate in ordered {
-            let socket = WebSocketClient(url: candidate.url, configuration: makeSessionConfiguration())
+            try Task.checkCancellation()
+            let socket = WebSocketClient(url: candidate.url, configuration: makeSessionConfiguration(), startsImmediately: false)
             let watchdog = Self.watchdog(socket, timeout: handshakeTimeout)
             do {
+                if candidate.path == .relay, let startRelay {
+                    try await startRelay { socket.start() }
+                } else {
+                    socket.start()
+                }
                 if candidate.path == .relay {
                     try await socket.sendText(try Self.json(["type": "client_connect", "routeId": endpoint.routeId]))
                     _ = try await awaitEnvelope(socket, expecting: "client_connected")

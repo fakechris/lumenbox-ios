@@ -162,6 +162,10 @@ struct RosterScreen: View {
             await followChanges()
         }
         .refreshable { await model.refreshFirstScreen() }
+        .onChange(of: model.personal.isAsleepOrAway) { wasAway, isAway in
+            guard wasAway, !isAway, case .online = model.personal.phase else { return }
+            Task { await model.personalInbox().load() }
+        }
         // Back from the background: read again, and caught up from the ledger first.
         .onChange(of: scenePhase) { _, phase in
             if phase == .active { Task { await model.refreshFirstScreen() } }
@@ -802,7 +806,7 @@ struct RosterNeedsYouBox: View {
                     .buttonStyle(.plain)
                     .accessibilityIdentifier("roster.needs-you.more")
                 }
-            } else {
+            } else if box.isConfirmedEmpty {
                 Text("Nothing waits on you")
                     .foregroundStyle(.secondary)
             }
@@ -812,10 +816,13 @@ struct RosterNeedsYouBox: View {
                     .foregroundStyle(.secondary)
             }
         } header: {
-            // A page still behind what was read: the count is at least this, and says so.
-            Text(box.isWhole
-                ? L10n.format("Needs you · %lld", box.count)
-                : L10n.format("Needs you · %lld+", box.count))
+            if !box.isWaiting && !box.isConfirmedEmpty {
+                Text("Needs you")
+            } else {
+                Text(box.isCountConfirmed
+                    ? L10n.format("Needs you · %lld", box.count)
+                    : L10n.format("Needs you · %lld+", box.count))
+            }
         }
     }
 
