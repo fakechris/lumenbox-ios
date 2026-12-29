@@ -379,6 +379,33 @@ public final class InstallationStore: @unchecked Sendable {
         }
     }
 
+    public func updatePersonalRelayURL(connectionId: String, connId: String, relayURL: String) throws {
+        lock.lock()
+        defer { lock.unlock() }
+        try InstallationListFileLock.withLock(at: listLockFileURL) {
+            try requireFreshConnections()
+            guard let existing = connections[connectionId],
+                  existing.kind == .personalMac,
+                  existing.connId == connId,
+                  existing.serverOriginOrRelayURL != relayURL
+            else { return }
+            let previous = connections
+            connections[connectionId] = InstallationConnection(
+                id: existing.id,
+                connId: existing.connId,
+                kind: existing.kind,
+                displayName: existing.displayName,
+                serverOriginOrRelayURL: relayURL
+            )
+            do {
+                try persist()
+            } catch {
+                connections = previous
+                throw error
+            }
+        }
+    }
+
     public func isCurrentInstallation(_ expected: InstallationConnection) -> Bool {
         guard let current = try? currentConnection(byId: expected.id) else { return false }
         return current.installationSessionID == expected.installationSessionID

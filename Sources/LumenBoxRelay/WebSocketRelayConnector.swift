@@ -253,7 +253,8 @@ public struct WebSocketRelayConnector: Sendable {
     public func connect(
         _ endpoint: RelayEndpoint,
         onHostSleeping: (@Sendable (HostSleepingNotice) -> Void)? = nil,
-        onDirectCandidates: (@Sendable (DirectCandidatesNotice) -> Void)? = nil
+        onDirectCandidates: (@Sendable (DirectCandidatesNotice) -> Void)? = nil,
+        onRelayConfig: (@Sendable (RelayConfigNotice) -> Void)? = nil
     ) async throws -> RelaySession {
         try await withHandshakeDeadline {
             try await self.withChannel(endpoint, keepsSocket: true) { socket, path in
@@ -262,7 +263,8 @@ public struct WebSocketRelayConnector: Sendable {
                     path: path,
                     endpoint: endpoint,
                     onHostSleeping: onHostSleeping,
-                    onDirectCandidates: onDirectCandidates
+                    onDirectCandidates: onDirectCandidates,
+                    onRelayConfig: onRelayConfig
                 )
             }
         }
@@ -274,7 +276,8 @@ public struct WebSocketRelayConnector: Sendable {
         _ endpoint: RelayEndpoint,
         extraDirectURLs: [URL] = [],
         onHostSleeping: (@Sendable (HostSleepingNotice) -> Void)? = nil,
-        onDirectCandidates: (@Sendable (DirectCandidatesNotice) -> Void)? = nil
+        onDirectCandidates: (@Sendable (DirectCandidatesNotice) -> Void)? = nil,
+        onRelayConfig: (@Sendable (RelayConfigNotice) -> Void)? = nil
     ) async throws -> RelaySession {
         var merged: [URL] = []
         for url in extraDirectURLs + endpoint.directURLs where !merged.contains(url) {
@@ -302,7 +305,8 @@ public struct WebSocketRelayConnector: Sendable {
                         path: .direct,
                         endpoint: directEndpoint,
                         onHostSleeping: onHostSleeping,
-                        onDirectCandidates: onDirectCandidates
+                        onDirectCandidates: onDirectCandidates,
+                        onRelayConfig: onRelayConfig
                     )
                     watchdog.cancel()
                     return session
@@ -325,7 +329,8 @@ public struct WebSocketRelayConnector: Sendable {
         path: RelayPath,
         endpoint: RelayEndpoint,
         onHostSleeping: (@Sendable (HostSleepingNotice) -> Void)?,
-        onDirectCandidates: (@Sendable (DirectCandidatesNotice) -> Void)?
+        onDirectCandidates: (@Sendable (DirectCandidatesNotice) -> Void)?,
+        onRelayConfig: (@Sendable (RelayConfigNotice) -> Void)?
     ) async throws -> RelaySession {
         let (message1, state) = try NoiseHandshakes.startIKInitiator(
             initiatorStaticKeypair: endpoint.deviceKeypair,
@@ -345,7 +350,8 @@ public struct WebSocketRelayConnector: Sendable {
             sendWire: { wire in socket.sendWire(wire) },
             initialWindowBytes: initialWindowBytes,
             onHostSleeping: onHostSleeping,
-            onDirectCandidates: onDirectCandidates
+            onDirectCandidates: onDirectCandidates,
+            onRelayConfig: onRelayConfig
         )
         let ended = RelaySession.SessionEnd()
         let pump = Task { await Self.pump(socket: socket, mux: mux, ended: ended) }
