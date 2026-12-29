@@ -162,6 +162,10 @@ struct RosterScreen: View {
             await followChanges()
         }
         .refreshable { await model.refreshFirstScreen() }
+        .onChange(of: model.personal.isAsleepOrAway) { wasAway, isAway in
+            guard wasAway, !isAway, case .online = model.personal.phase else { return }
+            Task { await model.personalInbox().load() }
+        }
         // Back from the background: read again, and caught up from the ledger first.
         .onChange(of: scenePhase) { _, phase in
             if phase == .active { Task { await model.refreshFirstScreen() } }
