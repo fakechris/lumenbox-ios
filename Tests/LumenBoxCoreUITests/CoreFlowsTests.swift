@@ -145,7 +145,7 @@ final class CoreFlowsTests: XCTestCase {
         XCTAssertTrue(source.wait(for: \.isHittable, toEqual: true, timeout: 10))
         let latest = app.buttons["Back to bottom"]
         XCTAssertTrue(latest.waitForExistence(timeout: 5))
-        let count = try XCTUnwrap(latest.value as? String)
+        XCTAssertTrue((latest.value as? String ?? "").isEmpty)
         capture("middle-before")
         let position = source.frame.minY
         source.press(forDuration: 1)
@@ -157,7 +157,7 @@ final class CoreFlowsTests: XCTestCase {
         XCTAssertTrue(app.staticTexts["Plan A takes two days."].waitForExistence(timeout: 10))
         app.buttons["Back to chat"].tap()
         XCTAssertTrue(latest.wait(for: \.isHittable, toEqual: true, timeout: 5))
-        XCTAssertNotEqual(latest.value as? String, count)
+        XCTAssertEqual(latest.value as? String, "1 new message")
         XCTAssertTrue(source.isHittable)
         XCTAssertEqual(source.frame.minY, position, accuracy: 3)
         XCTAssertEqual(input.value as? String, "Continue here")
@@ -273,6 +273,9 @@ final class CoreFlowsTests: XCTestCase {
     func testQuestionHistory() throws {
         let app = launch("history")
         element("roster.agent.studio-agent", in: app).tap()
+        // The first delta creates a message; only later deltas should leave the count unchanged.
+        let answer = app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH %@", "Checking…")).firstMatch
+        XCTAssertTrue(answer.wait(for: \.isHittable, toEqual: true, timeout: 10))
         let history = app.buttons["conversation.questions"]
         XCTAssertTrue(history.waitForExistence(timeout: 10))
         history.tap()
@@ -288,9 +291,7 @@ final class CoreFlowsTests: XCTestCase {
         XCTAssertTrue(reply.wait(for: \.isHittable, toEqual: true, timeout: 10))
         let latest = app.buttons["Back to bottom"]
         XCTAssertTrue(latest.waitForExistence(timeout: 5))
-        let count = try XCTUnwrap(latest.value as? String)
-        let updated = XCTNSPredicateExpectation(predicate: NSPredicate(format: "value != %@", count), object: latest)
-        XCTAssertEqual(XCTWaiter.wait(for: [updated], timeout: 5), .completed)
+        XCTAssertTrue((latest.value as? String ?? "").isEmpty)
         XCTAssertTrue(reply.wait(for: \.isHittable, toEqual: true, timeout: 10))
         capture("ten-turns-back")
         let position = reply.frame.minY
@@ -301,6 +302,7 @@ final class CoreFlowsTests: XCTestCase {
         app.buttons["Cancel"].tap()
         XCTAssertTrue(reply.wait(for: \.isHittable, toEqual: true, timeout: 10))
         XCTAssertEqual(reply.frame.minY, position, accuracy: 2)
+        XCTAssertTrue((latest.value as? String ?? "").isEmpty)
         app.swipeDown()
         app.buttons["Load earlier messages"].tap()
         history.tap()
@@ -499,7 +501,9 @@ final class CoreFlowsTests: XCTestCase {
         XCTAssertLessThan(mixed.frame.maxY, second.frame.minY)
         capture("report-chat")
         let share = element("deliverable.saveOrShare", in: app)
-        element("下载 示例报告", in: app).tap()
+        XCTAssertTrue(app.staticTexts["检查范围：源码分别固定在 Noop 和 Noob。"].exists)
+        XCTAssertTrue(app.staticTexts["结论不变：Noop 更强调多角色团队。本次只做了静态核查。"].exists)
+        element("下载《Noop 与 Noob 对比研究》", in: app).tap()
         XCTAssertTrue(share.waitForExistence(timeout: 10))
         XCTAssertTrue(app.staticTexts["示例报告"].exists)
         capture("report-link")
@@ -525,6 +529,40 @@ final class CoreFlowsTests: XCTestCase {
         capture("report-end")
         done.tap()
         XCTAssertTrue(done.waitForNonExistence(timeout: 5))
+    }
+
+    func testStreamedAnswerHandoff() {
+        let app = launch("answer-replay")
+        element("roster.agent.studio-agent", in: app).tap()
+        let stop = app.buttons["Stop"]
+        XCTAssertTrue(stop.waitForExistence(timeout: 10))
+        let end = app.staticTexts["第20节 部署说明"]
+        XCTAssertTrue(end.wait(for: \.isHittable, toEqual: true, timeout: 30))
+        XCTAssertTrue(stop.waitForNonExistence(timeout: 15))
+        XCTAssertTrue(app.collectionViews["conversation.timeline.msg:answer"].waitForExistence(timeout: 10))
+        XCTAssertFalse(app.buttons["Back to bottom"].exists)
+        XCTAssertTrue(end.isHittable)
+    }
+
+    func testReadDuringStreamedAnswer() {
+        let app = launch("answer-replay")
+        element("roster.agent.studio-agent", in: app).tap()
+        let section = app.staticTexts["第8节 部署说明"]
+        XCTAssertTrue(section.wait(for: \.isHittable, toEqual: true, timeout: 20))
+        let start = app.coordinate(withNormalizedOffset: .init(dx: 0.5, dy: 0.35))
+        start.press(forDuration: 0.1, thenDragTo: start.withOffset(.init(dx: 0, dy: 240)),
+                    withVelocity: .slow, thenHoldForDuration: 0.3)
+        let latest = app.buttons["Back to bottom"]
+        XCTAssertTrue(latest.waitForExistence(timeout: 5))
+        XCTAssertTrue((latest.value as? String ?? "").isEmpty)
+        let position = section.frame.minY
+        XCTAssertTrue(app.buttons["Stop"].waitForNonExistence(timeout: 30))
+        XCTAssertTrue(app.collectionViews["conversation.timeline.msg:answer"].waitForExistence(timeout: 10))
+        XCTAssertTrue(latest.exists)
+        XCTAssertTrue((latest.value as? String ?? "").isEmpty)
+        XCTAssertEqual(section.frame.minY, position, accuracy: 2)
+        latest.tap()
+        XCTAssertTrue(app.staticTexts["第20节 部署说明"].wait(for: \.isHittable, toEqual: true, timeout: 5))
     }
 
     func testTypingDuringMarkdownStream() {

@@ -20,13 +20,11 @@ extension View {
 /// and pipe tables as native grids.
 struct ConversationMarkdownView: View {
     @ScaledMetric private var paragraphGap = 12
-    @ScaledMetric private var tightGap = 6
-    @ScaledMetric private var mathSize = 17
-    @ScaledMetric private var measure = 600
     let blocks: [MarkdownBlockParser.Block]
     /// The agent's work: a task the words name by its id is a link to its page (`AgentWork`).
     var work: [Work] = []
     var attachments: [MessageAttachment] = []
+    var earlierDeliveries: [MessageAttachment] = []
     var openFile: (MessageAttachment) -> Void = { _ in }
     @Environment(\.openURL) private var openURL
     @State private var missingFile = false
@@ -34,21 +32,15 @@ struct ConversationMarkdownView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: paragraphGap) {
             ForEach(Array(blocks.enumerated()), id: \.offset) { _, block in
-                switch block {
-                case .prose(let prose):
-                    paragraphs(prose)
-                case .code(let language, let code):
-                    CodeBlockView(language: language, code: code)
-                case .table(let headers, let rows):
-                    MarkdownTableView(headers: headers, rows: rows, inline: inline)
-                }
+                MarkdownBlockView(block: block, work: work).equatable()
             }
         }
         .environment(\.openURL, OpenURLAction { url in
             if url.scheme == nil {
                 if let host = url.host, !host.isEmpty, let web = URL(string: "https:" + url.absoluteString) {
                     openURL(web)
-                } else if let file = MarkdownBlockParser.attachment(for: url, in: attachments) {
+                } else if let file = MarkdownBlockParser.attachment(for: url, in: attachments,
+                                                                    earlierDeliveries: earlierDeliveries) {
                     openFile(file)
                 } else {
                     missingFile = true
@@ -63,6 +55,30 @@ struct ConversationMarkdownView: View {
             Button("OK", role: .cancel) {}
         } message: {
             Text("This file is no longer available.")
+        }
+    }
+}
+
+private struct MarkdownBlockView: View, Equatable {
+    @ScaledMetric private var paragraphGap = 12
+    @ScaledMetric private var tightGap = 6
+    @ScaledMetric private var mathSize = 17
+    @ScaledMetric private var measure = 600
+    let block: MarkdownBlockParser.Block
+    let work: [Work]
+
+    static func == (lhs: Self, rhs: Self) -> Bool {
+        lhs.block == rhs.block && lhs.work == rhs.work
+    }
+
+    var body: some View {
+        switch block {
+        case .prose(let prose):
+            paragraphs(prose)
+        case .code(let language, let code):
+            CodeBlockView(language: language, code: code)
+        case .table(let headers, let rows):
+            MarkdownTableView(headers: headers, rows: rows, inline: inline)
         }
     }
 
@@ -147,10 +163,7 @@ struct ConversationMarkdownView: View {
     /// Inline marks only — bold, links, inline code — as the agent wrote them; what cannot be read
     /// is shown as it is.
     private static func attributed(_ prose: String) -> AttributedString {
-        let options = AttributedString.MarkdownParsingOptions(interpretedSyntax: .inlineOnlyPreservingWhitespace)
-        guard var words = try? AttributedString(markdown: prose, options: options) else {
-            return AttributedString(prose)
-        }
+        var words = MarkdownBlockParser.inline(prose)
         // Some scripts have no italic face in the system font.
         for run in words.runs where run.inlinePresentationIntent?.contains(.emphasized) == true && run.link == nil {
             words[run.range].foregroundColor = Color.secondary

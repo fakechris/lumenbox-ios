@@ -159,6 +159,75 @@ struct ConversationFlowTests {
         #expect(flow.displayedLive == ConversationFlow.Live())
     }
 
+    @Test("A saved prefix never duplicates a reply that is still growing")
+    func earlyRecord() async throws {
+        let world = try makeWorld()
+        defer { try? FileManager.default.removeItem(at: world.root) }
+        let flow = makeFlow(world)
+        await flow.start()
+        defer { flow.stop() }
+        try await waitUntil { world.server.opened.count == 1 }
+        let stream = try #require(world.server.opened.first)
+        await stream.push(turnEvent(.started))
+        await stream.push(textEvent("First"))
+        try await waitUntil { flow.live.text == "First" }
+        let row = flow.liveRowID
+        world.server.messages["c-1"] = [message("answer", "First")]
+        await stream.push(messageEvent("answer"))
+        await stream.push(textEvent(" and last"))
+        try await waitUntil { flow.displayedLive.text == "First and last" }
+        #expect(flow.displayedMessages.isEmpty)
+        #expect(flow.messages.first?.text == "First")
+        await stream.push(turnEvent(.ended))
+        try await waitUntil { !flow.live.running && world.server.reads(messagesPath + "?").count >= 3 }
+        #expect(flow.displayedMessages.map(\.id) == [row])
+        await stream.push(turnEvent(.started))
+        await stream.push(textEvent("Second"))
+        try await waitUntil { flow.live.text == "Second" }
+        let secondRow = flow.liveRowID
+        try await flow.refreshNewest()
+        #expect(flow.displayedMessages.map(\.text) == ["First and last"])
+        #expect(flow.messages.map(\.text) == ["First"])
+        world.server.messages["c-1"] = [message("answer", "First"), message("other", "Second")]
+        try await flow.refreshNewest()
+        #expect(flow.displayedMessages.map(\.id) == [row])
+        await stream.push(turnEvent(.ended))
+        try await waitUntil { flow.savedRowIDs["other"] == secondRow }
+        #expect(flow.displayedMessages.map(\.text) == ["First and last", "Second"])
+        world.server.messages["c-1"] = [message("answer", "First and last"), message("other", "Second")]
+        await stream.push(messageEvent("answer"))
+        try await waitUntil { flow.displayedMessages.first?.id == "answer" }
+        #expect(flow.displayedMessages.map(\.id) == ["answer", "other"])
+        #expect(flow.savedRowIDs["answer"] == row)
+        #expect(flow.liveRowID != row)
+    }
+
+    @Test("A file-bearing aside replaces a matching stand-in; commentary does not")
+    func fileBearingAside() async throws {
+        let world = try makeWorld()
+        defer { try? FileManager.default.removeItem(at: world.root) }
+        let flow = makeFlow(world)
+        await flow.start()
+        defer { flow.stop() }
+        try await waitUntil { world.server.opened.count == 1 }
+        let stream = try #require(world.server.opened.first)
+        let row = flow.liveRowID
+        await stream.push(turnEvent(.started))
+        await stream.push(textEvent("See notes"))
+        await stream.push(turnEvent(.ended))
+        try await waitUntil { flow.messages.last?.id == row }
+        let note = Message(id: "note", conversationId: "c-1", kind: .known(.agent), text: "Thinking", aside: true)
+        world.server.messages["c-1"] = [note]
+        try await flow.refreshNewest()
+        #expect(flow.messages.last?.id == row)
+        let answer = Message(id: "file", conversationId: "c-1", kind: .known(.agent),
+                             text: "See notes", aside: true, files: ["notes.md"])
+        world.server.messages["c-1"] = [note, answer]
+        try await flow.refreshNewest()
+        #expect(flow.messages.map(\.id) == ["note", "file"])
+        #expect(flow.savedRowIDs["file"] == row)
+    }
+
     @Test("The agent's words show as they come, and stand in for the message that keeps them until the server says it is kept")
     func streaming() async throws {
         let world = try makeWorld()

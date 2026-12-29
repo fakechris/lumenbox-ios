@@ -9,6 +9,32 @@ import Testing
 /// as blocks, and a search over all of it.
 @Suite("The conversation's texture", .timeLimit(.minutes(2)))
 struct ConversationTimelineTests {
+    @Test("Streaming links hide destinations until complete; saved text stays lossless")
+    func streamedLinks() {
+        let stream = MarkdownBlockParser.Stream()
+        let link = "[文档](https://example.org/path_(1)"
+        #expect(stream.blocks(for: "Start\n\n" + link, live: true) == [.prose("Start"), .prose("文档")])
+        #expect(stream.blocks(for: "Start\n\n" + link + ")", live: true) == [.prose("Start"), .prose(link + ")")])
+        #expect(stream.blocks(for: link, live: true) == [.prose("文档")])
+        #expect(stream.blocks(for: link, live: false) == [.prose(link)])
+        #expect(stream.blocks(for: "`" + link, live: true) == [.prose("`" + link)])
+        let code = "``use ` and " + link + "``"
+        #expect(stream.blocks(for: code, live: true) == [.prose(code)])
+        #expect(stream.blocks(for: code + " " + link, live: true) == [.prose(code + " 文档")])
+    }
+
+    @Test("Sealed blocks respect fences, tables and the document-wide expansion limit")
+    func streamedBlocks() {
+        let stream = MarkdownBlockParser.Stream()
+        let code = "~~~swift\nlet a = 1\n\nlet b = 2\n~~~\n\n"
+        let table = "|a|b|\n|---|---|\n|1|2|\n\n"
+        var text = ""
+        for character in code + table { text.append(character); _ = stream.blocks(for: text, live: true) }
+        #expect(stream.blocks(for: text, live: false) == MarkdownBlockParser.parse(text))
+        let huge = String(repeating: table, count: 1025)
+        #expect(stream.blocks(for: huge, live: true) == [.prose(huge)])
+    }
+
     private func message(_ id: String, _ kind: Message.Kind, text: String? = nil, from: String? = nil, aside: Bool? = nil, files: [String]? = nil, steps: [String]? = nil) -> Message {
         Message(id: id, conversationId: "c-1", kind: .known(kind), text: text, from: from, aside: aside, files: files, steps: steps)
     }
@@ -420,6 +446,27 @@ struct ConversationTimelineTests {
 @Suite("The scroll anchor", .timeLimit(.minutes(1)))
 @MainActor
 struct ConversationScrollAnchorTests {
+    @Test("Only additional messages count, not deltas, saved aliases or older history")
+    func countsMessages() {
+        let anchor = ConversationScrollAnchor()
+        let current = ["question", "answer"]
+        anchor.userScrolledAwayFromBottom()
+        for _ in 0..<220 {
+            anchor.recordAppendedMessages(from: current, to: current)
+        }
+        anchor.recordAppendedMessages(from: current, to: ["older"] + current)
+        #expect(anchor.unreadUpdateCount == 0)
+        #expect(!anchor.shouldFollow)
+        let next = current + ["next"]
+        anchor.recordAppendedMessages(from: current, to: next)
+        anchor.recordAppendedMessages(from: next, to: next)
+        #expect(anchor.unreadUpdateCount == 1)
+        anchor.recordAppendedMessages(from: next, to: next + ["a", "b"])
+        #expect(anchor.unreadUpdateCount == 3)
+        anchor.jumpToBottom()
+        #expect(anchor.shouldFollow && anchor.unreadUpdateCount == 0)
+    }
+
     @Test("A search jump pauses following before the next layout callback")
     func searchJumpPausesFollowing() {
         for direction in [-1, 1] {
@@ -775,6 +822,19 @@ struct MarkdownBlockParserTests {
         #expect(MarkdownBlockParser.parse("```\n---\n```") == [.code(language: nil, code: "---")])
     }
 
+    @Test func chineseEmphasisAndSpacedFileNames() {
+        let text = "**检查范围：**源码。结论不变：**团队。**本次核查"
+        let words = MarkdownBlockParser.inline(text)
+        #expect(String(words.characters) == "检查范围：源码。结论不变：团队。本次核查")
+        let bold = words.runs.filter { $0.inlinePresentationIntent?.contains(.stronglyEmphasized) == true }
+        #expect(bold.map { String(words[$0.range].characters) } == ["检查范围：", "团队。"])
+        let path = "/home/box/work/chats/fork/demo/outbox/Noop 与 Noob.md"
+        let link = "[下载](\(path))"
+        #expect(MarkdownBlockParser.inline(link).runs.first?.link?.path(percentEncoded: false) == path)
+        let code = text + " " + link
+        #expect(String(MarkdownBlockParser.inline("`" + code + "`").characters) == code)
+    }
+
     @Test func outboxLinksRequireOneMatchingMessageFile() throws {
         let file = try JSONDecoder().decode(MessageAttachment.self, from: Data(
             #"{"id":"report","name":"示例报告.md"}"#.utf8
@@ -790,6 +850,24 @@ struct MarkdownBlockParserTests {
             let target = try #require(URL(string: invalid))
             #expect(MarkdownBlockParser.attachment(for: target, in: [file]) == nil)
         }
+    }
+
+    @Test func outboxLinksResolveEarlierDeliveryInTheSameTurnOnly() throws {
+        let file = try JSONDecoder().decode(MessageAttachment.self, from: Data(
+            #"{"id":"file","name":"对比研究.md","unavailable":true,"deliverableId":"delivery"}"#.utf8
+        ))
+        let delivery = Message(id: "delivery", conversationId: "c-1", kind: .known(.agent), attachments: [file])
+        let question = Message(id: "request", conversationId: "c-1", kind: .known(.person), text: "请整理对比研究。")
+        let link = "[下载《Noop 与 Noob 对比研究》](/home/box/work/chats/fork/demo/outbox/对比研究.md)"
+        let reply = Message(id: "reply", conversationId: "c-1", kind: .known(.agent), text: link)
+        let url = try #require(MarkdownBlockParser.inline(link).runs.first?.link)
+        let turns = ProcessTurns([.message(question), .message(delivery), .message(reply)])
+        let earlier = try #require(turns.earlierDeliveries[reply.id])
+        #expect(MarkdownBlockParser.attachment(for: url, in: [], earlierDeliveries: earlier) == file)
+        #expect(MarkdownBlockParser.attachment(for: url, in: [], earlierDeliveries: earlier + earlier) == nil)
+        let followUp = Message(id: "follow-up", conversationId: "c-1", kind: .known(.person), text: "还有呢？")
+        let separate = ProcessTurns([.message(question), .message(delivery), .message(followUp), .message(reply)])
+        #expect(separate.earlierDeliveries[reply.id] == nil)
     }
 
     @Test func proseGroupsKeepInlineSourceAndContinuationLines() {

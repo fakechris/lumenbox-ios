@@ -97,9 +97,11 @@ public enum ConversationTimelineItem: Identifiable, Equatable, Sendable {
 public struct ProcessTurns {
     public private(set) var owner: [String: String] = [:]
     public private(set) var groups: [String: [String]] = [:]
+    public private(set) var earlierDeliveries: [String: [MessageAttachment]] = [:]
 
     public init(_ items: [ConversationTimelineItem]) {
         var start: Message?
+        var deliveries: [String: MessageAttachment] = [:]
         for item in items {
             switch item {
             case .message(let message):
@@ -107,9 +109,20 @@ public struct ProcessTurns {
                     start = nil
                 }
                 switch message.kind {
-                case .known(.person), .known(.notice): start = message
+                case .known(.person), .known(.notice):
+                    start = message
+                    deliveries.removeAll()
                 case .known(.teammate), .other: start = nil
                 default: break
+                }
+                if start == nil { deliveries.removeAll() }
+                if start != nil, message.kind == .known(.agent) {
+                    if message.text?.contains("/outbox/") == true, !deliveries.isEmpty {
+                        earlierDeliveries[message.id] = Array(deliveries.values)
+                    }
+                    for file in message.attachments ?? [] {
+                        if let id = file.deliverableId { deliveries[id] = file }
+                    }
                 }
             case .processGroup(let group):
                 if group.id.hasPrefix(ConversationFlow.standInPrefix) { start = nil }
@@ -277,7 +290,7 @@ public enum ConversationTimeline {
 
                 // An `aside` without files is commentary beside tool steps: the capsule holds it,
                 // with any steps recorded on it, and there is no answer row.
-                if message.aside == true, !hasFiles {
+                if !message.isAgentAnswer {
                     let commentary = split.visibleText.trimmingCharacters(in: .whitespacesAndNewlines)
                     if !commentary.isEmpty {
                         extracted.append(ProcessEntry(id: "\(message.id):aside", kind: .thinking, text: commentary, finished: true))
@@ -371,11 +384,17 @@ public enum ConversationTimeline {
     }
 }
 
+extension Message {
+    var isAgentAnswer: Bool {
+        kind == .known(.agent) && (aside != true || attachments?.isEmpty == false || files?.isEmpty == false)
+    }
+}
+
 // MARK: - Anti-Scroll-Hijack Anchor State Machine (INV-2281)
 
 /// Tracks whether the user is reading at the bottom of the conversation or scrolled up through
 /// earlier messages (`INV-2281`). Incoming updates never hijack scroll while scrolled up; instead
-/// they increment `unreadUpdateCount` for the floating "Jump to bottom" capsule.
+/// only newly appended messages increment the floating "Jump to bottom" count.
 @MainActor
 @Observable
 public final class ConversationScrollAnchor {
@@ -398,6 +417,7 @@ public final class ConversationScrollAnchor {
     }
 
     public var showsJumpToBottom: Bool { !isPinnedToBottom }
+    public var shouldFollow: Bool { isPinnedToBottom && !previewing }
 
     public init() {}
 
@@ -414,12 +434,24 @@ public final class ConversationScrollAnchor {
         unreadUpdateCount = 0
     }
 
-    /// Records new messages or streaming deltas. Returns `true` only when the view is already
+    /// Stable message identities exclude tool rows and survive the live-to-saved handoff.
+    /// Ignore older pages inserted above the last known message.
+    public func recordAppendedMessages(from old: [String], to new: [String]) {
+        guard !shouldFollow, !new.isEmpty else { return }
+        if let last = old.last {
+            guard let index = new.lastIndex(of: last) else { return }
+            unreadUpdateCount += new.count - index - 1
+        } else {
+            unreadUpdateCount += new.count
+        }
+    }
+
+    /// Records new messages. Returns `true` only when the view is already
     /// anchored at the bottom and may smoothly follow; returns `false` when the user is reading
     /// history so scroll position is never hijacked.
     @discardableResult
     public func recordIncomingUpdate(count: Int = 1) -> Bool {
-        if isPinnedToBottom && !previewing {
+        if shouldFollow {
             return true
         }
         unreadUpdateCount += max(1, count)
@@ -568,15 +600,48 @@ public final class HonestWorkingStateMachine {
 /// Splits agent Markdown into prose, fenced code blocks (preserving language tag), and GFM pipe
 /// tables for native rendering in SwiftUI (`INV-2281`).
 public enum MarkdownBlockParser {
+    /// CommonMark treats punctuation followed immediately by a letter as a non-closing
+    /// delimiter. Give Chinese prose a temporary word boundary, not a visible space.
+    public static func inline(_ prose: String) -> AttributedString {
+        var source = prose
+        var marker: String?
+        if prose.contains("**") {
+            let closing = /(?:^|[^\\*])\*\*[^*\n]*[：。！？；，、）】》”]\*\*(?=[\p{L}\p{N}])/
+            for match in prose.matches(of: closing).reversed() {
+                let end = prose.index(match.range.upperBound, offsetBy: -2)
+                guard !Stream.insideCode(prose[..<end]) else { continue }
+                let boundary = marker ?? UUID().uuidString
+                marker = boundary
+                source.insert(contentsOf: boundary, at: end)
+            }
+        }
+        if source.contains("/outbox/") {
+            let path = /\]\((\/home\/box\/work\/chats\/[^\s()<>]+\/outbox\/[^\/\n()<>]+ [^\/\n()<>]*\.md)\)/
+            let original = source
+            for match in original.matches(of: path).reversed() {
+                guard !Stream.insideCode(original[..<match.range.lowerBound]) else { continue }
+                source.replaceSubrange(match.1.startIndex..<match.1.endIndex, with: "<" + match.1 + ">")
+            }
+        }
+        let options = AttributedString.MarkdownParsingOptions(interpretedSyntax: .inlineOnlyPreservingWhitespace)
+        guard var result = try? AttributedString(markdown: source, options: options) else { return AttributedString(prose) }
+        if let marker {
+            while let range = result.range(of: marker) { result.removeSubrange(range) }
+        }
+        return result
+    }
+
     /// An outbox path identifies an attachment, never a local file or a download URL.
-    public static func attachment(for url: URL, in attachments: [MessageAttachment]) -> MessageAttachment? {
+    public static func attachment(for url: URL, in attachments: [MessageAttachment],
+                                  earlierDeliveries: [MessageAttachment] = []) -> MessageAttachment? {
         guard url.scheme == nil, url.host == nil, url.query == nil, url.fragment == nil else { return nil }
         let path = url.path(percentEncoded: false)
         let parts = path.split(separator: "/", omittingEmptySubsequences: false)
         guard path.hasPrefix("/home/box/work/chats/"), parts.count >= 8,
               parts.dropFirst().allSatisfy({ !$0.isEmpty && $0 != "." && $0 != ".." }),
               parts[parts.count - 2] == "outbox", let name = parts.last else { return nil }
-        let matches = attachments.filter { $0.name == name }
+        let local = attachments.filter { $0.name == name }
+        let matches = local.isEmpty ? earlierDeliveries.filter { $0.name == name && $0.deliverableId != nil } : local
         guard matches.count == 1, let file = matches.first,
               file.unavailable != true || file.deliverableId != nil else { return nil }
         return file
@@ -679,6 +744,99 @@ public enum MarkdownBlockParser {
         }
     }
 
+    /// A per-answer cache. Only a blank line outside a fence can seal a paragraph:
+    /// the next line could still turn a header into a table. Keep display math together.
+    public final class Stream {
+        private var source = ""
+        private var sealedBytes = 0
+        private var sealed: [Block] = []
+        private var cells = 4096
+        private var rendered: [Block] = []
+        private var wasLive = false
+
+        public init() {}
+
+        public func blocks(for text: String, live: Bool) -> [Block] {
+            if source == text, live == wasLive { return rendered }
+            if !text.utf8.starts(with: source.utf8) {
+                sealedBytes = 0
+                sealed = []
+                cells = 4096
+            }
+            source = text
+            wasLive = live
+            let tail = String(decoding: text.utf8.dropFirst(sealedBytes), as: UTF8.self)
+            var start = tail.startIndex
+            var fence: Fence?
+            for line in tail.split(omittingEmptySubsequences: false, whereSeparator: \.isNewline) {
+                guard line.endIndex < tail.endIndex else { break }
+                if let open = fence {
+                    if open.isClosed(by: String(line)) { fence = nil }
+                } else if let open = Fence.opening(String(line)) {
+                    fence = open
+                } else if line.contains("$$") || line.contains(#"\["#) {
+                    break
+                } else if line.allSatisfy(\.isWhitespace) {
+                    let end = tail.index(after: line.endIndex)
+                    let segment = String(tail[start..<end])
+                    guard let blocks = previewBlocks(segment, remainingCells: &cells) else {
+                        cells = -1
+                        break
+                    }
+                    sealed += blocks
+                    sealedBytes += segment.utf8.count
+                    start = end
+                }
+            }
+            var budget = cells
+            guard budget >= 0, var pending = previewBlocks(String(tail[start...]), remainingCells: &budget) else {
+                rendered = [.prose(text)]
+                return rendered
+            }
+            if live, case .prose(let words) = pending.last {
+                pending[pending.count - 1] = .prose(Self.visibleTail(words))
+            }
+            rendered = sealed + pending
+            return rendered
+        }
+
+        // Never display a multi-line URL just to remove it when its closing ')' arrives.
+        // No synthetic target: the label becomes tappable only once the link is complete.
+        private static func visibleTail(_ words: String) -> String {
+            guard let marker = words.range(of: "](", options: .backwards),
+                  let open = words[..<marker.lowerBound].lastIndex(of: "["),
+                  !words[open...].contains("\n"),
+                  !words[..<open].hasSuffix("\\"),
+                  !insideCode(words[..<open]) else { return words }
+            var depth = 1
+            var escaped = false
+            for character in words[marker.upperBound...] {
+                if escaped { escaped = false; continue }
+                if character == "\\" { escaped = true }
+                if character == "(" { depth += 1 }
+                if character == ")" { depth -= 1 }
+                if depth == 0 { return words }
+            }
+            return String(words[..<open]) + words[words.index(after: open)..<marker.lowerBound]
+        }
+
+        fileprivate static func insideCode(_ prefix: Substring) -> Bool {
+            var delimiter = 0
+            var rest = prefix
+            while let tick = rest.firstIndex(of: "`") {
+                if delimiter == 0, isEscaped(rest[..<tick]) {
+                    rest = rest[rest.index(after: tick)...]
+                    continue
+                }
+                let run = rest[tick...].prefix { $0 == "`" }
+                if delimiter == 0 { delimiter = run.count }
+                else if delimiter == run.count { delimiter = 0 }
+                rest = rest[run.endIndex...]
+            }
+            return delimiter != 0
+        }
+    }
+
     public static func parse(_ text: String) -> [Block] {
         previewBlocks(text) ?? [.prose(text)]
     }
@@ -686,6 +844,10 @@ public enum MarkdownBlockParser {
     /// Rows are padded to header width. Bound the expanded size across the entire document.
     public static func previewBlocks(_ text: String) -> [Block]? {
         var remainingCells = 4096
+        return previewBlocks(text, remainingCells: &remainingCells)
+    }
+
+    private static func previewBlocks(_ text: String, remainingCells: inout Int) -> [Block]? {
         // Lines as written, whether the text ends them with LF, CRLF, or CR.
         let lines = text
             .replacingOccurrences(of: "\r\n", with: "\n")

@@ -86,14 +86,16 @@ actor CoreUITransport: StreamingTransport {
 
     ---
 
-    详见[公开资料](https://example.org/details/overview)与**要点**。
+    **检查范围：**源码分别固定在 Noop 和 Noob。
 
-    [下载 示例报告](/home/box/work/chats/fork/demo/outbox/示例报告.md)
+    结论不变：**Noop 更强调多角色团队。**本次只做了静态核查。
+
+    [下载《Noop 与 Noob 对比研究》](/home/box/work/chats/fork/demo/outbox/对比研究.md)
 
     *以上仅为测试资料。*
     """
     private static let isReport = ["report", "report-long"].contains(CoreUIFixture.mode ?? "")
-    private static let attachmentName = isReport ? "示例报告.md" : "Session notes.txt"
+    private static let attachmentName = isReport ? "对比研究.md" : "Session notes.txt"
     private static let attachmentType = isReport ? "text/markdown" : "text/plain"
     private static let attachmentBytes: Data = {
         guard isReport else { return Data("These are the message attachment bytes.".utf8) }
@@ -106,6 +108,7 @@ actor CoreUITransport: StreamingTransport {
     private static let deliverableBytes = Data("Studio delivery is ready for review.".utf8)
 
     private var typingStream: CoreUIEventStream?
+    private let replay = AnswerReplay()
     private var cardReceipts = Set<String>()
     private var exportCount = 0
     private var exportAnswer: String {
@@ -231,7 +234,7 @@ actor CoreUITransport: StreamingTransport {
                                        scopes: ["chat:write", "agents:read", "work:decide"], createdAt: Self.timestamp, expiresAt: Self.timestamp)
             ))
         case ("GET", Self.root + "/conversations"):
-            return try json(ConversationPage(items: opener == nil && !showsApproval && !["report", "report-long", "math", "history", "export", "export-long", "cards", "cards-hold", "sidechat", "sidechat-long", "blocked"].contains(CoreUIFixture.mode ?? "") ? [] : [conversation]))
+            return try json(ConversationPage(items: opener == nil && !showsApproval && !["report", "report-long", "math", "history", "export", "export-long", "cards", "cards-hold", "sidechat", "sidechat-long", "blocked", "answer-replay"].contains(CoreUIFixture.mode ?? "") ? [] : [conversation]))
         case ("POST", Self.root + "/conversations"):
             let value = try input(StartConversation.self, request)
             guard value.agentId == conversation.agentId, !value.text.isEmpty,
@@ -317,6 +320,12 @@ actor CoreUITransport: StreamingTransport {
               {"id":"c","conversationId":"studio-chat","kind":"agent","text":"Plan C","sidePoint":"cccccccccccccccccccccccccccccccc"}
             ]}
             """#)
+        case ("GET", Self.chat + "/messages") where CoreUIFixture.mode == "answer-replay":
+            let saved = await replay.saved
+            return try json(MessagePage(items: [
+                Message(id: "request", conversationId: conversation.id, kind: .known(.person), text: "请整理发布说明和周报。"),
+                Message(id: "report", conversationId: conversation.id, kind: .known(.agent), text: "周报还缺一份数据，需要等周五的统计吗？")
+            ] + saved))
         case ("GET", Self.chat + "/messages") where CoreUIFixture.mode == "blocked":
             return try json(MessagePage(items: [
                 Message(id: "request", conversationId: conversation.id, kind: .known(.person), text: "请整理发布说明和周报。"),
@@ -366,6 +375,16 @@ actor CoreUITransport: StreamingTransport {
                 ]))
             }
             if Self.isReport {
+                if CoreUIFixture.mode == "report" {
+                    let copy = try JSONDecoder().decode(MessageAttachment.self, from: Data(
+                        #"{"id":"studio-attachment","name":"对比研究.md","unavailable":true,"deliverableId":"studio-deliverable"}"#.utf8
+                    ))
+                    return try json(MessagePage(items: [
+                        Message(id: "request", conversationId: conversation.id, kind: .known(.person), text: "请整理对比研究。"),
+                        Message(id: "delivery", conversationId: conversation.id, kind: .known(.agent), attachments: [copy]),
+                        Message(id: "report", conversationId: conversation.id, kind: .known(.agent), text: Self.report)
+                    ]))
+                }
                 return try json(MessagePage(items: [
                     Message(id: "report", conversationId: conversation.id, kind: .known(.agent),
                             text: Self.report, attachments: [attachment])
@@ -454,14 +473,15 @@ actor CoreUITransport: StreamingTransport {
         case ("GET", Self.root + "/work/studio-task/history"):
             return try json(WorkChangePage(items: []))
         case ("GET", Self.root + "/deliverables/studio-deliverable"):
+            let bytes = Self.isReport ? Self.attachmentBytes : Self.deliverableBytes
             return try json(Deliverable(
-                id: "studio-deliverable", workId: "studio-task", name: "Release brief.txt",
-                mimeType: "text/plain", sizeBytes: Int64(Self.deliverableBytes.count),
-                sha256: digest(Self.deliverableBytes), at: Self.timestamp, url: Self.deliverableContent,
+                id: "studio-deliverable", workId: "studio-task", name: Self.isReport ? Self.attachmentName : "Release brief.txt",
+                mimeType: Self.isReport ? Self.attachmentType : "text/plain", sizeBytes: Int64(bytes.count),
+                sha256: digest(bytes), at: Self.timestamp, url: Self.deliverableContent,
                 urlExpiresAt: Self.timestamp
             ))
         case ("GET", Self.root + "/deliverables/studio-deliverable/content") where request.path == Self.deliverableContent:
-            return TransportResponse(statusCode: 200, body: Self.deliverableBytes)
+            return TransportResponse(statusCode: 200, body: Self.isReport ? Self.attachmentBytes : Self.deliverableBytes)
         default:
             return TransportResponse(statusCode: 404)
         }
@@ -472,6 +492,7 @@ actor CoreUITransport: StreamingTransport {
         case Self.root + "/conversations/side/stream":
             return CoreUIEventStream([])
         case Self.chat + "/stream":
+            if CoreUIFixture.mode == "answer-replay" { return replay }
             if CoreUIFixture.mode?.hasPrefix("turns") == true { return CoreUIEventStream([]) }
             if ["report", "report-long", "math", "delivery", "export", "export-long", "cards", "cards-hold", "sidechat", "sidechat-long", "blocked"].contains(CoreUIFixture.mode ?? "") { return CoreUIEventStream([]) }
             if CoreUIFixture.mode == "markdown" {
@@ -544,6 +565,68 @@ actor CoreUITransport: StreamingTransport {
     private func digest(_ bytes: Data) -> String {
         SHA256.hash(data: bytes).map { String(format: "%02x", $0) }.joined()
     }
+}
+
+private actor AnswerReplay: ServerEventStream {
+    private var remaining = (1...20).map { index in
+        "## 第\(index)节 部署说明\n\n" + String(repeating: "流式回答需要保持阅读位置，完整显示每一段。", count: 10)
+            + " [企业版部署文档](https://example.org/" + String(repeating: "abcdef", count: 19)
+            + ")\n\n|项目|状态|\n|---|---|\n|配置|完成|\n\n"
+    }.joined()
+    private var text = ""
+    private var closed = false
+    private var ended = false
+    private var pausedForDrag = false
+    private var tools = ["Research", "Compare"]
+    private(set) var saved: [Message] = []
+
+    func next() async throws -> ServerEvent? {
+        if closed { return nil }
+        if !tools.isEmpty {
+            let step = StreamStep(phrase: tools.removeFirst(), state: .known(.started))
+            return try event("step", ConversationEvent(kind: .known(.step), step: step))
+        }
+        if text.count >= 5000 && saved.isEmpty { return try save() }
+        if !remaining.isEmpty {
+            // Give XCTest a stable hit target even when its polling interval exceeds a section.
+            if !pausedForDrag, text.contains("## 第8节 部署说明\n\n流式回答需要保持阅读位置") {
+                pausedForDrag = true
+                try await Task.sleep(for: .seconds(2))
+                guard !closed else { return nil }
+            }
+            try await Task.sleep(for: .milliseconds(36))
+            guard !closed else { return nil }
+            let delta = String(remaining.prefix(32))
+            remaining.removeFirst(delta.count)
+            text += delta
+            return try event("text", ConversationEvent(kind: .known(.text), text: StreamText(delta: delta)))
+        }
+        if !ended {
+            try await Task.sleep(for: .milliseconds(600))
+            guard !closed else { return nil }
+            ended = true
+            return try event("turn", ConversationEvent(kind: .known(.turn), turn: StreamTurn(state: .known(.ended))))
+        }
+        if saved.first?.text != text {
+            try await Task.sleep(for: .milliseconds(600))
+            guard !closed else { return nil }
+            return try save()
+        }
+        while !closed { try await Task.sleep(for: .seconds(1)) }
+        return nil
+    }
+
+    private func save() throws -> ServerEvent {
+        saved = [Message(id: "answer", conversationId: "studio-chat", kind: .known(.agent),
+                         text: text, steps: ["Research", "Compare"])]
+        return try event("message", ConversationEvent(kind: .known(.message), message: StreamMessage(id: "answer")))
+    }
+
+    private func event(_ name: String, _ value: ConversationEvent) throws -> ServerEvent {
+        ServerEvent(name: name, data: String(decoding: try JSONEncoder().encode(value), as: UTF8.self))
+    }
+
+    func close() { closed = true }
 }
 
 private actor CoreUIEventStream: ServerEventStream {
