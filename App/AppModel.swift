@@ -462,7 +462,13 @@ final class AppModel {
     /// the first screen, the badge on the icon and the `Needs you` list all read it.
     var needsYouBox: NeedsYouBox {
         NeedsYouBox(shares: installations.map { installation in
-            inbox(for: installation).share(installationId: installation.id, installationName: installation.displayName)
+            if installation.kind == .personalMac, personal.isAsleepOrAway {
+                return NeedsYouShare(
+                    installationId: installation.id, installationName: installation.displayName,
+                    items: [], reach: .unreachable
+                )
+            }
+            return inbox(for: installation).share(installationId: installation.id, installationName: installation.displayName)
         })
     }
 
