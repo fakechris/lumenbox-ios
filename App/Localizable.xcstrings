@@ -1101,13 +1101,13 @@
         }
       }
     },
-    "%@ is asleep": {
+    "Not connected · %@ is asleep": {
       "extractionState": "manual",
       "localizations": {
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "%@睡着了"
+            "value": "未连接 · %@睡着了"
           }
         }
       }
@@ -1811,24 +1811,24 @@
         }
       }
     },
-    "Connected · on its network": {
+    "Connection: Direct": {
       "extractionState": "manual",
       "localizations": {
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "已连接 · 局域网直连"
+            "value": "连接方式：直连"
           }
         }
       }
     },
-    "Connected · through the relay": {
+    "Connection: Relay": {
       "extractionState": "manual",
       "localizations": {
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "已连接 · 经中继"
+            "value": "连接方式：中继"
           }
         }
       }
@@ -3235,6 +3235,17 @@
         }
       }
     },
+    "Not connected": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "未连接"
+          }
+        }
+      }
+    },
     "Not connected. Nothing moves until the line is back.": {
       "extractionState": "manual",
       "localizations": {
@@ -3950,13 +3961,13 @@
         }
       }
     },
-    "Reaching it again…": {
+    "Not connected · Reconnecting…": {
       "extractionState": "manual",
       "localizations": {
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "正在重新连接…"
+            "value": "未连接 · 正在重新连接…"
           }
         }
       }

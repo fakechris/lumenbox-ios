@@ -78,11 +78,12 @@ struct MeTabTests {
         let chinese = try Self.catalog()
         let me = try Self.source("MeScreen.swift")
         let sentences = [
-            "Connected · on its network",
-            "Connected · through the relay",
+            "Connection: Direct",
+            "Connection: Relay",
             "Connected",
-            "Reaching it again…",
-            "%@ is asleep",
+            "Not connected",
+            "Not connected · Reconnecting…",
+            "Not connected · %@ is asleep",
             "Your sign-in has expired. Sign in again.",
             "The server cannot be reached. Check the network.",
         ]
@@ -90,17 +91,20 @@ struct MeTabTests {
             #expect(chinese[sentence]?.isEmpty == false, "\(sentence) is in the catalog, in Chinese")
             #expect(me.contains("\"\(sentence)\""), "\(sentence) is said")
         }
-        let network = try #require(chinese["Connected · on its network"])
-        #expect(network.contains("局域网直连"))
-        let relay = try #require(chinese["Connected · through the relay"])
-        #expect(relay.contains("经中继"))
+        let network = try #require(chinese["Connection: Direct"])
+        #expect(network == "连接方式：直连")
+        let relay = try #require(chinese["Connection: Relay"])
+        #expect(relay == "连接方式：中继")
         let expired = try #require(chinese["Your sign-in has expired. Sign in again."])
         #expect(expired.contains("重新登录"), "it says what to do")
         let away = try #require(chinese["The server cannot be reached. Check the network."])
         #expect(away.contains("检查网络"), "it says what to do")
         // The Mac by its own name, as it is listed: the sentence takes the name, and never says
         // whose Mac it is — the phone is another device.
-        let asleep = try #require(chinese["%@ is asleep"])
+        let asleep = try #require(chinese["Not connected · %@ is asleep"])
+        #expect(chinese["Not connected"] == "未连接")
+        #expect(chinese["Not connected · Reconnecting…"]?.hasPrefix("未连接") == true)
+        #expect(asleep.hasPrefix("未连接"))
         #expect(asleep.contains("%@"))
         #expect(!asleep.contains("你的"))
         let seen = try #require(chinese["last seen %@"])

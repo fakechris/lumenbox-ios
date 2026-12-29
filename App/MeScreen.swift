@@ -25,8 +25,7 @@ struct MeScreen: View {
     @Environment(\.openURL) private var openURL
     @State private var pushPreferencesFor: InstallationConnection?
     @State private var removing: InstallationConnection?
-    /// How each installation stands: a personal Mac's from its flow, as it changes; an
-    /// organisation's from its server, the last time it was asked (`refreshStandings`).
+    /// Organisation status from the last refresh. Personal status comes directly from the flow.
     @State private var standings: [String: InstallationStanding] = [:]
     @State private var standingsRefresh = 0
     /// Where each installation's changes were read to, as it stood when 我 was last refreshed.
@@ -211,7 +210,7 @@ struct MeScreen: View {
                 if installation.kind == .organisation {
                     signedInAs(installation)
                 }
-                if let standing = standings[installation.id] {
+                if let standing = standing(for: installation) {
                     StandingLine(
                         standing: standing,
                         macName: installation.displayName,
@@ -219,6 +218,10 @@ struct MeScreen: View {
                         signInAgain: { signInAgain(installation.serverOriginOrRelayURL) },
                         retry: { Task { await refreshStandings() } }
                     )
+                } else if installation.kind == .personalMac {
+                    Text("Not connected")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
                 }
             }
             Spacer(minLength: 0)
@@ -233,16 +236,16 @@ struct MeScreen: View {
             }
         }
         .task(id: installation.id) {
-            // A personal Mac's standing is its flow's own; an organisation says who is signed in.
-            if installation.kind == .personalMac {
-                standings[installation.id] = InstallationStanding.of(model.personal.phase)
-            } else {
+            if installation.kind == .organisation {
                 await model.identity(for: installation).load()
             }
         }
-        .onChange(of: model.personal.phase) { _, phase in
-            if installation.kind == .personalMac { standings[installation.id] = InstallationStanding.of(phase) }
-        }
+    }
+
+    private func standing(for installation: InstallationConnection) -> InstallationStanding? {
+        installation.kind == .personalMac
+            ? InstallationStanding.of(model.personal.phase)
+            : standings[installation.id]
     }
 
     /// Who is signed in to an organisation, as its server last said (`INV-2995`): one
@@ -365,7 +368,7 @@ struct MeScreen: View {
             return DiagnosticsBundle.Installation(
                 kind: installation.kind,
                 // Not asked yet is said so, rather than given a standing it may not have.
-                standing: standings[installation.id]?.name ?? "unknown",
+                standing: standing(for: installation)?.name ?? "unknown",
                 sync: positions[installation.id] ?? nil,
                 pushLevel: preferences.level,
                 quietHours: preferences.quietHours != nil,
@@ -536,11 +539,11 @@ private struct StandingLine: View {
 private enum StandingCopy {
     static func sentence(_ standing: InstallationStanding, macName: String) -> String {
         switch standing {
-        case .connected(.ownNetwork): String(localized: "Connected · on its network")
-        case .connected(.relay): String(localized: "Connected · through the relay")
+        case .connected(.ownNetwork): String(localized: "Connection: Direct")
+        case .connected(.relay): String(localized: "Connection: Relay")
         case .connected(.server): String(localized: "Connected")
-        case .reconnecting: String(localized: "Reaching it again…")
-        case .asleep: L10n.format("%@ is asleep", macName)
+        case .reconnecting: String(localized: "Not connected · Reconnecting…")
+        case .asleep: L10n.format("Not connected · %@ is asleep", macName)
         case .signInExpired: String(localized: "Your sign-in has expired. Sign in again.")
         case .unreachable: String(localized: "The server cannot be reached. Check the network.")
         }
