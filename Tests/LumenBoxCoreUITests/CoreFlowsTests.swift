@@ -273,6 +273,9 @@ final class CoreFlowsTests: XCTestCase {
     func testQuestionHistory() throws {
         let app = launch("history")
         element("roster.agent.studio-agent", in: app).tap()
+        // The first delta creates a message; only later deltas should leave the count unchanged.
+        let answer = app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH %@", "Checking…")).firstMatch
+        XCTAssertTrue(answer.wait(for: \.isHittable, toEqual: true, timeout: 10))
         let history = app.buttons["conversation.questions"]
         XCTAssertTrue(history.waitForExistence(timeout: 10))
         history.tap()
