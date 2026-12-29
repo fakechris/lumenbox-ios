@@ -190,6 +190,8 @@ public actor PersonalRelaySession {
     private var upgradeTask: Task<Void, Never>?
     /// Highest `direct_candidates` revision handled on the current session.
     private var lastCandidatesRevision: Int?
+    /// Highest `relay_config` revision handled on the current session.
+    private var lastRelayConfigRevision: Int?
     /// Readers of the Mac's `host_sleeping` notices, each with a stream of their own.
     private var sleepingReaders: [UUID: AsyncStream<HostSleepingNotice>.Continuation] = [:]
     /// Readers of live transport path upgrades (`relay` → `direct`).
@@ -363,6 +365,44 @@ public actor PersonalRelaySession {
         scheduleDirectUpgrade(extraURLs: validURLs, forConnection: session, startedFor: generation)
     }
 
+    func receivedRelayConfig(_ notice: RelayConfigNotice, from session: UUID) {
+        guard session == connection || session == connecting else { return }
+        if let previous = lastRelayConfigRevision, notice.revision <= previous { return }
+        lastRelayConfigRevision = notice.revision
+
+        guard let rawURL = notice.relayURL,
+              let normalized = Self.normalizedRelayURL(rawURL, allowLoopback: allowLoopbackCandidates),
+              let existing = store.connection(byId: connectionId),
+              existing.kind == .personalMac,
+              existing.serverOriginOrRelayURL != normalized
+        else { return }
+
+        try? store.updatePersonalRelayURL(connectionId: existing.id, connId: existing.connId, relayURL: normalized)
+        installationIdentity = InstallationConnection(
+            id: existing.id,
+            connId: existing.connId,
+            kind: existing.kind,
+            displayName: existing.displayName,
+            serverOriginOrRelayURL: normalized
+        )
+    }
+
+    static func normalizedRelayURL(_ raw: String, allowLoopback: Bool) -> String? {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty,
+              let url = URL(string: trimmed),
+              let scheme = url.scheme?.lowercased(),
+              let host = url.host?.lowercased(), !host.isEmpty,
+              url.user == nil, url.password == nil,
+              url.query == nil, url.fragment == nil
+        else { return nil }
+        let isLoopback = host == "127.0.0.1" || host == "localhost" || host == "::1" || host == "[::1]"
+        guard scheme == "wss" || (allowLoopback && scheme == "ws" && isLoopback) else { return nil }
+        var normalized = url.absoluteString
+        while normalized.hasSuffix("/") { normalized.removeLast() }
+        return normalized
+    }
+
     private func scheduleDirectUpgrade(extraURLs: [URL], forConnection connId: UUID, startedFor: Int) {
         upgradeTask?.cancel()
         upgradeTask = Task { [weak self] in
@@ -391,6 +431,9 @@ public actor PersonalRelaySession {
                 },
                 onDirectCandidates: { [weak self] notice in
                     Task { await self?.receivedDirectCandidates(notice, from: upgradedId) }
+                },
+                onRelayConfig: { [weak self] notice in
+                    Task { await self?.receivedRelayConfig(notice, from: upgradedId) }
                 }
             )
         } catch {
@@ -413,6 +456,7 @@ public actor PersonalRelaySession {
         relay = directSession
         connection = upgradedId
         lastCandidatesRevision = nil
+        lastRelayConfigRevision = nil
         sessionTransport.attach(directSession.mux)
         state = .online(.direct)
         for reader in pathReaders.values {
@@ -551,6 +595,9 @@ public actor PersonalRelaySession {
                 },
                 onDirectCandidates: { [weak self] notice in
                     Task { await self?.receivedDirectCandidates(notice, from: opening) }
+                },
+                onRelayConfig: { [weak self] notice in
+                    Task { await self?.receivedRelayConfig(notice, from: opening) }
                 }
             )
         } catch {
@@ -586,6 +633,7 @@ public actor PersonalRelaySession {
             connecting = nil
             connection = opening
             lastCandidatesRevision = nil
+            lastRelayConfigRevision = nil
             upgradeTask?.cancel()
             upgradeTask = nil
         } catch {

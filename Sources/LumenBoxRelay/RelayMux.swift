@@ -12,6 +12,18 @@ public struct DirectCandidatesNotice: Sendable, Equatable {
     }
 }
 
+public struct RelayConfigNotice: Sendable, Equatable {
+    public let version: Int
+    public let revision: Int
+    public let relayURL: String?
+
+    public init(version: Int = 1, revision: Int, relayURL: String?) {
+        self.version = version
+        self.revision = revision
+        self.relayURL = relayURL
+    }
+}
+
 /// Control frames of `src/mobile-relay/mux.ts`: JSON on stream 0 inside `kindControl` records.
 /// Field names, value shapes and the bytes of the JSON mirror the server exactly; unknown frame
 /// types decode to nil and are ignored, as the server ignores frame types it does not know.
@@ -25,6 +37,7 @@ enum RelayControlFrame: Equatable, Sendable {
     case windowUpdate(streamId: UInt32, deltaBytes: Int)
     case hostSleeping(at: String, reason: String)
     case directCandidates(version: Int, revision: Int, urls: [String])
+    case relayConfig(version: Int, revision: Int, relayURL: String?)
 
     static func decode(_ payload: Data) throws -> RelayControlFrame? {
         guard let object = try? JSONSerialization.jsonObject(with: payload),
@@ -74,6 +87,16 @@ enum RelayControlFrame: Equatable, Sendable {
             else { return nil }
             let urls = rawUrls.compactMap { $0 as? String }
             return .directCandidates(version: version, revision: revision, urls: urls)
+        case "relay_config":
+            guard let version = dictionary["version"] as? Int, version == 1,
+                let revision = dictionary["revision"] as? Int, revision >= 0
+            else { return nil }
+            let raw = dictionary["relayUrl"]
+            if raw == nil || raw is NSNull {
+                return .relayConfig(version: version, revision: revision, relayURL: nil)
+            }
+            guard let relayURL = raw as? String else { return nil }
+            return .relayConfig(version: version, revision: revision, relayURL: relayURL)
         default:
             return nil
         }
@@ -117,6 +140,13 @@ enum RelayControlFrame: Equatable, Sendable {
                 ("revision", .int(revision)),
                 ("urls", .array(urls.map { .string($0) })),
             ]
+        case .relayConfig(let version, let revision, let relayURL):
+            fields = [
+                ("type", .string("relay_config")),
+                ("version", .int(version)),
+                ("revision", .int(revision)),
+                ("relayUrl", relayURL.map { RelayJSON.string($0) } ?? .null),
+            ]
         }
         return RelayJSON.object(fields).data()
     }
@@ -131,6 +161,7 @@ private enum RelayJSON {
     case string(String)
     case int(Int)
     case bool(Bool)
+    case null
     case array([RelayJSON])
     case object([(String, RelayJSON)])
 
@@ -152,6 +183,8 @@ private enum RelayJSON {
             out.append(contentsOf: String(int).utf8)
         case .bool(let bool):
             out.append(contentsOf: (bool ? "true" : "false").utf8)
+        case .null:
+            out.append(contentsOf: "null".utf8)
         case .array(let items):
             out.append(UInt8(ascii: "["))
             for (index, item) in items.enumerated() {
@@ -237,6 +270,7 @@ public actor RelayMux {
     private let maxRecordBytes: Int
     private let onHostSleeping: (@Sendable (HostSleepingNotice) -> Void)?
     private let onDirectCandidates: (@Sendable (DirectCandidatesNotice) -> Void)?
+    private let onRelayConfig: (@Sendable (RelayConfigNotice) -> Void)?
     private let onProtocolError: (@Sendable (Error) -> Void)?
 
     private var nextStreamIdValue: UInt32
@@ -285,6 +319,7 @@ public actor RelayMux {
         maxRecordBytes: Int = RecordFramer.defaultMaxRecordBytes,
         onHostSleeping: (@Sendable (HostSleepingNotice) -> Void)? = nil,
         onDirectCandidates: (@Sendable (DirectCandidatesNotice) -> Void)? = nil,
+        onRelayConfig: (@Sendable (RelayConfigNotice) -> Void)? = nil,
         onProtocolError: (@Sendable (Error) -> Void)? = nil
     ) {
         self.role = role
@@ -296,6 +331,7 @@ public actor RelayMux {
         self.maxRecordBytes = maxRecordBytes
         self.onHostSleeping = onHostSleeping
         self.onDirectCandidates = onDirectCandidates
+        self.onRelayConfig = onRelayConfig
         self.onProtocolError = onProtocolError
         nextStreamIdValue = role == .client ? 1 : 2
     }
@@ -430,6 +466,9 @@ public actor RelayMux {
 
         case .directCandidates(let version, let revision, let urls):
             onDirectCandidates?(DirectCandidatesNotice(version: version, revision: revision, urls: urls))
+
+        case .relayConfig(let version, let revision, let relayURL):
+            onRelayConfig?(RelayConfigNotice(version: version, revision: revision, relayURL: relayURL))
 
         case .httpRequest(let streamId, let method, let path, let headers, let hasBody):
             guard role == .host else { return }
