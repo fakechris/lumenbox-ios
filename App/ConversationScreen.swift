@@ -265,8 +265,8 @@ struct ConversationScreen: View {
     }
 
     /// The agent's work (`RosterFlow.agentWork`): its bar at the top and the tasks its words name.
-    private var agentWork: [Work] {
-        connection.map { model.roster(for: $0) }?.agentWork[agentId ?? ""] ?? []
+    private var workSnapshot: WorkPage {
+        connection.map { model.roster(for: $0) }?.agentWork[agentId ?? ""] ?? WorkPage(items: [])
     }
 
     private var boardFlow: BoardFlow? {
@@ -306,7 +306,7 @@ struct ConversationScreen: View {
     /// file the agent sent opens as (`ConversationSurroundings`).
     private var surroundings: ConversationSurroundings {
         ConversationSurroundings(
-            work: agentWork,
+            work: workSnapshot.items,
             openFile: openAttachment,
             loadFile: loadAttachment
         )
@@ -315,7 +315,7 @@ struct ConversationScreen: View {
     private var conversationPage: some View {
         page
             .conversationOpenings(
-                work: agentWork,
+                work: workSnapshot.items,
                 board: boardFlow,
                 list: list,
                 openedWork: $openedWork,
@@ -538,7 +538,7 @@ struct ConversationScreen: View {
             VStack(spacing: 0) {
                 statusBanner
                 // What the agent has not finished (`INV-2698`); put away while the keyboard is up.
-                AgentWorkBar(work: agentWork, hidden: !dockLayout.topBarShown) { workShown = true }
+                AgentWorkBar(snapshot: workSnapshot, hidden: !dockLayout.topBarShown) { workShown = true }
                 // The background runs it sent out that still go (`INV-2996`), under the same rule.
                 if let runs {
                     BackgroundRunsBar(active: Int(runs.active), hidden: !dockLayout.topBarShown) { runsShown = true }

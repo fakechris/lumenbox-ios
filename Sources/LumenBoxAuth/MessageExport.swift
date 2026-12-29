@@ -5,6 +5,14 @@ import LumenBoxTransport
 public struct MessageExport: Sendable {
     public enum Failure: Error { case invalid, changed, denied, tooLarge }
 
+    struct Selection: Codable { let messageIds: [String] }
+    struct Page: Codable {
+        struct Row: Codable {
+            let id, kind, text: String
+        }
+        let items: [Row]
+    }
+
     public struct Item: Decodable, Sendable {
         public enum Kind: String, Decodable, Sendable { case person, agent }
         public let id: String
@@ -46,12 +54,14 @@ public struct MessageExport: Sendable {
         let response = try await transport.send(TransportRequest(
             method: "POST", path: path + "/message-export",
             headers: ["content-type": "application/json", "cache-control": "no-cache, no-store"],
-            body: try JSONEncoder().encode(["messageIds": ids])
+            body: try JSONEncoder().encode(Selection(messageIds: ids))
         ))
         if [401, 403].contains(response.statusCode) { throw Failure.denied }
         guard response.statusCode == 200 else { throw Failure.invalid }
-        struct Page: Decodable { let items: [Item] }
-        let items = try JSONDecoder().decode(Page.self, from: response.body).items
+        let items = try JSONDecoder().decode(Page.self, from: response.body).items.map { row in
+            guard let kind = Item.Kind(rawValue: row.kind) else { throw Failure.invalid }
+            return Item(id: row.id, kind: kind, text: row.text)
+        }
         guard items.count == ids.count, Set(items.map(\.id)) == Set(ids),
               items.allSatisfy({ !$0.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty })
         else { throw Failure.invalid }

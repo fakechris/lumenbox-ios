@@ -101,6 +101,7 @@ struct BoardScreen: View {
             Text(work.title)
                 .font(.headline)
             metadata {
+                Text(TaskWords.status(work)).font(.caption).foregroundStyle(.secondary)
                 if work.waitsOnMe {
                     Text("Waits on you")
                         .font(.caption2.weight(.semibold))
@@ -274,6 +275,30 @@ struct TasksScreen: View {
 /// The contract's words for a task, in the person's language: its six states, and what the person
 /// owes on it.
 enum TaskWords {
+    static func status(_ work: Work) -> String {
+        switch work.displayState {
+        case "proposal": String(localized: "Proposed")
+        case "stopped": String(localized: "Stopped")
+        case "doneStopped": String(localized: "Done · the rest was stopped")
+        case "done": String(localized: "Done")
+        case "paused": String(localized: "Paused")
+        case "review": String(localized: "Ready for review")
+        case "checking": String(localized: "Being checked")
+        case "running": String(localized: "In progress")
+        case "assigned": String(localized: "Assigned")
+        case "unassigned": String(localized: "Unassigned")
+        case "answered": String(localized: "Answered · queued")
+        case "queued": String(localized: "Queued")
+        case "handoff": String(localized: "Handoff blocked")
+        case "noReply": String(localized: "No reply")
+        case "stuck": String(localized: "Stuck")
+        case "answer": String(localized: "Waiting for an answer")
+        case "waiting": String(localized: "Waiting")
+        case nil, "": state(work.state)
+        case let label?: label
+        }
+    }
+
     static func state(_ state: OpenEnum<WorkState>) -> String {
         switch state {
         case .known(.open): String(localized: "Open")
@@ -312,8 +337,8 @@ enum TaskWords {
     static func stage(_ stage: String) -> String {
         switch stage {
         case "person/delivery": String(localized: "A message for it was not delivered")
-        case "person/answer": String(localized: "Waiting for your answer")
-        case "person/review": String(localized: "Ready for your review")
+        case "person/answer": String(localized: "Waiting for an answer")
+        case "person/review": String(localized: "Ready for review")
         case "review": String(localized: "Being reviewed")
         case "person/blocked": String(localized: "Blocked, with nothing to choose from")
         case "working/queued": String(localized: "Queued, not started")
@@ -385,7 +410,7 @@ struct TaskRow: View {
             Text(work.title)
                 .font(.headline)
             HStack(spacing: 6) {
-                Text(TaskWords.state(work.state))
+                Text(TaskWords.status(work))
                 if let agent = work.agentName {
                     Text(agent)
                 }
@@ -518,7 +543,7 @@ struct WorkScreen: View {
     private var page: some View {
         Group {
             standing
-            if case .known(let state) = shown.state, !state.isFinished {
+            if case .known(let state) = shown.state, !state.isFinished, shown.activity != "ended" {
                 decisions
             } else if decisionProblem != nil || refreshProblem != nil {
                 // Finished — by the decision, or before it — and what did not go through is said
@@ -612,7 +637,7 @@ struct WorkScreen: View {
     @ViewBuilder
     private var standing: some View {
         Section {
-            LabeledContent("State") { Text(TaskWords.state(shown.state)) }
+            LabeledContent("State") { Text(TaskWords.status(shown)) }
             if let owed = TaskWords.owed(shown) {
                 Label(L10n.format("Owes you: %@", owed), systemImage: "hand.raised")
             }

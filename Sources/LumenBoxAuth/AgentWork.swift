@@ -6,17 +6,6 @@ import LumenBoxContract
 /// deliverable a file it sent is, for the card that opens it; and the tasks its words name, for
 /// the words that open them. The views read this; nothing here touches SwiftUI.
 public enum AgentWork {
-    /// What the bar at the top says of the agent's work.
-    public struct Summary: Equatable, Sendable {
-        /// What the agent has not finished: every state but the two it ends in.
-        public let underway: Int
-        /// Of that, what waits on the person.
-        public let waiting: Int
-
-        /// Nothing unfinished: there is no bar to show.
-        public var isQuiet: Bool { underway == 0 }
-    }
-
     /// A state this app was not built with is not one it knows a piece of work ends in: that work
     /// counts as unfinished.
     public static func isFinished(_ state: OpenEnum<WorkState>) -> Bool {
@@ -28,12 +17,7 @@ public enum AgentWork {
 
     /// What is not finished, in the server's order (most recently changed first).
     public static func unfinished(_ work: [Work]) -> [Work] {
-        work.filter { !isFinished($0.state) }
-    }
-
-    public static func summary(_ work: [Work]) -> Summary {
-        let open = unfinished(work)
-        return Summary(underway: open.count, waiting: open.filter(\.waitsOnMe).count)
+        work.filter { $0.activity.map { $0 != "ended" } ?? !isFinished($0.state) }
     }
 
     /// Whether a file a card stands for is shown as itself, not as an icon with its name: an image
@@ -145,6 +129,8 @@ public enum AgentWork {
             conversationId: opened.conversationId ?? fetched.conversationId,
             waitsOnMe: opened.waitsOnMe,
             waitKind: opened.waitKind ?? fetched.waitKind,
+            displayState: opened.displayState ?? fetched.displayState,
+            activity: opened.activity ?? fetched.activity,
             stage: opened.stage ?? fetched.stage,
             needsPerson: opened.needsPerson ?? fetched.needsPerson,
             waitReason: opened.waitReason ?? fetched.waitReason,

@@ -20,7 +20,7 @@ public struct RosterRow: Identifiable, Equatable, Sendable {
     public enum Standing: Equatable, Sendable {
         /// Its tightest item's kind.
         case waiting(OpenEnum<InboxItem.Kind>)
-        /// Work in `doing`; zero when it is in a turn with no card of its own.
+        /// Running work; zero when it is in a turn with no card of its own.
         case working(count: Int)
         case news
         case idle
@@ -42,7 +42,7 @@ public struct RosterRow: Identifiable, Equatable, Sendable {
 /// lists are handed in, so it all runs in `swift test`.
 public enum RosterPresentation {
     /// - Parameters:
-    ///   - doing: how much work each agent has in `doing`, by agent id.
+    ///   - doing: how much work each agent has running, by agent id.
     ///   - news: the conversations with something new since they were last opened.
     public static func rows(
         agents: [Agent],
@@ -81,7 +81,7 @@ public enum RosterPresentation {
         if let tightest {
             standing = .waiting(tightest.kind)
         } else if count > 0 || inTurn {
-            // Work in `doing` says how many things; a turn with no card of its own says only that.
+            // Running work says how many things; a turn with no card of its own says only that.
             standing = .working(count: count)
         } else if let main, news.contains(main.id) {
             standing = .news

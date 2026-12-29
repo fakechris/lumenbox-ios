@@ -1,7 +1,7 @@
 import Foundation
 
 // What the inbox, the board, conversations and desktops send and take, field for field as the
-// contract package names it (`Contracts/lumenbox-contract`, `lumenbox-contract` 1.29.27). Written
+// contract package names it (`Contracts/lumenbox-contract`, `lumenbox-contract` 1.34.30). Written
 // from `openapi/v1.openapi.json`; `ContractPackageTests` reads every example in the package with
 // these, and fails when the package names a resource that has no model here. As in
 // `DeviceModels.swift`: extensible enumerations arrive as `OpenEnum`, and times stay strings.
@@ -118,6 +118,8 @@ public struct DeliverableRef: Codable, Sendable, Equatable, Identifiable {
 
 /// `Work`: one card of the board.
 public struct Work: Codable, Sendable, Equatable, Identifiable {
+    public let displayState: String?
+    public let activity: String?
     public private(set) var stage: String?
     public private(set) var needsPerson: Bool?
     public private(set) var waitReason: String?
@@ -175,6 +177,8 @@ public struct Work: Codable, Sendable, Equatable, Identifiable {
         conversationId: String? = nil,
         waitsOnMe: Bool,
         waitKind: OpenEnum<WaitKind>? = nil,
+        displayState: String? = nil,
+        activity: String? = nil,
         stage: String? = nil,
         needsPerson: Bool? = nil,
         waitReason: String? = nil,
@@ -199,6 +203,8 @@ public struct Work: Codable, Sendable, Equatable, Identifiable {
         self.conversationId = conversationId
         self.waitsOnMe = waitsOnMe
         self.waitKind = waitKind
+        self.displayState = displayState
+        self.activity = activity
         self.stage = stage
         self.needsPerson = needsPerson
         self.waitReason = waitReason
@@ -215,12 +221,19 @@ public struct Work: Codable, Sendable, Equatable, Identifiable {
     }
 }
 
+/// All authorized matches before paging. waitsOnMe overlaps the activity buckets.
+public struct WorkCounts: Codable, Sendable, Equatable {
+    public let running, queued, waiting, blocked, ended, unknown, waitsOnMe: Int
+}
+
 /// `WorkPage`.
 public struct WorkPage: Codable, Sendable, Equatable {
     public let items: [Work]
+    public let counts: WorkCounts?
     public let nextCursor: String?
 
-    public init(items: [Work], nextCursor: String? = nil) {
+    public init(items: [Work], nextCursor: String? = nil, counts: WorkCounts? = nil) {
+        self.counts = counts
         self.items = items
         self.nextCursor = nextCursor
     }

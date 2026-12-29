@@ -637,19 +637,17 @@ struct HeldHeightKey: PreferenceKey {
 /// that, what waits on the person — opened, the work itself, each to its detail. Put away while
 /// the keyboard is up (`NeedDockLayout`): the words have the room.
 struct AgentWorkBar: View {
-    let work: [Work]
+    let snapshot: WorkPage
     let hidden: Bool
     let opened: () -> Void
 
-    private var summary: AgentWork.Summary { AgentWork.summary(work) }
-
     var body: some View {
-        if !hidden, !summary.isQuiet {
+        if !hidden, !AgentWork.unfinished(snapshot.items).isEmpty {
             Button(action: opened) {
                 HStack(spacing: 6) {
                     Image(systemName: "list.bullet")
                     Text(title)
-                        .lineLimit(1)
+                        .lineLimit(2)
                     Spacer(minLength: 0)
                     Image(systemName: "chevron.down")
                         .font(.caption2.weight(.semibold))
@@ -666,9 +664,15 @@ struct AgentWorkBar: View {
     }
 
     private var title: String {
-        summary.waiting > 0
-            ? L10n.format("%lld in progress · %lld waiting on you", summary.underway, summary.waiting)
-            : L10n.format("%lld in progress", summary.underway)
+        guard let counts = snapshot.counts else { return String(localized: "Open tasks") }
+        var parts: [String] = []
+        if counts.waitsOnMe > 0 { parts.append(L10n.format("%lld waiting on you", counts.waitsOnMe)) }
+        if counts.running > 0 { parts.append(L10n.format("%lld in progress", counts.running)) }
+        if counts.blocked > 0 { parts.append(L10n.format("%lld blocked", counts.blocked)) }
+        if counts.queued > 0 { parts.append(L10n.format("%lld queued", counts.queued)) }
+        if counts.waiting > 0 { parts.append(L10n.format("%lld waiting", counts.waiting)) }
+        if counts.unknown > 0 { parts.append(L10n.format("%lld status unknown", counts.unknown)) }
+        return parts.isEmpty ? String(localized: "Open tasks") : parts.joined(separator: " · ")
     }
 }
 
@@ -692,7 +696,7 @@ struct AgentWorkScreen: View {
                                     .font(.caption2.weight(.semibold))
                                     .foregroundStyle(.tint)
                             }
-                            Text(card.state.rawValue)
+                            Text(TaskWords.status(card))
                                 .font(.caption)
                                 .foregroundStyle(.secondary)
                             if let due = card.due {
@@ -705,7 +709,7 @@ struct AgentWorkScreen: View {
                 }
             }
         }
-        .navigationTitle("In progress")
+        .navigationTitle("Open tasks")
         .navigationBarTitleDisplayMode(.inline)
     }
 }

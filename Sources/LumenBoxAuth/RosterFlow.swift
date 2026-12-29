@@ -5,7 +5,7 @@ import LumenBoxTransport
 import Observation
 
 /// An installation's agents and what each is doing (`INV-2697`): `/api/v1/agents` across its
-/// pages, and the work in `doing`, read and cached. With these, the installation's conversations
+/// pages, and the running work, read and cached. With these, the installation's conversations
 /// and what waits in it, the app lays out its roster (`RosterPresentation`). The views read the
 /// state and call the methods; nothing here touches SwiftUI, so the whole flow runs in `swift test`.
 @MainActor
@@ -20,7 +20,7 @@ public final class RosterFlow {
 
     public private(set) var phase: Phase = .idle
     public private(set) var agents: [Agent] = []
-    /// How much work each agent has in `doing` (`GET /work?state=doing`), by agent id.
+    /// How much work each agent has running, by agent id.
     public private(set) var doing: [String: Int] = [:]
     /// The boxes the person holds (`GET /api/v1/boxes`, `INV-2995`), read with the agents and
     /// kept like them: on an organisation, the personal box they are the one member of. `nil`
@@ -30,12 +30,12 @@ public final class RosterFlow {
     /// Their ids; `nil` as `heldBoxes` is. Whether a conversation is with an agent in the
     /// person's own sandbox is said by these (`ConversationAudience`).
     public var heldBoxIds: Set<String>? { heldBoxes.map { Set($0.map(\.id)) } }
-    /// Why the work in `doing` was not read, when the agents were and it was not.
+    /// Why the running work was not read, when the agents were and it was not.
     public private(set) var lastProblem: InstallationProblem?
     /// One agent's work (`GET /work?agentId=`), every state, by agent id: what a conversation stands
     /// on beside its words (`AgentWork`, `INV-2698`) — its bar at the top, the cards of the files
     /// it sent, and the tasks its words name.
-    public private(set) var agentWork: [String: [Work]] = [:]
+    public private(set) var agentWork: [String: WorkPage] = [:]
     /// The agent whose work is read again with the roster: the one whose conversation is on screen.
     private var followed: String?
     /// Which reading of an agent's work stands (`loadWork`), by agent: one asked for by an earlier
@@ -79,7 +79,7 @@ public final class RosterFlow {
 
     public func cachedDoing() -> [String: Int] {
         guard let offline = try? sessionStore.offline() else { return [:] }
-        return (try? offline.value([String: Int].self, table: "roster", key: "doing")) ?? [:]
+        return (try? offline.value([String: Int].self, table: "roster", key: "running")) ?? [:]
     }
 
     /// What boxes were last read, from the encrypted cache.
@@ -90,11 +90,17 @@ public final class RosterFlow {
 
     /// What was last read of one agent's work, from the encrypted cache.
     public func cachedWork(agentId: String) -> [Work] {
-        guard let offline = try? sessionStore.offline() else { return [] }
-        return (try? offline.value([Work].self, table: "roster", key: "work:" + agentId)) ?? []
+        cachedSnapshot(agentId: agentId).items
     }
 
-    /// The agents, then the work in `doing`. With nothing to reach, what was last read shows.
+    private func cachedSnapshot(agentId: String) -> WorkPage {
+        guard let offline = try? sessionStore.offline() else { return WorkPage(items: []) }
+        let key = "work:" + agentId
+        if let page = try? offline.value(WorkPage.self, table: "roster", key: key) { return page }
+        return WorkPage(items: (try? offline.value([Work].self, table: "roster", key: key)) ?? [])
+    }
+
+    /// The agents, then the running work. With nothing to reach, what was last read shows.
     /// The work is the status line's refinement: unreadable, what was read before stands and the
     /// agents still show.
     public func load() async {
@@ -128,15 +134,42 @@ public final class RosterFlow {
         }
         if await readBoxes(over: transport, asked: asked) { return }
         do {
-            let read = try await everyPage(of: transport, list: "/api/v1/work", filter: "state=doing") { page in
+            var target: Int?
+            var found = Set<String>()
+            var needsFilteredCounts = false
+            let read = try await everyPage(of: transport, list: "/api/v1/work", includeCounts: true) { page in
                 let work = try JSONDecoder().decode(WorkPage.self, from: page)
-                return (work.items.map(\.id), work.items, work.nextCursor)
+                let running = work.items.filter { $0.activity == "running" }
+                found.formUnion(running.map(\.id))
+                if let counts = work.counts {
+                    target = counts.running
+                    // Avoid walking a long history when it costs more than filtered counts.
+                    let total = counts.running + counts.queued + counts.waiting + counts.blocked + counts.ended + counts.unknown
+                    needsFilteredCounts = found.count < counts.running && total > pageLimit * min(maxPages, agents.count + 1)
+                }
+                let finished = needsFilteredCounts || found.count == target
+                return (running.map(\.id), running.map(\.agentId), finished ? nil : work.nextCursor)
             }
             guard asked == generation else { return }
             var counted: [String: Int] = [:]
-            for card in read {
-                guard let agentId = card.agentId else { continue }
+            for case let agentId? in read {
                 counted[agentId, default: 0] += 1
+            }
+            if needsFilteredCounts {
+                counted = [:]
+                for agent in agents {
+                    guard asked == generation else { return }
+                    let path = "/api/v1/work?agentId=\(InboxFlow.component(agent.id))&limit=1&includeCounts=true"
+                    let response = try await transport.send(TransportRequest(
+                        method: "GET", path: path, headers: ["accept": "application/json"]
+                    ))
+                    if let problem = InstallationProblem.check(response) { throw problem }
+                    guard let counts = try JSONDecoder().decode(WorkPage.self, from: response.body).counts else {
+                        throw InstallationProblem.unexpected
+                    }
+                    if counts.running > 0 { counted[agent.id] = counts.running }
+                }
+                guard asked == generation else { return }
             }
             doing = counted
             lastProblem = nil
@@ -193,16 +226,19 @@ public final class RosterFlow {
     /// asked for is kept, whichever answers first.
     public func loadWork(agentId: String) async {
         if agentWork[agentId] == nil {
-            agentWork[agentId] = cachedWork(agentId: agentId)
+            agentWork[agentId] = cachedSnapshot(agentId: agentId)
         }
         workGenerations[agentId, default: 0] += 1
         let asked = workGenerations[agentId]
         guard let transport = try? await transportProvider() else { return }
         do {
-            let read = try await everyPage(of: transport, list: "/api/v1/work", filter: "agentId=\(InboxFlow.component(agentId))") { page in
+            var counts: WorkCounts?
+            let items = try await everyPage(of: transport, list: "/api/v1/work", includeCounts: true, filter: "agentId=\(InboxFlow.component(agentId))") { page in
                 let work = try JSONDecoder().decode(WorkPage.self, from: page)
+                counts = counts ?? work.counts
                 return (work.items.map(\.id), work.items, work.nextCursor)
             }
+            let read = WorkPage(items: items, counts: counts)
             guard workGenerations[agentId] == asked else { return }
             agentWork[agentId] = read
             if let offline = try? sessionStore.offline() {
@@ -226,10 +262,11 @@ public final class RosterFlow {
     /// and is not shown as one.
     ///
     /// - Parameters:
-    ///   - filter: what the list is narrowed to, as the query already writes it (`state=doing`).
+    ///   - filter: what the list is narrowed to, as the query already writes it (`agentId=…`).
     private func everyPage<Item>(
         of transport: any APITransport,
         list: String,
+        includeCounts: Bool = false,
         filter: String = "",
         decode: (Data) throws -> (ids: [String], items: [Item], next: String?)
     ) async throws -> [Item] {
@@ -242,9 +279,22 @@ public final class RosterFlow {
             try Task.checkCancellation()
             let narrowed = filter.isEmpty ? "" : filter + "&"
             let path = "\(list)?\(narrowed)limit=\(pageLimit)" + (cursor.map { "&cursor=\(InboxFlow.component($0))" } ?? "")
-            let response = try await transport.send(TransportRequest(method: "GET", path: path, headers: ["accept": "application/json"]))
-            if let problem = InstallationProblem.check(response) { throw problem }
-            let page = try decode(response.body)
+            func get(_ path: String) async throws -> Data {
+                let response = try await transport.send(TransportRequest(method: "GET", path: path, headers: ["accept": "application/json"]))
+                if let problem = InstallationProblem.check(response) { throw problem }
+                return response.body
+            }
+            let data: Data
+            if includeCounts && cursor == nil {
+                do {
+                    data = try await get(path + "&includeCounts=true")
+                } catch InstallationProblem.refused("api-param-unknown", _, 400) {
+                    data = try await get(path)
+                }
+            } else {
+                data = try await get(path)
+            }
+            let page = try decode(data)
             for (id, item) in zip(page.ids, page.items) where seen.insert(id).inserted {
                 loaded.append(item)
             }
@@ -273,6 +323,6 @@ public final class RosterFlow {
     private func remember() {
         guard let offline = try? sessionStore.offline() else { return }
         try? offline.put(agents, table: "roster", key: "agents")
-        try? offline.put(doing, table: "roster", key: "doing")
+        try? offline.put(doing, table: "roster", key: "running")
     }
 }

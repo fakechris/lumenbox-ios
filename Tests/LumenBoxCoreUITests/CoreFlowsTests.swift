@@ -9,6 +9,23 @@ final class CoreFlowsTests: XCTestCase {
         continueAfterFailure = false
     }
 
+    func testBlockedWorkIsNotInProgress() {
+        let app = launch("blocked", chinese: true)
+        element("roster.agent.studio-agent", in: app).tap()
+        let bar = element("conversation.work", in: app)
+        XCTAssertTrue(bar.waitForExistence(timeout: 10))
+        XCTAssertTrue(bar.label.contains("受阻 2"))
+        XCTAssertTrue(bar.label.contains("等你 1"))
+        XCTAssertFalse(bar.label.contains("进行中"))
+        XCTAssertTrue(app.staticTexts["周报还缺一份数据，需要等周五的统计吗？"].waitForExistence(timeout: 5))
+        capture("blocked-summary")
+        bar.tap()
+        XCTAssertTrue(app.navigationBars["未结束的任务"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.buttons.containing(NSPredicate(format: "label CONTAINS %@", "卡住了")).firstMatch.exists)
+        XCTAssertTrue(app.buttons.containing(NSPredicate(format: "label CONTAINS %@", "等待回答")).firstMatch.exists)
+        capture("blocked-tasks")
+    }
+
     func testCardFormAndApproval() {
         let app = launch("cards")
         element("roster.agent.studio-agent", in: app).tap()

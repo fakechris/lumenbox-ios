@@ -99,7 +99,7 @@ extension CardComponent {
         let label = string(node.kind == "FilePreview" ? "title" : "text")
         if let work = surroundings.work.first(where: { $0.id == target }), let url = AgentWork.address(of: work.id) {
             Link(label.isEmpty ? work.title : label, destination: url)
-            if node.kind == "TaskProgress" { Text(work.stage ?? work.state.rawValue).font(.caption) }
+            if node.kind == "TaskProgress" { Text(TaskWords.status(work)).font(.caption) }
         } else if node.kind == "Link", let url = URL(string: target), ["https", "http"].contains(url.scheme?.lowercased()), url.host != nil {
             Link(label.isEmpty ? target : label, destination: url)
         } else if let file = attachments.first(where: { $0.id == target || $0.name == target }), file.unavailable != true {
