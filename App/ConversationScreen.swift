@@ -576,6 +576,11 @@ struct ConversationScreen: View {
         let id: String
         let item: ConversationTimelineItem
 
+        var messageID: String? {
+            if case .message = item { return id }
+            return nil
+        }
+
         var tail: Tail {
             if case .message(let message) = item {
                 return Tail(id: id, text: message.text, attachments: message.attachments)
@@ -671,6 +676,9 @@ struct ConversationScreen: View {
         }
         .coordinateSpace(.named(Self.timelineSpace))
         .onChange(of: flow.messages.last?.id) { _, _ in feelNewQuestions() }
+        .onChange(of: visible.compactMap(\.messageID)) { old, new in
+            anchor.recordAppendedMessages(from: old, to: new)
+        }
         .onChange(of: visible.last?.tail) { _, _ in follow(proxy) }
         .onChange(of: flow.pending.map(\.id)) { old, new in
             // One's own words just queued bring the person back to the bottom; one that the server
@@ -775,7 +783,15 @@ struct ConversationScreen: View {
             .buttonStyle(.plain)
             .transition(.opacity.combined(with: .move(edge: .bottom)))
             .accessibilityLabel("Back to bottom")
-            .accessibilityValue(Text(anchor.unreadUpdateCount.formatted()))
+            .accessibilityValue(unreadDescription)
+        }
+    }
+
+    private var unreadDescription: Text {
+        switch anchor.unreadUpdateCount {
+        case 0: Text("")
+        case 1: Text("1 new message")
+        default: Text(L10n.format("%lld new messages", anchor.unreadUpdateCount))
         }
     }
 
@@ -788,13 +804,12 @@ struct ConversationScreen: View {
         )
     }
 
-    /// New words follow the person only when they are at the bottom; up in earlier words, what is
-    /// new is counted for the capsule instead, and the scroll is never taken from them.
+    /// Text can grow without a new message arriving.
     private func follow(_ proxy: ScrollViewProxy) {
-        if anchor.recordIncomingUpdate() {
+        if anchor.shouldFollow {
             // Let List lay out the new tail before resolving the sentinel.
             DispatchQueue.main.async {
-                if anchor.isPinnedToBottom { proxy.scrollTo("bottom", anchor: .bottom) }
+                if anchor.shouldFollow { proxy.scrollTo("bottom", anchor: .bottom) }
             }
         }
     }

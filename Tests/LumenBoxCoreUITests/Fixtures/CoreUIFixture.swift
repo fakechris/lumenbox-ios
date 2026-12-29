@@ -563,6 +563,7 @@ private actor AnswerReplay: ServerEventStream {
     private var text = ""
     private var closed = false
     private var ended = false
+    private var pausedForDrag = false
     private var tools = ["Research", "Compare"]
     private(set) var saved: [Message] = []
 
@@ -574,6 +575,11 @@ private actor AnswerReplay: ServerEventStream {
         }
         if text.count >= 5000 && saved.isEmpty { return try save() }
         if !remaining.isEmpty {
+            // Give XCTest a stable hit target even when its polling interval exceeds a section.
+            if !pausedForDrag, text.contains("## 第8节 部署说明\n\n流式回答需要保持阅读位置") {
+                pausedForDrag = true
+                try await Task.sleep(for: .seconds(2))
+            }
             try await Task.sleep(for: .milliseconds(36))
             let delta = String(remaining.prefix(32))
             remaining.removeFirst(delta.count)

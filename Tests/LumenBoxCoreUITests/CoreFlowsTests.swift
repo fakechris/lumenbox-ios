@@ -145,7 +145,7 @@ final class CoreFlowsTests: XCTestCase {
         XCTAssertTrue(source.wait(for: \.isHittable, toEqual: true, timeout: 10))
         let latest = app.buttons["Back to bottom"]
         XCTAssertTrue(latest.waitForExistence(timeout: 5))
-        let count = try XCTUnwrap(latest.value as? String)
+        XCTAssertTrue((latest.value as? String ?? "").isEmpty)
         capture("middle-before")
         let position = source.frame.minY
         source.press(forDuration: 1)
@@ -157,7 +157,7 @@ final class CoreFlowsTests: XCTestCase {
         XCTAssertTrue(app.staticTexts["Plan A takes two days."].waitForExistence(timeout: 10))
         app.buttons["Back to chat"].tap()
         XCTAssertTrue(latest.wait(for: \.isHittable, toEqual: true, timeout: 5))
-        XCTAssertNotEqual(latest.value as? String, count)
+        XCTAssertEqual(latest.value as? String, "1 new message")
         XCTAssertTrue(source.isHittable)
         XCTAssertEqual(source.frame.minY, position, accuracy: 3)
         XCTAssertEqual(input.value as? String, "Continue here")
@@ -288,9 +288,7 @@ final class CoreFlowsTests: XCTestCase {
         XCTAssertTrue(reply.wait(for: \.isHittable, toEqual: true, timeout: 10))
         let latest = app.buttons["Back to bottom"]
         XCTAssertTrue(latest.waitForExistence(timeout: 5))
-        let count = try XCTUnwrap(latest.value as? String)
-        let updated = XCTNSPredicateExpectation(predicate: NSPredicate(format: "value != %@", count), object: latest)
-        XCTAssertEqual(XCTWaiter.wait(for: [updated], timeout: 5), .completed)
+        XCTAssertTrue((latest.value as? String ?? "").isEmpty)
         XCTAssertTrue(reply.wait(for: \.isHittable, toEqual: true, timeout: 10))
         capture("ten-turns-back")
         let position = reply.frame.minY
@@ -301,6 +299,7 @@ final class CoreFlowsTests: XCTestCase {
         app.buttons["Cancel"].tap()
         XCTAssertTrue(reply.wait(for: \.isHittable, toEqual: true, timeout: 10))
         XCTAssertEqual(reply.frame.minY, position, accuracy: 2)
+        XCTAssertTrue((latest.value as? String ?? "").isEmpty)
         app.swipeDown()
         app.buttons["Load earlier messages"].tap()
         history.tap()
@@ -549,9 +548,11 @@ final class CoreFlowsTests: XCTestCase {
                     withVelocity: .slow, thenHoldForDuration: 0.3)
         let latest = app.buttons["Back to bottom"]
         XCTAssertTrue(latest.waitForExistence(timeout: 5))
+        XCTAssertTrue((latest.value as? String ?? "").isEmpty)
         let position = section.frame.minY
         XCTAssertTrue(app.buttons["Stop"].waitForNonExistence(timeout: 30))
         XCTAssertTrue(latest.exists)
+        XCTAssertTrue((latest.value as? String ?? "").isEmpty)
         XCTAssertEqual(section.frame.minY, position, accuracy: 2)
         latest.tap()
         XCTAssertTrue(app.staticTexts["第20节 部署说明"].wait(for: \.isHittable, toEqual: true, timeout: 5))

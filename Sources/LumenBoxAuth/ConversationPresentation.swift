@@ -375,7 +375,7 @@ public enum ConversationTimeline {
 
 /// Tracks whether the user is reading at the bottom of the conversation or scrolled up through
 /// earlier messages (`INV-2281`). Incoming updates never hijack scroll while scrolled up; instead
-/// they increment `unreadUpdateCount` for the floating "Jump to bottom" capsule.
+/// only newly appended messages increment the floating "Jump to bottom" count.
 @MainActor
 @Observable
 public final class ConversationScrollAnchor {
@@ -398,6 +398,7 @@ public final class ConversationScrollAnchor {
     }
 
     public var showsJumpToBottom: Bool { !isPinnedToBottom }
+    public var shouldFollow: Bool { isPinnedToBottom && !previewing }
 
     public init() {}
 
@@ -414,12 +415,24 @@ public final class ConversationScrollAnchor {
         unreadUpdateCount = 0
     }
 
-    /// Records new messages or streaming deltas. Returns `true` only when the view is already
+    /// Stable message identities exclude tool rows and survive the live-to-saved handoff.
+    /// Ignore older pages inserted above the last known message.
+    public func recordAppendedMessages(from old: [String], to new: [String]) {
+        guard !shouldFollow, !new.isEmpty else { return }
+        if let last = old.last {
+            guard let index = new.lastIndex(of: last) else { return }
+            unreadUpdateCount += new.count - index - 1
+        } else {
+            unreadUpdateCount += new.count
+        }
+    }
+
+    /// Records new messages. Returns `true` only when the view is already
     /// anchored at the bottom and may smoothly follow; returns `false` when the user is reading
     /// history so scroll position is never hijacked.
     @discardableResult
     public func recordIncomingUpdate(count: Int = 1) -> Bool {
-        if isPinnedToBottom && !previewing {
+        if shouldFollow {
             return true
         }
         unreadUpdateCount += max(1, count)

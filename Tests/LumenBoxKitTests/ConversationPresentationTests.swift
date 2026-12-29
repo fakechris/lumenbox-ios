@@ -443,6 +443,27 @@ struct ConversationTimelineTests {
 @Suite("The scroll anchor", .timeLimit(.minutes(1)))
 @MainActor
 struct ConversationScrollAnchorTests {
+    @Test("Only additional messages count, not deltas, saved aliases or older history")
+    func countsMessages() {
+        let anchor = ConversationScrollAnchor()
+        let current = ["question", "answer"]
+        anchor.userScrolledAwayFromBottom()
+        for _ in 0..<220 {
+            anchor.recordAppendedMessages(from: current, to: current)
+        }
+        anchor.recordAppendedMessages(from: current, to: ["older"] + current)
+        #expect(anchor.unreadUpdateCount == 0)
+        #expect(!anchor.shouldFollow)
+        let next = current + ["next"]
+        anchor.recordAppendedMessages(from: current, to: next)
+        anchor.recordAppendedMessages(from: next, to: next)
+        #expect(anchor.unreadUpdateCount == 1)
+        anchor.recordAppendedMessages(from: next, to: next + ["a", "b"])
+        #expect(anchor.unreadUpdateCount == 3)
+        anchor.jumpToBottom()
+        #expect(anchor.shouldFollow && anchor.unreadUpdateCount == 0)
+    }
+
     @Test("A search jump pauses following before the next layout callback")
     func searchJumpPausesFollowing() {
         for direction in [-1, 1] {
