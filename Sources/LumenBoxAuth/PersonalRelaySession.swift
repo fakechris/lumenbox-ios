@@ -594,6 +594,10 @@ public actor PersonalRelaySession {
         do {
             session = try await connector.connect(
                 endpoint,
+                startRelay: { [weak self] start in
+                    guard let self else { throw SessionError.connectSuperseded }
+                    try await self.startRelayDial(for: installation, opening: opening, start: start)
+                },
                 onHostSleeping: { [weak self] notice in
                     Task { await self?.macWentToSleep(notice, from: opening) }
                 },
@@ -632,8 +636,7 @@ public actor PersonalRelaySession {
                 throw SessionError.notPaired
             }
             guard connecting == opening else { throw SessionError.connectSuperseded }
-            if session.path == .relay,
-               store.connection(byId: connectionId)?.serverOriginOrRelayURL != endpoint.relayURL?.absoluteString {
+            if session.path == .relay, !relayConfigurationMatches(installation) {
                 throw SessionError.connectSuperseded
             }
             previous = relay
@@ -667,6 +670,22 @@ public actor PersonalRelaySession {
             await previous.close()
         }
         return session
+    }
+
+    private func startRelayDial(
+        for installation: InstallationConnection, opening: UUID, start: @Sendable () -> Void
+    ) throws {
+        try Task.checkCancellation()
+        guard connecting == opening, relayConfigurationMatches(installation) else {
+            throw SessionError.connectSuperseded
+        }
+        start()
+    }
+
+    private func relayConfigurationMatches(_ expected: InstallationConnection) -> Bool {
+        guard let current = store.connection(byId: connectionId) else { return false }
+        return current.installationSessionID == expected.installationSessionID
+            && current.serverOriginOrRelayURL == expected.serverOriginOrRelayURL
     }
 
     /// Closes the session, if one is open. The pairing and its credential stay.

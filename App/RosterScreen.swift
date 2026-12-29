@@ -812,11 +812,10 @@ struct RosterNeedsYouBox: View {
                     .foregroundStyle(.secondary)
             }
         } header: {
-            // A page still behind what was read: the count is at least this, and says so.
             if !box.isWaiting && !box.isConfirmedEmpty {
                 Text("Needs you")
             } else {
-                Text(box.isWhole && box.unreachable.isEmpty
+                Text(box.isCountConfirmed
                     ? L10n.format("Needs you · %lld", box.count)
                     : L10n.format("Needs you · %lld+", box.count))
             }

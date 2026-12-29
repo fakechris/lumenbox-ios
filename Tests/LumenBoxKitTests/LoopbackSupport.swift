@@ -410,6 +410,7 @@ actor LoopbackRelayHost {
     }
 
     private(set) var pairAttempts = 0
+    private(set) var relayConnections = 0
     private var pairHold: (reached: Gate, release: Gate)?
     private var sessionHold: (reached: Gate, release: Gate)?
 
@@ -508,6 +509,7 @@ actor LoopbackRelayHost {
 
     private func acceptLoop(_ server: LoopbackWebSocketServer, channel: Channel) async {
         while let socket = await server.accept() {
+            if channel == .relay { relayConnections += 1 }
             sockets.append(socket)
             Task { await self.serve(socket, channel: channel) }
         }
