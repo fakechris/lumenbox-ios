@@ -252,7 +252,7 @@ struct ContractPackageTests {
         "AgentResumeRequest": { try encodedJSON(AgentResumeRequest()) },
         "ForkCancel": { try encodedJSON(ForkCancel(reason: "Stop")) },
         "MessageSelection": { try encodedJSON(MessageExport.Selection(messageIds: ["m_123"])) },
-        "StartSidechat": { try encodedJSON(StartSidechat(sidePoint: "m_123", text: "Hello")) },
+        "StartSidechat": { try encodedJSON(StartSidechat(sidePoint: "0123456789abcdef0123456789abcdef", text: "Hello")) },
         "StartConversation": { try encodedJSON(StartConversation(clientMessageId: "message_123", agentId: "agent_1", text: "Hello")) },
         "RoutineUpdate": { try encodedJSON(RoutineUpdate(enabled: true)) },
         "InboxReplyDecision": { try encodedJSON(InboxReplyDecision(action: "discard", recoveryToken: "example")) },

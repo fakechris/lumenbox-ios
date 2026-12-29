@@ -134,16 +134,42 @@ public final class RosterFlow {
         }
         if await readBoxes(over: transport, asked: asked) { return }
         do {
-            // No grouped counts endpoint: keep one paged read, not one request per agent.
-            let read = try await everyPage(of: transport, list: "/api/v1/work") { page in
+            var target: Int?
+            var found = Set<String>()
+            var needsFilteredCounts = false
+            let read = try await everyPage(of: transport, list: "/api/v1/work", includeCounts: true) { page in
                 let work = try JSONDecoder().decode(WorkPage.self, from: page)
                 let running = work.items.filter { $0.activity == "running" }
-                return (running.map(\.id), running.map(\.agentId), work.nextCursor)
+                found.formUnion(running.map(\.id))
+                if let counts = work.counts {
+                    target = counts.running
+                    // Avoid walking a long history when it costs more than filtered counts.
+                    let total = counts.running + counts.queued + counts.waiting + counts.blocked + counts.ended + counts.unknown
+                    needsFilteredCounts = found.count < counts.running && total > pageLimit * min(maxPages, agents.count + 1)
+                }
+                let finished = needsFilteredCounts || found.count == target
+                return (running.map(\.id), running.map(\.agentId), finished ? nil : work.nextCursor)
             }
             guard asked == generation else { return }
             var counted: [String: Int] = [:]
             for case let agentId? in read {
                 counted[agentId, default: 0] += 1
+            }
+            if needsFilteredCounts {
+                counted = [:]
+                for agent in agents {
+                    guard asked == generation else { return }
+                    let path = "/api/v1/work?agentId=\(InboxFlow.component(agent.id))&limit=1&includeCounts=true"
+                    let response = try await transport.send(TransportRequest(
+                        method: "GET", path: path, headers: ["accept": "application/json"]
+                    ))
+                    if let problem = InstallationProblem.check(response) { throw problem }
+                    guard let counts = try JSONDecoder().decode(WorkPage.self, from: response.body).counts else {
+                        throw InstallationProblem.unexpected
+                    }
+                    if counts.running > 0 { counted[agent.id] = counts.running }
+                }
+                guard asked == generation else { return }
             }
             doing = counted
             lastProblem = nil

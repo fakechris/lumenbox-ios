@@ -27,6 +27,7 @@ struct RosterTests {
         var inboxPages: [(items: [InboxItem], next: String?)] = []
         var agentsStatus = 200
         var workStatus = 200
+        var counts: WorkCounts?
         var down = false
 
         func send(_ request: TransportRequest) async throws -> TransportResponse {
@@ -38,8 +39,11 @@ struct RosterTests {
             let status: Int
             if path.hasPrefix("/api/v1/agents") {
                 (page, status) = Self.paged(agents, cursor: cursor, status: agentsStatus) { AgentPage(items: $0, nextCursor: $1) }
+            } else if path.hasPrefix("/api/v1/work?agentId="), let counts {
+                page = WorkPage(items: [], counts: counts)
+                status = 200
             } else if path.hasPrefix("/api/v1/work?limit=") {
-                (page, status) = Self.paged(doing, cursor: cursor, status: workStatus) { WorkPage(items: $0, nextCursor: $1) }
+                (page, status) = Self.paged(doing, cursor: cursor, status: workStatus) { WorkPage(items: $0, nextCursor: $1, counts: self.counts) }
             } else if path.hasPrefix("/api/v1/conversations?") {
                 page = ConversationPage(items: conversations)
                 status = 200
@@ -389,6 +393,21 @@ struct RosterTests {
 
     // MARK: - Reading the agents and the work
 
+    @Test("A long ended history cannot hide running work beyond the roster page cap")
+    func longWorkHistory() async throws {
+        let world = try makeWorld()
+        defer { remove(world) }
+        world.server.agents = [([agent("a-1")], next: nil)]
+        world.server.doing = [([card("old", agent: "a-1", activity: "ended")], next: "older")]
+        world.server.counts = try JSONDecoder().decode(WorkCounts.self, from: Data(
+            #"{"running":1,"queued":0,"waiting":0,"blocked":0,"ended":12000,"unknown":0,"waitsOnMe":0}"#.utf8
+        ))
+        let flow = makeRoster(world, pageLimit: 1, maxPages: 1)
+        await flow.load()
+        #expect(flow.doing == ["a-1": 1])
+        #expect(world.server.workReads.last == "/api/v1/work?agentId=a-1&limit=1&includeCounts=true")
+    }
+
     @Test("The agents across their pages, each once, and the running activity counted per agent; both kept for next time")
     func readingTheRoster() async throws {
         let world = try makeWorld()
@@ -410,7 +429,7 @@ struct RosterTests {
         #expect(flow.lastProblem == nil)
         #expect(world.server.agentReads == ["/api/v1/agents?limit=2", "/api/v1/agents?limit=2&cursor=agents-2"])
         #expect(world.server.workReads == [
-            "/api/v1/work?limit=2",
+            "/api/v1/work?limit=2&includeCounts=true",
             "/api/v1/work?limit=2&cursor=work-2",
         ], "one list for every agent, not one reading per agent")
 
