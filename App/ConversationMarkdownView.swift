@@ -24,6 +24,7 @@ struct ConversationMarkdownView: View {
     /// The agent's work: a task the words name by its id is a link to its page (`AgentWork`).
     var work: [Work] = []
     var attachments: [MessageAttachment] = []
+    var earlierDeliveries: [MessageAttachment] = []
     var openFile: (MessageAttachment) -> Void = { _ in }
     @Environment(\.openURL) private var openURL
     @State private var missingFile = false
@@ -38,7 +39,8 @@ struct ConversationMarkdownView: View {
             if url.scheme == nil {
                 if let host = url.host, !host.isEmpty, let web = URL(string: "https:" + url.absoluteString) {
                     openURL(web)
-                } else if let file = MarkdownBlockParser.attachment(for: url, in: attachments) {
+                } else if let file = MarkdownBlockParser.attachment(for: url, in: attachments,
+                                                                    earlierDeliveries: earlierDeliveries) {
                     openFile(file)
                 } else {
                     missingFile = true
@@ -161,10 +163,7 @@ private struct MarkdownBlockView: View, Equatable {
     /// Inline marks only — bold, links, inline code — as the agent wrote them; what cannot be read
     /// is shown as it is.
     private static func attributed(_ prose: String) -> AttributedString {
-        let options = AttributedString.MarkdownParsingOptions(interpretedSyntax: .inlineOnlyPreservingWhitespace)
-        guard var words = try? AttributedString(markdown: prose, options: options) else {
-            return AttributedString(prose)
-        }
+        var words = MarkdownBlockParser.inline(prose)
         // Some scripts have no italic face in the system font.
         for run in words.runs where run.inlinePresentationIntent?.contains(.emphasized) == true && run.link == nil {
             words[run.range].foregroundColor = Color.secondary

@@ -86,14 +86,16 @@ actor CoreUITransport: StreamingTransport {
 
     ---
 
-    详见[公开资料](https://example.org/details/overview)与**要点**。
+    **检查范围：**源码分别固定在 Noop 和 Noob。
 
-    [下载 示例报告](/home/box/work/chats/fork/demo/outbox/示例报告.md)
+    结论不变：**Noop 更强调多角色团队。**本次只做了静态核查。
+
+    [下载《Noop 与 Noob 对比研究》](/home/box/work/chats/fork/demo/outbox/对比研究.md)
 
     *以上仅为测试资料。*
     """
     private static let isReport = ["report", "report-long"].contains(CoreUIFixture.mode ?? "")
-    private static let attachmentName = isReport ? "示例报告.md" : "Session notes.txt"
+    private static let attachmentName = isReport ? "对比研究.md" : "Session notes.txt"
     private static let attachmentType = isReport ? "text/markdown" : "text/plain"
     private static let attachmentBytes: Data = {
         guard isReport else { return Data("These are the message attachment bytes.".utf8) }
@@ -373,6 +375,16 @@ actor CoreUITransport: StreamingTransport {
                 ]))
             }
             if Self.isReport {
+                if CoreUIFixture.mode == "report" {
+                    let copy = try JSONDecoder().decode(MessageAttachment.self, from: Data(
+                        #"{"id":"studio-attachment","name":"对比研究.md","unavailable":true,"deliverableId":"studio-deliverable"}"#.utf8
+                    ))
+                    return try json(MessagePage(items: [
+                        Message(id: "request", conversationId: conversation.id, kind: .known(.person), text: "请整理对比研究。"),
+                        Message(id: "delivery", conversationId: conversation.id, kind: .known(.agent), attachments: [copy]),
+                        Message(id: "report", conversationId: conversation.id, kind: .known(.agent), text: Self.report)
+                    ]))
+                }
                 return try json(MessagePage(items: [
                     Message(id: "report", conversationId: conversation.id, kind: .known(.agent),
                             text: Self.report, attachments: [attachment])
@@ -461,14 +473,15 @@ actor CoreUITransport: StreamingTransport {
         case ("GET", Self.root + "/work/studio-task/history"):
             return try json(WorkChangePage(items: []))
         case ("GET", Self.root + "/deliverables/studio-deliverable"):
+            let bytes = Self.isReport ? Self.attachmentBytes : Self.deliverableBytes
             return try json(Deliverable(
-                id: "studio-deliverable", workId: "studio-task", name: "Release brief.txt",
-                mimeType: "text/plain", sizeBytes: Int64(Self.deliverableBytes.count),
-                sha256: digest(Self.deliverableBytes), at: Self.timestamp, url: Self.deliverableContent,
+                id: "studio-deliverable", workId: "studio-task", name: Self.isReport ? Self.attachmentName : "Release brief.txt",
+                mimeType: Self.isReport ? Self.attachmentType : "text/plain", sizeBytes: Int64(bytes.count),
+                sha256: digest(bytes), at: Self.timestamp, url: Self.deliverableContent,
                 urlExpiresAt: Self.timestamp
             ))
         case ("GET", Self.root + "/deliverables/studio-deliverable/content") where request.path == Self.deliverableContent:
-            return TransportResponse(statusCode: 200, body: Self.deliverableBytes)
+            return TransportResponse(statusCode: 200, body: Self.isReport ? Self.attachmentBytes : Self.deliverableBytes)
         default:
             return TransportResponse(statusCode: 404)
         }
@@ -579,8 +592,10 @@ private actor AnswerReplay: ServerEventStream {
             if !pausedForDrag, text.contains("## 第8节 部署说明\n\n流式回答需要保持阅读位置") {
                 pausedForDrag = true
                 try await Task.sleep(for: .seconds(2))
+                guard !closed else { return nil }
             }
             try await Task.sleep(for: .milliseconds(36))
+            guard !closed else { return nil }
             let delta = String(remaining.prefix(32))
             remaining.removeFirst(delta.count)
             text += delta
@@ -588,11 +603,13 @@ private actor AnswerReplay: ServerEventStream {
         }
         if !ended {
             try await Task.sleep(for: .milliseconds(600))
+            guard !closed else { return nil }
             ended = true
             return try event("turn", ConversationEvent(kind: .known(.turn), turn: StreamTurn(state: .known(.ended))))
         }
         if saved.first?.text != text {
             try await Task.sleep(for: .milliseconds(600))
+            guard !closed else { return nil }
             return try save()
         }
         while !closed { try await Task.sleep(for: .seconds(1)) }

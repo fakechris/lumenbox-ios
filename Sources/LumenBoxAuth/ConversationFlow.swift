@@ -97,12 +97,18 @@ public final class ConversationFlow {
     public private(set) var savedRowIDs: [String: String] = [:]
     private var liveBaseline = Set<String>()
     private var earlyAnswerID: String?
+    /// A checkpoint may still be incomplete several turns later. Keep its replacement
+    /// at the checkpoint's own position, independent of whichever turn is now live.
+    private var checkpointReplacements: [String: Message] = [:]
 
     /// Keep the durable copy in messages (and the offline cache), but do not draw
     /// both a server checkpoint and the longer stream that already contains it.
     public var displayedMessages: [Message] {
-        guard let earlyAnswerID, !displayedLive.text.isEmpty || standInBaselineIds != nil else { return messages }
-        return messages.filter { $0.id != earlyAnswerID }
+        guard earlyAnswerID != nil || !checkpointReplacements.isEmpty else { return messages }
+        return messages.compactMap { message in
+            if message.id == earlyAnswerID, !displayedLive.text.isEmpty { return nil }
+            return checkpointReplacements[message.id] ?? message
+        }
     }
 
     public private(set) var phase: Phase = .idle
@@ -672,22 +678,23 @@ public final class ConversationFlow {
     private func merge(_ page: MessagePage, preserveExistingCursor: Bool) {
         let fetched = page.items
         let fetchedIds = Set(fetched.map(\.id))
+        for saved in fetched {
+            guard let temporary = checkpointReplacements[saved.id] else { continue }
+            let text = temporary.text ?? ""
+            if saved.text != text, text.hasPrefix(saved.text ?? "") { continue }
+            savedRowIDs[saved.id] = temporary.id
+            checkpointReplacements[saved.id] = nil
+        }
         if !live.text.isEmpty, let answer = fetched.last(where: {
-            $0.kind == .known(.agent) && $0.aside != true && !liveBaseline.contains($0.id)
+            $0.isAgentAnswer && !liveBaseline.contains($0.id)
         }), let text = answer.text, !text.isEmpty {
             earlyAnswerID = live.text.hasPrefix(text) ? answer.id : nil
         }
-        if let baseline = standInBaselineIds {
-            if let saved = fetched.last(where: { $0.kind == .known(.agent) && $0.aside != true && !baseline.contains($0.id) }),
-               let temporary = messages.last(where: { $0.id.hasPrefix(Self.standInPrefix) }) {
-                let partial = saved.id == earlyAnswerID && saved.text != temporary.text &&
-                    (temporary.text ?? "").hasPrefix(saved.text ?? "")
-                if !partial {
-                    savedRowIDs[saved.id] = temporary.id
-                    standInBaselineIds = nil
-                    earlyAnswerID = nil
-                }
-            }
+        if let baseline = standInBaselineIds,
+           let saved = fetched.last(where: { $0.isAgentAnswer && !baseline.contains($0.id) && $0.id != earlyAnswerID }),
+           let temporary = messages.last(where: { $0.id.hasPrefix(Self.standInPrefix) }) {
+            savedRowIDs[saved.id] = temporary.id
+            standInBaselineIds = nil
         }
         let standIns = standInBaselineIds != nil ? messages.filter { $0.id.hasPrefix(Self.standInPrefix) } : []
         let older = messages.filter { !$0.id.hasPrefix(Self.standInPrefix) && !fetchedIds.contains($0.id) }
@@ -704,7 +711,7 @@ public final class ConversationFlow {
             fetchedIds.contains(echo.id) || fetched.contains { ($0.sentIds ?? []).contains(echo.id) }
         }
         if !incompleteStandIns.isEmpty {
-            incompleteStandIns.formIntersection(Set(messages.map(\.id)))
+            incompleteStandIns.formIntersection(Set(displayedMessages.map(\.id)))
         }
         remember()
         if !pending.isEmpty, let offline = try? sessionStore.offline() {
@@ -723,6 +730,8 @@ public final class ConversationFlow {
             rejectedSendResults[id] = .accessRemoved
         }
         messages = []
+        checkpointReplacements = [:]
+        savedRowIDs = [:]
         sourceCursors.removeAll()
         echoes = []
         pending = []
@@ -1084,8 +1093,6 @@ public final class ConversationFlow {
         let shown = live
         live = Live()
         if !shown.text.isEmpty || !shown.steps.isEmpty {
-            standInBaselineIds = Set(messages.filter { !$0.id.hasPrefix(Self.standInPrefix) }.map(\.id))
-            if let earlyAnswerID { standInBaselineIds?.remove(earlyAnswerID) }
             let standIn = Message(
                 id: liveRowID,
                 conversationId: conversationId,
@@ -1094,7 +1101,13 @@ public final class ConversationFlow {
                 text: shown.text,
                 steps: shown.steps.isEmpty ? nil : shown.steps.map(\.phrase)
             )
-            messages.append(standIn)
+            if let earlyAnswerID {
+                checkpointReplacements[earlyAnswerID] = standIn
+                self.earlyAnswerID = nil
+            } else {
+                standInBaselineIds = Set(messages.filter { !$0.id.hasPrefix(Self.standInPrefix) }.map(\.id))
+                messages.append(standIn)
+            }
             liveRowID = Self.standInPrefix + UUID().uuidString
             if shown.missedWords, !shown.text.isEmpty {
                 incompleteStandIns.insert(standIn.id)

@@ -123,6 +123,7 @@ struct ConversationScreen: View {
     @State private var voice = VoiceMemo()
     /// Where the person is reading: at the bottom, or up in earlier words (`INV-2281`).
     @State private var anchor = ConversationScrollAnchor()
+    @State private var legacyScroll = LegacyScrollObserver()
     /// The honest working indicator (`INV-2281`).
     @State private var working = HonestWorkingStateMachine()
     @State private var collapsedTurns: Set<String> = []
@@ -582,10 +583,12 @@ struct ConversationScreen: View {
         }
 
         var tail: Tail {
-            if case .message(let message) = item {
+            switch item {
+            case .message(let message):
                 return Tail(id: id, text: message.text, attachments: message.attachments)
+            case .processGroup(let group):
+                return Tail(id: id, entries: group.entries)
             }
-            return Tail(id: id)
         }
     }
 
@@ -593,6 +596,7 @@ struct ConversationScreen: View {
         let id: String
         var text: String?
         var attachments: [MessageAttachment]?
+        var entries: [ProcessEntry]?
     }
 
     private func rowID(_ id: String) -> String {
@@ -631,6 +635,7 @@ struct ConversationScreen: View {
                 case .message(let message):
                     MessageView(
                         message: message, flow: flow, surroundings: surroundings,
+                        earlierDeliveries: turns.earlierDeliveries[message.id] ?? [],
                         installation: connection?.kind ?? .organisation
                     )
                         .modifier(SidechatMenu(message: message, enabled: sidechatSupported && mainChat && message.id != flow.liveRowID,
@@ -672,8 +677,14 @@ struct ConversationScreen: View {
                 )
             }
             .frame(height: 1)
+            .background {
+                if #unavailable(iOS 18) {
+                    LegacyScrollProbe(observer: legacyScroll, anchor: anchor)
+                }
+            }
             .id("bottom")
         }
+        .accessibilityIdentifier("conversation.timeline." + (visible.last?.item.id ?? "empty"))
         .coordinateSpace(.named(Self.timelineSpace))
         .onChange(of: flow.messages.last?.id) { _, _ in feelNewQuestions() }
         .onChange(of: visible.compactMap(\.messageID)) { old, new in
@@ -720,6 +731,50 @@ struct ConversationScreen: View {
         }
         .buttonStyle(.borderless)
         .accessibilityIdentifier("conversation.turn." + turn)
+    }
+
+    /// The sentinel can disappear because the answer grew, or because VoiceOver, a status-bar
+    /// tap or a gesture scrolled the list. On iOS 17 observe the offset independently of it.
+    @MainActor
+    private final class LegacyScrollObserver {
+        private var observation: NSKeyValueObservation?
+        private weak var list: UIScrollView?
+
+        func attach(to view: UIView, anchor: ConversationScrollAnchor) {
+            var parent = view.superview
+            while let candidate = parent, !(candidate is UIScrollView) { parent = candidate.superview }
+            guard let scroll = parent as? UIScrollView, scroll !== list else { return }
+            list = scroll
+            observation = scroll.observe(\.contentOffset, options: [.old, .new]) { scroll, change in
+                guard let old = change.oldValue, let new = change.newValue, new.y < old.y else { return }
+                MainActor.assumeIsolated {
+                    if new.y + scroll.bounds.height + 24 < scroll.contentSize.height + scroll.adjustedContentInset.bottom {
+                        anchor.userScrolledAwayFromBottom()
+                    }
+                }
+            }
+        }
+    }
+
+    private struct LegacyScrollProbe: UIViewRepresentable {
+        let observer: LegacyScrollObserver
+        let anchor: ConversationScrollAnchor
+
+        final class Probe: UIView {
+            var attach: ((UIView) -> Void)?
+            override func didMoveToWindow() {
+                super.didMoveToWindow()
+                if window != nil { attach?(self) }
+            }
+        }
+
+        func makeUIView(context: Context) -> Probe {
+            let view = Probe()
+            view.attach = { observer.attach(to: $0, anchor: anchor) }
+            return view
+        }
+
+        func updateUIView(_ view: Probe, context: Context) {}
     }
 
     private struct BottomTracking: ViewModifier {
@@ -1444,6 +1499,7 @@ struct MessageView: View {
     let message: Message
     let flow: ConversationFlow
     var surroundings = ConversationSurroundings()
+    var earlierDeliveries: [MessageAttachment] = []
     /// The installation the conversation is of: on a personal one a person's words are its one
     /// Owner's; in an organisation, only what this phone sent is this phone's (`INV-2995`).
     var installation: InstallationConnection.Kind = .organisation
@@ -1463,7 +1519,7 @@ struct MessageView: View {
                 text: message.text ?? "", from: message.from, attachments: message.attachments,
                 legacyFiles: message.files ?? [],
                 incomplete: live ? flow.displayedLive.missedWords : flow.incompleteStandIns.contains(message.id),
-                live: live, surroundings: surroundings
+                live: live, surroundings: surroundings, earlierDeliveries: earlierDeliveries
             )
         case .known(.notice):
             Label(message.label ?? message.text ?? String(localized: "A turn started"), systemImage: "bolt")
@@ -1614,6 +1670,7 @@ struct AgentWordsView: View {
     var live = false
     /// The tasks the words may name, and what the files open as (`INV-2698`).
     var surroundings = ConversationSurroundings()
+    var earlierDeliveries: [MessageAttachment] = []
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
@@ -1629,7 +1686,8 @@ struct AgentWordsView: View {
             }
             if !text.isEmpty {
                 ConversationMarkdownView(blocks: markdown.blocks(for: text, live: live), work: surroundings.work,
-                                         attachments: attachments ?? [], openFile: surroundings.openFile)
+                                         attachments: attachments ?? [], earlierDeliveries: earlierDeliveries,
+                                         openFile: surroundings.openFile)
                     .onGeometryChange(for: CGSize.self) { $0.size } action: { size in
                         if live, size.width != peak.width || size.height > peak.height { peak = size }
                     }

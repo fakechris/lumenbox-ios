@@ -97,9 +97,11 @@ public enum ConversationTimelineItem: Identifiable, Equatable, Sendable {
 public struct ProcessTurns {
     public private(set) var owner: [String: String] = [:]
     public private(set) var groups: [String: [String]] = [:]
+    public private(set) var earlierDeliveries: [String: [MessageAttachment]] = [:]
 
     public init(_ items: [ConversationTimelineItem]) {
         var start: Message?
+        var deliveries: [String: MessageAttachment] = [:]
         for item in items {
             switch item {
             case .message(let message):
@@ -107,9 +109,20 @@ public struct ProcessTurns {
                     start = nil
                 }
                 switch message.kind {
-                case .known(.person), .known(.notice): start = message
+                case .known(.person), .known(.notice):
+                    start = message
+                    deliveries.removeAll()
                 case .known(.teammate), .other: start = nil
                 default: break
+                }
+                if start == nil { deliveries.removeAll() }
+                if start != nil, message.kind == .known(.agent) {
+                    if message.text?.contains("/outbox/") == true, !deliveries.isEmpty {
+                        earlierDeliveries[message.id] = Array(deliveries.values)
+                    }
+                    for file in message.attachments ?? [] {
+                        if let id = file.deliverableId { deliveries[id] = file }
+                    }
                 }
             case .processGroup(let group):
                 if group.id.hasPrefix(ConversationFlow.standInPrefix) { start = nil }
@@ -277,7 +290,7 @@ public enum ConversationTimeline {
 
                 // An `aside` without files is commentary beside tool steps: the capsule holds it,
                 // with any steps recorded on it, and there is no answer row.
-                if message.aside == true, !hasFiles {
+                if !message.isAgentAnswer {
                     let commentary = split.visibleText.trimmingCharacters(in: .whitespacesAndNewlines)
                     if !commentary.isEmpty {
                         extracted.append(ProcessEntry(id: "\(message.id):aside", kind: .thinking, text: commentary, finished: true))
@@ -368,6 +381,12 @@ public enum ConversationTimeline {
             return (nil, split.visibleText)
         }
         return (ProcessGroup(id: "live", entries: entries), split.visibleText)
+    }
+}
+
+extension Message {
+    var isAgentAnswer: Bool {
+        kind == .known(.agent) && (aside != true || attachments?.isEmpty == false || files?.isEmpty == false)
     }
 }
 
@@ -581,15 +600,48 @@ public final class HonestWorkingStateMachine {
 /// Splits agent Markdown into prose, fenced code blocks (preserving language tag), and GFM pipe
 /// tables for native rendering in SwiftUI (`INV-2281`).
 public enum MarkdownBlockParser {
+    /// CommonMark treats punctuation followed immediately by a letter as a non-closing
+    /// delimiter. Give Chinese prose a temporary word boundary, not a visible space.
+    public static func inline(_ prose: String) -> AttributedString {
+        var source = prose
+        var marker: String?
+        if prose.contains("**") {
+            let closing = /(?:^|[^\\*])\*\*[^*\n]*[：。！？；，、）】》”]\*\*(?=[\p{L}\p{N}])/
+            for match in prose.matches(of: closing).reversed() {
+                let end = prose.index(match.range.upperBound, offsetBy: -2)
+                guard !Stream.insideCode(prose[..<end]) else { continue }
+                let boundary = marker ?? UUID().uuidString
+                marker = boundary
+                source.insert(contentsOf: boundary, at: end)
+            }
+        }
+        if source.contains("/outbox/") {
+            let path = /\]\((\/home\/box\/work\/chats\/[^\s()<>]+\/outbox\/[^\/\n()<>]+ [^\/\n()<>]*\.md)\)/
+            let original = source
+            for match in original.matches(of: path).reversed() {
+                guard !Stream.insideCode(original[..<match.range.lowerBound]) else { continue }
+                source.replaceSubrange(match.1.startIndex..<match.1.endIndex, with: "<" + match.1 + ">")
+            }
+        }
+        let options = AttributedString.MarkdownParsingOptions(interpretedSyntax: .inlineOnlyPreservingWhitespace)
+        guard var result = try? AttributedString(markdown: source, options: options) else { return AttributedString(prose) }
+        if let marker {
+            while let range = result.range(of: marker) { result.removeSubrange(range) }
+        }
+        return result
+    }
+
     /// An outbox path identifies an attachment, never a local file or a download URL.
-    public static func attachment(for url: URL, in attachments: [MessageAttachment]) -> MessageAttachment? {
+    public static func attachment(for url: URL, in attachments: [MessageAttachment],
+                                  earlierDeliveries: [MessageAttachment] = []) -> MessageAttachment? {
         guard url.scheme == nil, url.host == nil, url.query == nil, url.fragment == nil else { return nil }
         let path = url.path(percentEncoded: false)
         let parts = path.split(separator: "/", omittingEmptySubsequences: false)
         guard path.hasPrefix("/home/box/work/chats/"), parts.count >= 8,
               parts.dropFirst().allSatisfy({ !$0.isEmpty && $0 != "." && $0 != ".." }),
               parts[parts.count - 2] == "outbox", let name = parts.last else { return nil }
-        let matches = attachments.filter { $0.name == name }
+        let local = attachments.filter { $0.name == name }
+        let matches = local.isEmpty ? earlierDeliveries.filter { $0.name == name && $0.deliverableId != nil } : local
         guard matches.count == 1, let file = matches.first,
               file.unavailable != true || file.deliverableId != nil else { return nil }
         return file
@@ -755,7 +807,7 @@ public enum MarkdownBlockParser {
                   let open = words[..<marker.lowerBound].lastIndex(of: "["),
                   !words[open...].contains("\n"),
                   !words[..<open].hasSuffix("\\"),
-                  words[..<open].filter({ $0 == "`" }).count.isMultiple(of: 2) else { return words }
+                  !insideCode(words[..<open]) else { return words }
             var depth = 1
             var escaped = false
             for character in words[marker.upperBound...] {
@@ -766,6 +818,22 @@ public enum MarkdownBlockParser {
                 if depth == 0 { return words }
             }
             return String(words[..<open]) + words[words.index(after: open)..<marker.lowerBound]
+        }
+
+        fileprivate static func insideCode(_ prefix: Substring) -> Bool {
+            var delimiter = 0
+            var rest = prefix
+            while let tick = rest.firstIndex(of: "`") {
+                if delimiter == 0, isEscaped(rest[..<tick]) {
+                    rest = rest[rest.index(after: tick)...]
+                    continue
+                }
+                let run = rest[tick...].prefix { $0 == "`" }
+                if delimiter == 0 { delimiter = run.count }
+                else if delimiter == run.count { delimiter = 0 }
+                rest = rest[run.endIndex...]
+            }
+            return delimiter != 0
         }
     }
 

@@ -498,7 +498,9 @@ final class CoreFlowsTests: XCTestCase {
         XCTAssertLessThan(mixed.frame.maxY, second.frame.minY)
         capture("report-chat")
         let share = element("deliverable.saveOrShare", in: app)
-        element("下载 示例报告", in: app).tap()
+        XCTAssertTrue(app.staticTexts["检查范围：源码分别固定在 Noop 和 Noob。"].exists)
+        XCTAssertTrue(app.staticTexts["结论不变：Noop 更强调多角色团队。本次只做了静态核查。"].exists)
+        element("下载《Noop 与 Noob 对比研究》", in: app).tap()
         XCTAssertTrue(share.waitForExistence(timeout: 10))
         XCTAssertTrue(app.staticTexts["示例报告"].exists)
         capture("report-link")
@@ -534,6 +536,7 @@ final class CoreFlowsTests: XCTestCase {
         let end = app.staticTexts["第20节 部署说明"]
         XCTAssertTrue(end.wait(for: \.isHittable, toEqual: true, timeout: 30))
         XCTAssertTrue(stop.waitForNonExistence(timeout: 15))
+        XCTAssertTrue(app.collectionViews["conversation.timeline.msg:answer"].waitForExistence(timeout: 10))
         XCTAssertFalse(app.buttons["Back to bottom"].exists)
         XCTAssertTrue(end.isHittable)
     }
@@ -551,6 +554,7 @@ final class CoreFlowsTests: XCTestCase {
         XCTAssertTrue((latest.value as? String ?? "").isEmpty)
         let position = section.frame.minY
         XCTAssertTrue(app.buttons["Stop"].waitForNonExistence(timeout: 30))
+        XCTAssertTrue(app.collectionViews["conversation.timeline.msg:answer"].waitForExistence(timeout: 10))
         XCTAssertTrue(latest.exists)
         XCTAssertTrue((latest.value as? String ?? "").isEmpty)
         XCTAssertEqual(section.frame.minY, position, accuracy: 2)
