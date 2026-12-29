@@ -37,9 +37,9 @@ where Known.RawValue == String {
 public enum VendoredContract {
     public static let packageName = "lumenbox-contract"
     /// `manifest.json` `version`: the package the models in this module were written from.
-    public static let packageVersion = "1.29.27"
+    public static let packageVersion = "1.34.30"
     /// `manifest.json` `api`, the `/api/v1` revision the package documents (`Meta.api`).
-    public static let api = "1.29"
+    public static let api = "1.34"
 }
 
 public enum InstallationMode: String, Codable, Sendable, Equatable {

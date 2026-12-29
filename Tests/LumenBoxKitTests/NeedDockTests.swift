@@ -21,6 +21,8 @@ struct NeedDockTests {
         var refused: Set<String> = []
         var work: [(items: [Work], next: String?)] = []
         var doing: [Work] = []
+        var counts: WorkCounts?
+        var rejectCounts = false
         /// Holds the next first page of one agent's work until the test lets it go.
         var holdNextWork: Gate?
 
@@ -32,13 +34,17 @@ struct NeedDockTests {
                 return try ok(InboxPage(items: inbox))
             case ("GET", let p) where p.hasPrefix("/api/v1/agents"):
                 return try ok(AgentPage(items: [], nextCursor: nil))
-            case ("GET", let p) where p.hasPrefix("/api/v1/work?state=doing"):
+            case ("GET", let p) where p.hasPrefix("/api/v1/work?limit="):
                 return try ok(WorkPage(items: doing))
             case ("GET", let p) where p.hasPrefix("/api/v1/work?agentId="):
+                let requestedCounts = p.contains("includeCounts=true")
+                if requestedCounts && rejectCounts {
+                    return TransportResponse(statusCode: 400, body: Data(#"{"code":"api-param-unknown","error":"Unknown parameter: includeCounts"}"#.utf8))
+                }
                 let cursor = URLComponents(string: "https://box.example" + p)?.queryItems?.first { $0.name == "cursor" }?.value
                 // The cursor names what is behind the page that gave it.
                 let index = cursor.flatMap { named in work.firstIndex { $0.next == named } }.map { $0 + 1 } ?? 0
-                let page = WorkPage(items: work.indices.contains(index) ? work[index].items : [], nextCursor: work.indices.contains(index) ? work[index].next : nil)
+                let page = WorkPage(items: work.indices.contains(index) ? work[index].items : [], nextCursor: work.indices.contains(index) ? work[index].next : nil, counts: requestedCounts ? counts : nil)
                 // Answered from the work as it stood when it was asked, however long it is held.
                 if cursor == nil, let gate = lock.withLock({ let held = holdNextWork; holdNextWork = nil; return held }) {
                     await gate.wait()
@@ -436,7 +442,7 @@ struct NeedDockTests {
 
     // MARK: - What else the page stands on
 
-    @Test("The bar at the top counts what the agent has not finished and, of that, what waits on the person; the two states work ends in are finished, and a state this app was not built with is not")
+    @Test("Legacy work without activity keeps unfinished tasks accessible")
     func theBarAtTheTop() {
         let work = [
             card("t1", state: .doing, waits: true),
@@ -446,12 +452,11 @@ struct NeedDockTests {
             card("t5", state: .review),
             card("t6", state: .open, waits: true),
         ]
-        #expect(AgentWork.summary(work) == AgentWork.Summary(underway: 4, waiting: 3))
         #expect(AgentWork.unfinished(work).map(\.id) == ["t1", "t3", "t5", "t6"])
         #expect(AgentWork.isFinished(.known(.done)))
         #expect(AgentWork.isFinished(.known(.dropped)))
         #expect(!AgentWork.isFinished(.other("archived")))
-        #expect(AgentWork.summary([card("t2", state: .done)]).isQuiet)
+        #expect(AgentWork.unfinished([card("t2", state: .done)]).isEmpty)
     }
 
     @Test("A task is named in the words by its id as a whole word; inside a longer word it is not named, and an id that reads as a word is not looked for")
@@ -518,6 +523,40 @@ struct NeedDockTests {
         #expect(!AgentWork.isTaskAddress(URL(string: "https://example.invalid/work/t1")!))
     }
 
+    @Test("Shared Work fixture: counts belong to the filtered snapshot, not to its pages")
+    func filteredSnapshot() async throws {
+        let world = try makeWorld()
+        defer { remove(world) }
+        let server = world.server
+        let data = try ContractPackageFiles.data("examples/responses/listWork.json")
+        let captured = try JSONDecoder().decode(WorkPage.self, from: data)
+        let blocked = try #require(captured.items.first { $0.activity == "blocked" })
+        let id = try #require(blocked.agentId)
+        #expect(blocked.displayState == "answer" && blocked.waitsOnMe)
+        #expect(captured.items.last?.displayState == "answer" && captured.items.last?.waitsOnMe == false)
+        server.work = [([blocked], "p2"), ([], nil)]
+        let counts = Data(#"{"running":0,"queued":3,"waiting":1,"blocked":2,"ended":4,"unknown":0,"waitsOnMe":1}"#.utf8)
+        server.counts = try JSONDecoder().decode(WorkCounts.self, from: counts)
+        let roster = makeRoster(world)
+        await roster.loadWork(agentId: id)
+        let page = try #require(roster.agentWork[id])
+        #expect(page.counts == server.counts)
+        #expect(page.items == [blocked])
+        let query = "GET /api/v1/work?agentId=\(id)&limit=100"
+        #expect(server.paths == [query + "&includeCounts=true", query + "&cursor=p2"])
+
+        let offline = RosterFlow(connectionId: "org-acme", store: world.store, transportProvider: { throw InstallationProblem.offline })
+        await offline.loadWork(agentId: id)
+        #expect(offline.agentWork[id] == page)
+
+        server.rejectCounts = true
+        server.work = [([card("legacy")], nil)]
+        await roster.loadWork(agentId: id)
+        #expect(Array(server.paths.suffix(2)) == [query + "&includeCounts=true", query])
+        #expect(roster.agentWork[id]?.items.first?.id == "legacy")
+        #expect(roster.agentWork[id]?.counts == nil)
+    }
+
     @Test("One agent's work is read across its pages, every state, and kept for next time; the agent followed has it read again with the roster")
     func oneAgentsWork() async throws {
         let world = try makeWorld()
@@ -530,17 +569,17 @@ struct NeedDockTests {
         ]
         let roster = makeRoster(world)
         await roster.loadWork(agentId: agent)
-        #expect(roster.agentWork[agent]?.map(\.id) == ["t1", "t-done", "t2"])
+        #expect(roster.agentWork[agent]?.items.map(\.id) == ["t1", "t-done", "t2"])
         #expect(server.paths.filter { $0.hasPrefix("GET /api/v1/work?agentId=") } == [
-            "GET /api/v1/work?agentId=ada&limit=100",
+            "GET /api/v1/work?agentId=ada&limit=100&includeCounts=true",
             "GET /api/v1/work?agentId=ada&limit=100&cursor=p2",
         ])
         // Followed: read again whenever the roster is.
         roster.follow(agent)
         server.work = [(items: [card("t3")], next: nil)]
         await roster.load()
-        #expect(roster.agentWork[agent]?.map(\.id) == ["t3"])
-        #expect(server.paths.contains { $0.hasPrefix("GET /api/v1/work?state=doing") }, "the roster was read again with it")
+        #expect(roster.agentWork[agent]?.items.map(\.id) == ["t3"])
+        #expect(server.paths.contains { $0.hasPrefix("GET /api/v1/work?limit=") }, "the roster was read again with it")
         // Kept for next time.
         #expect(makeRoster(world).cachedWork(agentId: agent).map(\.id) == ["t3"])
     }
@@ -561,12 +600,12 @@ struct NeedDockTests {
         // Asked for again before the first answered, with the work since ended.
         server.work = [(items: [card("t-old", state: .done)], next: nil)]
         await roster.loadWork(agentId: agent)
-        #expect(roster.agentWork[agent]?.map(\.state) == [.known(.done)])
+        #expect(roster.agentWork[agent]?.items.map(\.state) == [.known(.done)])
 
         // The older reading answers now: it is not this agent's work any more, and says nothing.
         await gate.release()
         await older.value
-        #expect(roster.agentWork[agent]?.map(\.state) == [.known(.done)])
+        #expect(roster.agentWork[agent]?.items.map(\.state) == [.known(.done)])
         #expect(makeRoster(world).cachedWork(agentId: agent).map(\.state) == [.known(.done)])
     }
 
@@ -600,10 +639,12 @@ struct NeedDockTests {
 
         let waiting = Work(
             id: "t1", title: "Task", state: .known(.blocked), topLevelId: "t1", waitsOnMe: false,
-            stage: "waiting", needsPerson: true, waitReason: "handoff", waitEndsWhen: "person-decides",
+            displayState: "handoff", activity: "blocked", stage: "waiting", needsPerson: true, waitReason: "handoff", waitEndsWhen: "person-decides",
             settled: "answered", settledAt: at, deliverableIds: [], createdAt: at, updatedAt: at
         )
         let combined = AgentWork.reconciled(record(.blocked), with: waiting)
+        #expect(combined.activity == "blocked")
+        #expect(combined.displayState == "handoff")
         #expect(combined.waitReason == "handoff")
         #expect(combined.waitEndsWhen == "person-decides")
         #expect(combined.stage == "waiting")

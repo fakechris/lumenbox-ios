@@ -175,6 +175,8 @@ struct ContractPackageTests {
         "InboxCloseProposal": .model(InboxCloseProposal.self), "InboxDraft": .model(InboxDraft.self), "InboxItem": .model(InboxItem.self),
         "InboxPage": .model(InboxPage.self), "InboxQuestion": .model(InboxQuestion.self), "InboxSecret": .model(InboxSecret.self),
         "Installation": .model(ServerInstallationDescriptor.self), "Me": .model(Me.self),
+        "MessageSelection": .model(MessageExport.Selection.self), "MessageExport": .model(MessageExport.Page.self),
+        "SidechatLink": .model(SidechatLink.self), "StartSidechat": .model(StartSidechat.self),
         "Message": .model(Message.self), "MessageCard": .model(MessageCard.self), "MessagePage": .model(MessagePage.self),
         "InboxReply": .model(InboxReply.self),
         "InboxReplyDecision": .model(InboxReplyDecision.self),
@@ -249,6 +251,8 @@ struct ContractPackageTests {
         "AgentPauseRequest": { try encodedJSON(AgentPauseRequest(reason: "Pause")) },
         "AgentResumeRequest": { try encodedJSON(AgentResumeRequest()) },
         "ForkCancel": { try encodedJSON(ForkCancel(reason: "Stop")) },
+        "MessageSelection": { try encodedJSON(MessageExport.Selection(messageIds: ["m_123"])) },
+        "StartSidechat": { try encodedJSON(StartSidechat(sidePoint: "m_123", text: "Hello")) },
         "StartConversation": { try encodedJSON(StartConversation(clientMessageId: "message_123", agentId: "agent_1", text: "Hello")) },
         "RoutineUpdate": { try encodedJSON(RoutineUpdate(enabled: true)) },
         "InboxReplyDecision": { try encodedJSON(InboxReplyDecision(action: "discard", recoveryToken: "example")) },
@@ -325,7 +329,7 @@ struct ContractPackageTests {
 
         var requestSchemas: Set<String> = []
         var answerSchemas: Set<String> = []
-        #expect(contract.operations.count == 62)
+        #expect(contract.operations.count == 64)
         for operation in contract.operations {
             let schemas = contract.jsonSchemas(of: operation.operation)
             requestSchemas.formUnion(schemas.requests)
@@ -360,11 +364,11 @@ struct ContractPackageTests {
             let kept = try reader.writtenBack(data)
             #expect(mismatches(kept, schema, in: contract, at: schemaName).isEmpty, "\(file.path)")
         }
-        // 58 answers, 48 errors, 5 stream events and 64 as a newer server sends them.
+        // 60 answers, 48 errors, 5 stream events and 66 as a newer server sends them.
         var byRole: [String: Int] = [:]
         for file in manifest.files { byRole[file.role, default: 0] += 1 }
-        #expect(byRole == ["openapi": 1, "response": 58, "error": 48, "event": 5, "forward-compat": 64, "vectors": 5])
-        #expect(count == 175, "the package grew or shrank: \(count) examples")
+        #expect(byRole == ["openapi": 1, "response": 60, "error": 48, "event": 5, "forward-compat": 66, "vectors": 5])
+        #expect(count == 179, "the package grew or shrank: \(count) examples")
     }
 
     @Test("Older conversations carry no read state, while a new conversation keeps its own unread count")
@@ -402,9 +406,9 @@ struct ContractPackageTests {
         #expect(tokens.accessToken.hasPrefix("lbxd_"))
 
         let meta = try newer(ServerMeta.self, "getMeta")
-        #expect(meta.api == "1.29")
+        #expect(meta.api == "1.33")
         // The build names the server that answered; a field of it this client does not know is dropped.
-        #expect(meta.build == ServerBuild(version: "0.4.28", commit: "c10c90b1"))
+        #expect(meta.build == ServerBuild(version: "0.5.24", commit: "0f7c3029"))
         #expect(meta.installation.mode == .other("added-later"))
         #expect(meta.capabilities.contains("listInbox"))
         // A value this client was not built with is never a failure, and never one of the known ones.
@@ -494,7 +498,7 @@ struct ContractPackageTests {
 
         let board = try answer(Board.self, "getBoard")
         #expect(board.columns.map(\.id.rawValue) == ["open", "doing", "blocked", "review", "done", "dropped"])
-        #expect(board.columns.map(\.total) == [2, 0, 1, 0, 0, 0])
+        #expect(board.columns.map(\.total) == [3, 0, 1, 0, 0, 0])
         #expect(board.columns.map(\.cards.count) == board.columns.map(\.total))
         #expect(board.columns[0].cards[0].waitKind == .known(.question))
         #expect(board.columns[0].cards[0].deliverables?.map(\.id) == ["dl_dDEKZDE"])
@@ -524,8 +528,8 @@ struct ContractPackageTests {
         #expect(try answer(TurnStop.self, "stopTurn").stopped)
         #expect(try answer(Upload.self, "uploadFile").kind == .known(.image))
         #expect(try answer(Deliverable.self, "getDeliverable").sha256.count == 64)
-        #expect(try answer(ServerMeta.self, "getMeta").api == "1.29")
-        #expect(try answer(ServerMeta.self, "getMeta").build?.commit == "c10c90b1")
+        #expect(try answer(ServerMeta.self, "getMeta").api == "1.33")
+        #expect(try answer(ServerMeta.self, "getMeta").build?.commit == "0f7c3029")
         // What the server may be asked of, as it names it: the two operations contract 1.11 added.
         #expect(try answer(ServerMeta.self, "getMeta").capabilities.contains("sendNow"))
         #expect(try answer(ServerMeta.self, "getMeta").capabilities.contains("desktopClipboard"))

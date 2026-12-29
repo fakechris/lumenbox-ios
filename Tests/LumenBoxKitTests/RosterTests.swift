@@ -38,7 +38,7 @@ struct RosterTests {
             let status: Int
             if path.hasPrefix("/api/v1/agents") {
                 (page, status) = Self.paged(agents, cursor: cursor, status: agentsStatus) { AgentPage(items: $0, nextCursor: $1) }
-            } else if path.hasPrefix("/api/v1/work?state=doing") {
+            } else if path.hasPrefix("/api/v1/work?limit=") {
                 (page, status) = Self.paged(doing, cursor: cursor, status: workStatus) { WorkPage(items: $0, nextCursor: $1) }
             } else if path.hasPrefix("/api/v1/conversations?") {
                 page = ConversationPage(items: conversations)
@@ -174,10 +174,10 @@ struct RosterTests {
         )
     }
 
-    private func card(_ id: String, agent: String?) -> Work {
+    private func card(_ id: String, agent: String?, activity: String? = "running") -> Work {
         Work(
             id: id, title: id, state: .known(.doing), topLevelId: id, agentId: agent,
-            waitsOnMe: false, deliverableIds: [], createdAt: "2026-12-01T10:00:00Z", updatedAt: "2026-12-01T10:00:00Z"
+            waitsOnMe: false, activity: activity, deliverableIds: [], createdAt: "2026-12-01T10:00:00Z", updatedAt: "2026-12-01T10:00:00Z"
         )
     }
 
@@ -389,7 +389,7 @@ struct RosterTests {
 
     // MARK: - Reading the agents and the work
 
-    @Test("The agents across their pages, each once, and the work in doing counted per agent; both kept for next time")
+    @Test("The agents across their pages, each once, and the running activity counted per agent; both kept for next time")
     func readingTheRoster() async throws {
         let world = try makeWorld()
         defer { remove(world) }
@@ -399,7 +399,8 @@ struct RosterTests {
         ]
         world.server.doing = [
             ([card("w-1", agent: "a-1"), card("w-2", agent: "a-1")], next: "work-2"),
-            ([card("w-3", agent: "a-2"), card("w-4", agent: nil)], next: nil),
+            ([card("w-3", agent: "a-2"), card("w-4", agent: nil),
+              card("blocked", agent: "a-1", activity: "blocked"), card("legacy", agent: "a-1", activity: nil)], next: nil),
         ]
         let flow = makeRoster(world, pageLimit: 2)
         await flow.load()
@@ -409,8 +410,8 @@ struct RosterTests {
         #expect(flow.lastProblem == nil)
         #expect(world.server.agentReads == ["/api/v1/agents?limit=2", "/api/v1/agents?limit=2&cursor=agents-2"])
         #expect(world.server.workReads == [
-            "/api/v1/work?state=doing&limit=2",
-            "/api/v1/work?state=doing&limit=2&cursor=work-2",
+            "/api/v1/work?limit=2",
+            "/api/v1/work?limit=2&cursor=work-2",
         ], "one list for every agent, not one reading per agent")
 
         // The next launch: what was read, before anything is asked.

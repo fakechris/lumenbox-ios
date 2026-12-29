@@ -231,7 +231,7 @@ actor CoreUITransport: StreamingTransport {
                                        scopes: ["chat:write", "agents:read", "work:decide"], createdAt: Self.timestamp, expiresAt: Self.timestamp)
             ))
         case ("GET", Self.root + "/conversations"):
-            return try json(ConversationPage(items: opener == nil && !showsApproval && !["report", "report-long", "math", "history", "export", "export-long", "cards", "cards-hold", "sidechat", "sidechat-long"].contains(CoreUIFixture.mode ?? "") ? [] : [conversation]))
+            return try json(ConversationPage(items: opener == nil && !showsApproval && !["report", "report-long", "math", "history", "export", "export-long", "cards", "cards-hold", "sidechat", "sidechat-long", "blocked"].contains(CoreUIFixture.mode ?? "") ? [] : [conversation]))
         case ("POST", Self.root + "/conversations"):
             let value = try input(StartConversation.self, request)
             guard value.agentId == conversation.agentId, !value.text.isEmpty,
@@ -317,6 +317,11 @@ actor CoreUITransport: StreamingTransport {
               {"id":"c","conversationId":"studio-chat","kind":"agent","text":"Plan C","sidePoint":"cccccccccccccccccccccccccccccccc"}
             ]}
             """#)
+        case ("GET", Self.chat + "/messages") where CoreUIFixture.mode == "blocked":
+            return try json(MessagePage(items: [
+                Message(id: "request", conversationId: conversation.id, kind: .known(.person), text: "请整理发布说明和周报。"),
+                Message(id: "report", conversationId: conversation.id, kind: .known(.agent), text: "周报还缺一份数据，需要等周五的统计吗？")
+            ]))
         case ("GET", Self.chat + "/messages"):
             if CoreUIFixture.mode?.hasPrefix("cards") == true { return try json(MessagePage(items: cards)) }
             if CoreUIFixture.mode?.hasPrefix("export") == true {
@@ -431,7 +436,19 @@ actor CoreUITransport: StreamingTransport {
                 BoardColumn(id: work.state, title: "Studio", total: 1, cards: [work])
             ]))
         case ("GET", Self.root + "/work"):
-            return try json(WorkPage(items: request.path.contains("state=doing") ? [] : [work]))
+            if CoreUIFixture.mode == "blocked" {
+                let counts = request.path.contains("includeCounts=true")
+                    ? #","counts":{"running":0,"queued":0,"waiting":0,"blocked":2,"ended":0,"unknown":0,"waitsOnMe":1}"# : ""
+                return raw(#"""
+                {"items":[
+                  {"id":"studio-task","title":"整理发布说明","state":"open","topLevelId":"studio-task","agentId":"studio-agent",
+                   "displayState":"stuck","activity":"blocked","waitsOnMe":false,"deliverableIds":[],"createdAt":"\#(Self.timestamp)","updatedAt":"\#(Self.timestamp)"},
+                  {"id":"report","title":"准备周报","state":"blocked","topLevelId":"report","agentId":"studio-agent",
+                   "displayState":"answer","activity":"blocked","waitsOnMe":true,"waitKind":"question","deliverableIds":[],"createdAt":"\#(Self.timestamp)","updatedAt":"\#(Self.timestamp)"}
+                ]\#(counts)}
+                """#)
+            }
+            return try json(WorkPage(items: [work]))
         case ("GET", Self.root + "/work/studio-task"):
             return try json(work)
         case ("GET", Self.root + "/work/studio-task/history"):
@@ -456,7 +473,7 @@ actor CoreUITransport: StreamingTransport {
             return CoreUIEventStream([])
         case Self.chat + "/stream":
             if CoreUIFixture.mode?.hasPrefix("turns") == true { return CoreUIEventStream([]) }
-            if ["report", "report-long", "math", "delivery", "export", "export-long", "cards", "cards-hold", "sidechat", "sidechat-long"].contains(CoreUIFixture.mode ?? "") { return CoreUIEventStream([]) }
+            if ["report", "report-long", "math", "delivery", "export", "export-long", "cards", "cards-hold", "sidechat", "sidechat-long", "blocked"].contains(CoreUIFixture.mode ?? "") { return CoreUIEventStream([]) }
             if CoreUIFixture.mode == "markdown" {
                 let rows = (1...60).map { "| 文件\($0) | 完成 | \($0) |" }.joined(separator: "\n")
                 let code = (1...60).map { "let item\($0) = \"内容\"" }.joined(separator: "\n")
