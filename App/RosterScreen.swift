@@ -802,7 +802,7 @@ struct RosterNeedsYouBox: View {
                     .buttonStyle(.plain)
                     .accessibilityIdentifier("roster.needs-you.more")
                 }
-            } else {
+            } else if box.isConfirmedEmpty {
                 Text("Nothing waits on you")
                     .foregroundStyle(.secondary)
             }
@@ -813,9 +813,13 @@ struct RosterNeedsYouBox: View {
             }
         } header: {
             // A page still behind what was read: the count is at least this, and says so.
-            Text(box.isWhole
-                ? L10n.format("Needs you · %lld", box.count)
-                : L10n.format("Needs you · %lld+", box.count))
+            if !box.isWaiting && !box.isConfirmedEmpty {
+                Text("Needs you")
+            } else {
+                Text(box.isWhole && box.unreachable.isEmpty
+                    ? L10n.format("Needs you · %lld", box.count)
+                    : L10n.format("Needs you · %lld+", box.count))
+            }
         }
     }
 

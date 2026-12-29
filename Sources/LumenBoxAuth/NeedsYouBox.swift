@@ -103,4 +103,6 @@ public struct NeedsYouBox: Equatable, Sendable {
     public var overflow: Int { max(0, count - Self.tightCount) }
 
     public var isWaiting: Bool { count > 0 }
+
+    public var isConfirmedEmpty: Bool { !isWaiting && isWhole && unreachable.isEmpty }
 }

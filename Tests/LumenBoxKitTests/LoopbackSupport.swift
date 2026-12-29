@@ -487,6 +487,10 @@ actor LoopbackRelayHost {
         for mux in muxes { await mux.notifyDirectCandidates(urls, revision: revision) }
     }
 
+    func broadcastRelayConfig(_ url: String?, revision: Int) async {
+        for mux in muxes { await mux.notifyRelayConfig(url, revision: revision) }
+    }
+
     /// Unauthenticated EOF for every client: open streams are truncated.
     func abortAllClients() {
         sockets.forEach { $0.abort() }

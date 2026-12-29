@@ -136,7 +136,8 @@ struct PersonalRelaySessionTests {
             keychain: world.keychain,
             connector: world.connector,
             lockFileURL: world.root.appendingPathComponent("refresh.lock"),
-            now: { world.clock.now }
+            now: { world.clock.now },
+            allowLoopbackCandidates: true
         )
     }
 
@@ -190,6 +191,69 @@ struct PersonalRelaySessionTests {
     private func json(_ data: Data?) throws -> [String: Any] {
         let data = try #require(data)
         return try #require(try JSONSerialization.jsonObject(with: data) as? [String: Any])
+    }
+
+    @Test("Changing the relay closes the old path, rejects stale and unsafe notices, and survives relaunch")
+    func relayConfigSwitch() async throws {
+        let world = try await makeWorld()
+        defer { Task { await self.tearDown(world) } }
+        let (session, paired) = try await paired(world)
+        let old = try #require(await session.activeSession())
+        let original = try #require(await world.host.relayURL)
+        let identity = try #require(world.store.connection(byId: PersonalRelaySession.installationId))
+        try world.store.setNeedsYouCount(7, forConnectionId: identity.id)
+        let changed = "ws://localhost:\(try #require(original.port))/ws"
+
+        await world.host.broadcastRelayConfig("wss://example.com/ws?token=x", revision: 2)
+        try await Task.sleep(for: .milliseconds(30))
+        #expect(world.store.connection(byId: PersonalRelaySession.installationId)?.serverOriginOrRelayURL == original.absoluteString)
+        await world.host.broadcastRelayConfig(changed, revision: 2)
+        try await waitUntil {
+            world.store.connection(byId: PersonalRelaySession.installationId)?.serverOriginOrRelayURL == changed
+        }
+        try #require(await session.activeSession() == nil)
+        #expect(world.store.isCurrentInstallation(identity))
+        #expect(world.store.connection(byId: identity.id)?.needsYouCount == 7)
+        #expect(await old.closed() == .transport)
+        let new = try await session.connect()
+        #expect(new.path == .relay)
+        #expect(new.id != old.id)
+        await world.host.broadcastRelayConfig(changed, revision: 2)
+        await world.host.broadcastRelayConfig(original.absoluteString, revision: 1)
+        try await Task.sleep(for: .milliseconds(30))
+        #expect(world.store.connection(byId: PersonalRelaySession.installationId)?.serverOriginOrRelayURL == changed)
+        let restored = makeSession(world)
+        #expect(try await restored.connect().path == .relay)
+        #expect(try #require(world.store.connection(byId: PersonalRelaySession.installationId)).connId == paired.connId)
+    }
+
+    @Test("Clearing the relay removes its saved URL; reconnect without direct never dials the old relay")
+    func relayConfigClear() async throws {
+        let world = try await makeWorld()
+        defer { Task { await self.tearDown(world) } }
+        let (session, paired) = try await paired(world)
+        let old = try #require(await session.activeSession())
+        await world.host.broadcastRelayConfig(nil, revision: 3)
+        try await waitUntil {
+            world.store.connection(byId: PersonalRelaySession.installationId)?.serverOriginOrRelayURL == ""
+        }
+        try #require(await session.activeSession() == nil)
+        #expect(await old.closed() == .transport)
+        let restored = makeSession(world)
+        do {
+            _ = try await restored.connect()
+            Issue.record("A cleared relay must not connect through the old address")
+        } catch {
+            #expect(await restored.state == .disconnected)
+        }
+        let direct = try #require(await world.host.directURL)
+        try world.keychain.write(
+            namespace: "conn.\(PersonalRelaySession.installationId)", key: "relay.directURLs",
+            data: try JSONEncoder().encode([direct.absoluteString])
+        )
+        let reconnected = try await restored.connect()
+        #expect(reconnected.path == .direct)
+        #expect(try #require(world.store.connection(byId: PersonalRelaySession.installationId)).connId == paired.connId)
     }
 
     @Test("The desktop clipboard goes over the session like any request: with the bearer and a fresh key each way (INV-2668)")

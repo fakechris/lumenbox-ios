@@ -56,12 +56,12 @@ public struct PairingResult: Sendable, Equatable {
 public struct RelayEndpoint: Sendable, Equatable {
     public var hostPublicKey: Data
     public var deviceKeypair: X25519Keypair
-    public var relayURL: URL
+    public var relayURL: URL?
     public var routeId: String
     /// Cached direct / tailnet addresses, probed concurrently before falling back to the relay.
     public var directURLs: [URL]
 
-    public init(hostPublicKey: Data, deviceKeypair: X25519Keypair, relayURL: URL, routeId: String, directURLs: [URL] = []) {
+    public init(hostPublicKey: Data, deviceKeypair: X25519Keypair, relayURL: URL?, routeId: String, directURLs: [URL] = []) {
         self.hostPublicKey = hostPublicKey
         self.deviceKeypair = deviceKeypair
         self.relayURL = relayURL
@@ -411,7 +411,7 @@ public struct WebSocketRelayConnector: Sendable {
         for url in discovered + endpoint.directURLs where !probes.contains(url) {
             probes.append(url)
         }
-        guard !probes.isEmpty else { return [(endpoint.relayURL, .relay)] }
+        guard !probes.isEmpty else { return endpoint.relayURL.map { [($0, .relay)] } ?? [] }
         let timeout = probeTimeout
         let probe = probeReachable
         let reachable: [Bool] = await withTaskGroup(of: (Int, Bool).self) { group in
@@ -426,7 +426,7 @@ public struct WebSocketRelayConnector: Sendable {
         }
         var ordered: [(url: URL, path: RelayPath)] = zip(probes, reachable)
             .compactMap { $0.1 ? ($0.0, RelayPath.direct) : nil }
-        ordered.append((endpoint.relayURL, .relay))
+        if let relayURL = endpoint.relayURL { ordered.append((relayURL, .relay)) }
         return ordered
     }
 

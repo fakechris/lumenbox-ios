@@ -121,7 +121,11 @@ struct InstallationScreen: View {
                 Image(systemName: "checkmark.circle")
             }
         case .scanning(let problem):
-            Label(problem?.message ?? "Not paired", systemImage: "questionmark.circle")
+            if flow.displayName != nil {
+                Label("Not connected", systemImage: "wifi.slash")
+            } else {
+                Label(problem?.message ?? "Not paired", systemImage: "questionmark.circle")
+            }
         case .confirming:
             Label("Not paired", systemImage: "questionmark.circle")
         case .pairing:

@@ -291,6 +291,10 @@ struct RosterTests {
         let none = NeedsYouBox(shares: [share("Acme", [])])
         #expect(none.count == 0)
         #expect(!none.isWaiting)
+        #expect(none.isConfirmedEmpty)
+        let away = NeedsYouBox(shares: [share("Personal Mac", [], .unreachable)])
+        #expect(!away.isConfirmedEmpty)
+        #expect(away.unreachable == ["Personal Mac"])
         #expect(none.tightest.isEmpty)
     }
 

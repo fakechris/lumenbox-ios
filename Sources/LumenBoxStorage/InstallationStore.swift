@@ -181,7 +181,7 @@ public struct InstallationConnection: Codable, Sendable, Hashable, Identifiable 
     public let connId: String
     public let kind: Kind
     public let displayName: String
-    public let serverOriginOrRelayURL: String
+    public fileprivate(set) var serverOriginOrRelayURL: String
     public let installationSessionID: UUID?
     public var needsYouCount: Int
     public var redactLockScreenNotifications: Bool
@@ -379,24 +379,19 @@ public final class InstallationStore: @unchecked Sendable {
         }
     }
 
-    public func updatePersonalRelayURL(connectionId: String, connId: String, relayURL: String) throws {
+    public func updatePersonalRelayURL(for expected: InstallationConnection, relayURL: String) throws {
         lock.lock()
         defer { lock.unlock() }
         try InstallationListFileLock.withLock(at: listLockFileURL) {
             try requireFreshConnections()
-            guard let existing = connections[connectionId],
+            guard let existing = connections[expected.id],
                   existing.kind == .personalMac,
-                  existing.connId == connId,
+                  existing.connId == expected.connId,
+                  existing.installationSessionID == expected.installationSessionID,
                   existing.serverOriginOrRelayURL != relayURL
             else { return }
             let previous = connections
-            connections[connectionId] = InstallationConnection(
-                id: existing.id,
-                connId: existing.connId,
-                kind: existing.kind,
-                displayName: existing.displayName,
-                serverOriginOrRelayURL: relayURL
-            )
+            connections[expected.id]?.serverOriginOrRelayURL = relayURL
             do {
                 try persist()
             } catch {
