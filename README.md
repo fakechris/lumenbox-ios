@@ -53,9 +53,11 @@ To add a screen:
 ## Verification
 
 The first iOS release targets iOS 17.4 or later for a small-group organisation trial via TestFlight.
-Before that trial, configure the HTTPS redirect on the server, add its Associated Domains
-entitlement and matching AASA file, and verify the callback, shared Keychain and production APNs
-on a signed device. Then archive and upload the signed build to App Store Connect for the trial.
+Before that organisation trial, register the exact HTTPS redirect in `AGENTBOX_APP_REDIRECTS`,
+use it for the app's sign-in redirect, add the Associated Domains entitlement and matching AASA
+file, and verify the callback on a signed device. This is an organisation sign-in requirement,
+not a TestFlight upload requirement: a personal Mac pairing trial does not exercise OAuth.
+Verify the shared Keychain and production APNs on a signed device before distribution.
 
 ```bash
 python3 Scripts/check-public-repo.py && swift test

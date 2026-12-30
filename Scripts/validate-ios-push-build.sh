@@ -51,5 +51,10 @@ run_build unsigned-archive xcodebuild \
     CODE_SIGNING_ALLOWED=NO \
     archive
 
+app="$BUILD_ROOT/LumenBox-unsigned.xcarchive/Products/Applications/LumenBox.app"
+test "$(plutil -extract CFBundleIcons.CFBundlePrimaryIcon.CFBundleIconName raw "$app/Info.plist")" = AppIcon
+test -s "$app/Assets.car"
+printf 'PASS archived app icon\n'
+
 "$ROOT/Scripts/archive-release-symbols.sh" "$BUILD_ROOT/LumenBox-unsigned.xcarchive" "$BUILD_ROOT/private-symbols"
 printf 'PASS matching release dSYMs\n'

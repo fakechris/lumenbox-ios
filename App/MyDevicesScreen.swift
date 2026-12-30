@@ -67,10 +67,9 @@ struct InstallationScreen: View {
             if !installations.contains(where: { $0.id == installation.id }) { dismiss() }
         }
         // Asked first here as it is in 我: signing out deletes what this phone holds.
-        .confirmationDialog(
+        .alert(
             L10n.format("Sign out of %@?", installation.displayName),
-            isPresented: $confirmingSignOut,
-            titleVisibility: .visible
+            isPresented: $confirmingSignOut
         ) {
             Button("Sign out", role: .destructive) {
                 Task {

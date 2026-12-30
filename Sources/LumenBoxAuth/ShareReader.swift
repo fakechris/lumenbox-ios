@@ -19,7 +19,14 @@ public struct ShareReader: Sendable {
     /// What the process may still take, in bytes.
     public static var availableMemory: @Sendable () -> Int {
         #if os(iOS)
-        return { Int(os_proc_available_memory()) }
+        return {
+            let remaining = Int(os_proc_available_memory())
+            #if targetEnvironment(simulator)
+            // Simulator can report zero without a process limit. On a device zero means stop.
+            if remaining == 0 { return Int.max }
+            #endif
+            return remaining
+        }
         #else
         return { Int.max }
         #endif

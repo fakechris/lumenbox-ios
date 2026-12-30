@@ -11,9 +11,9 @@ public enum SignInRedirectError: Error, Sendable, Equatable {
 ///
 /// `docs/110 §4.4` requires both apps, before general availability, to receive the code on a
 /// verified https app link (iOS Universal Links) rather than only on the `lumenbox:` scheme, which
-/// any other app on the phone can also register. The server today still answers every `https:`
-/// address with `api-param-invalid`, so `SignInRedirect.default` is the scheme form; moving is one
-/// line here plus the Associated Domains entitlement, and both forms parse the same way.
+/// any other app on the phone can also register. The server only accepts exact HTTPS addresses
+/// registered in AGENTBOX_APP_REDIRECTS. The default remains the custom scheme until a verified
+/// domain is configured for the app and server.
 public struct SignInRedirect: Sendable, Hashable {
     public static let customScheme = "lumenbox://oauth/callback"
     public static let `default` = SignInRedirect(uri: customScheme)
