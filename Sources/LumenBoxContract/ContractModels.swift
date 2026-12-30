@@ -493,8 +493,21 @@ public struct StartSidechat: Codable, Sendable, Equatable {
     }
 }
 
+public struct MessageFileReference: Codable, Sendable, Equatable {
+    public let href: String
+    public let name: String
+    public let deliverableId: String
+
+    /// No sent copy: go directly through the authorized deliverable endpoint.
+    public var attachment: MessageAttachment {
+        MessageAttachment(id: deliverableId, name: name, sizeBytes: nil, mimeType: nil,
+                          deliverableId: deliverableId, unavailable: true, unavailableReason: nil)
+    }
+}
+
 /// `Message`: one message of a conversation. Ids rise in the order of the conversation.
 public struct Message: Codable, Sendable, Equatable, Identifiable {
+    public private(set) var fileReferences: [MessageFileReference]?
     public private(set) var sidePoint: String?
     public private(set) var sidechats: [SidechatLink]?
     public private(set) var attachments: [MessageAttachment]?
@@ -548,6 +561,7 @@ public struct Message: Codable, Sendable, Equatable, Identifiable {
         question: MessageQuestion? = nil,
         steps: [String]? = nil,
         attachments: [MessageAttachment]? = nil,
+        fileReferences: [MessageFileReference]? = nil,
         sidePoint: String? = nil,
         sidechats: [SidechatLink]? = nil
     ) {
@@ -567,6 +581,7 @@ public struct Message: Codable, Sendable, Equatable, Identifiable {
         self.question = question
         self.steps = steps
         self.attachments = attachments
+        self.fileReferences = fileReferences
     }
 
     public init(from decoder: any Decoder) throws {
@@ -587,6 +602,9 @@ public struct Message: Codable, Sendable, Equatable, Identifiable {
         sidePoint = try? fields.decodeIfPresent(String.self, forKey: .sidePoint)
         sidechats = try? fields.decodeIfPresent([SidechatLink].self, forKey: .sidechats)
         routineId = try fields.decodeIfPresent(String.self, forKey: .routineId)
+        if fields.contains(.fileReferences) {
+            fileReferences = (try? fields.decode([MessageFileReference].self, forKey: .fileReferences)) ?? []
+        }
         if var items = try? fields.nestedUnkeyedContainer(forKey: .attachments) {
             var cards: [MessageAttachment] = []
             while !items.isAtEnd {

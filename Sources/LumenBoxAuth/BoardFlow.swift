@@ -40,6 +40,7 @@ public final class BoardFlow {
     /// while it was on its way — so the card read since is kept (`latest(_:since:)`).
     private var clock = 0
     private var rereadAt: [String: Int] = [:]
+    private var activeReads: [String: UUID] = [:]
     private var cachedWorkIDs: Set<String> = []
     /// Counts the times the device's access was removed (`emptied`), and nothing else: a history
     /// or a family answered after one began is not the person's to see, while a reading that only
@@ -168,10 +169,14 @@ public final class BoardFlow {
     private func reread(_ id: String) async -> Work? {
         restoreCacheIfNeeded()
         let asked = generation
+        let ticket = UUID()
+        activeReads[id] = ticket
+        defer { if activeReads[id] == ticket { activeReads[id] = nil } }
         do {
             let transport = try await transportProvider()
             let read = try JSONDecoder().decode(Work.self, from: try await get("/api/v1/work/\(Self.component(id))", over: transport))
-            guard asked == generation else { return nil }
+            guard asked == generation, !Task.isCancelled, read.id == id,
+                  activeReads[id] == ticket else { return nil }
             clock += 1
             rereadAt[id] = clock
             cachedWorkIDs.remove(id)
@@ -198,7 +203,7 @@ public final class BoardFlow {
         } catch {
             // A reading a `load()` superseded changes nothing — neither a card nor a failure,
             // which would say of a card the list has since read again that it was not read.
-            guard asked == generation else { return nil }
+            guard asked == generation, !Task.isCancelled, activeReads[id] == ticket else { return nil }
             let problem = InstallationProblem.of(error)
             lastRefreshProblem = problem
             if case .accessRemoved = problem { emptied(by: problem) }

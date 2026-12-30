@@ -482,6 +482,7 @@ struct WorkScreen: View {
     let board: BoardFlow
     let conversations: ConversationsFlow
     @State private var current: Work?
+    @Environment(\.scenePhase) private var scenePhase
     @State private var opening: String?
     @State private var preview: PreparedPreviewFile?
     @State private var problem: InstallationProblem?
@@ -603,12 +604,9 @@ struct WorkScreen: View {
             breakdown
             history
         }
-        // The board's record takes the page's place only where it says a later moment than the one
-        // the page was opened with — the board's list may hold an older one than the roster gave —
-        // and where it says the same one, each fills the other in (`AgentWork.reconciled`).
-        .task {
-            guard let read = await board.card(work.id) else { return }
-            current = AgentWork.reconciled(work, with: read)
+        .task(id: scenePhase) {
+            guard scenePhase == .active else { return }
+            await followTask()
         }
         .task(id: shown.id) { await board.loadHistory(of: work.id) }
         .task(id: shown.id) { await readRuns() }
@@ -863,6 +861,28 @@ struct WorkScreen: View {
                 ProgressView()
             }
         }
+    }
+
+    /// A desktop decision can end the wait without an answer in this conversation.
+    private func followTask() async {
+        repeat {
+            if !deciding, let read = await board.refresh(work.id), !Task.isCancelled, !deciding {
+                let previous = shown
+                current = AgentWork.refreshed(previous, with: read)
+                if previous != shown {
+                    await board.loadHistory(of: work.id)
+                    if let connection = model.installations.first(where: { $0.id == board.connectionId }) {
+                        if let agent = shown.agentId ?? previous.agentId {
+                            await model.roster(for: connection).loadWork(agentId: agent)
+                        }
+                        if previous.waitsOnMe { await model.inbox(for: connection).load() }
+                    }
+                }
+            }
+            guard !emptied, !AgentWork.isFinished(shown.state), shown.activity != "ended",
+                  shown.waitsOnMe || shown.activity == "blocked" || shown.state == .known(.blocked) else { return }
+            do { try await Task.sleep(for: .seconds(5)) } catch { return }
+        } while !Task.isCancelled
     }
 
     private func decide(_ decision: WorkDecision.Decision) async {

@@ -24,6 +24,7 @@ struct ConversationMarkdownView: View {
     /// The agent's work: a task the words name by its id is a link to its page (`AgentWork`).
     var work: [Work] = []
     var attachments: [MessageAttachment] = []
+    var fileReferences: [MessageFileReference]?
     var earlierDeliveries: [MessageAttachment] = []
     var openFile: (MessageAttachment) -> Void = { _ in }
     @Environment(\.openURL) private var openURL
@@ -40,6 +41,7 @@ struct ConversationMarkdownView: View {
                 if let host = url.host, !host.isEmpty, let web = URL(string: "https:" + url.absoluteString) {
                     openURL(web)
                 } else if let file = MarkdownBlockParser.attachment(for: url, in: attachments,
+                                                                    references: fileReferences,
                                                                     earlierDeliveries: earlierDeliveries) {
                     openFile(file)
                 } else {
@@ -186,9 +188,11 @@ struct CodeBlockView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             HStack {
-                Text((language ?? "code").uppercased())
-                    .font(.caption2.weight(.semibold))
-                    .foregroundStyle(.secondary)
+                if let language, !["text", "plaintext", "txt"].contains(language.lowercased()) {
+                    Text(language.uppercased())
+                        .font(.caption2.weight(.semibold))
+                        .foregroundStyle(.secondary)
+                }
                 Spacer()
                 Button {
                     UIPasteboard.general.string = code
@@ -208,12 +212,13 @@ struct CodeBlockView: View {
                 .accessibilityLabel(copied ? String(localized: "Copied") : String(localized: "Copy code"))
             }
             .padding(.horizontal, 10)
-            .padding(.vertical, 6)
+            .padding(.top, 6)
             ScrollView(.horizontal, showsIndicators: false) {
                 Text(highlighted)
                     .font(.system(.callout, design: .monospaced))
                     .modifier(MessageSelection())
-                    .padding(10)
+                    .padding([.horizontal, .bottom], 10)
+                    .padding(.top, 3)
             }
         }
         .background(.fill.quaternary, in: RoundedRectangle(cornerRadius: 8))

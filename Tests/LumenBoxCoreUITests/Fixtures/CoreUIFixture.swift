@@ -94,7 +94,16 @@ actor CoreUITransport: StreamingTransport {
 
     *以上仅为测试资料。*
     """
-    private static let isReport = ["report", "report-long"].contains(CoreUIFixture.mode ?? "")
+    private static let isReport = ["report", "report-long", "received"].contains(CoreUIFixture.mode ?? "")
+    private static let screenshot: Data = {
+        let canvas = CGRect(x: 0, y: 0, width: 320, height: 144)
+        return UIGraphicsImageRenderer(size: canvas.size).pngData { context in
+            UIColor.systemTeal.setFill()
+            context.fill(canvas)
+            ("Noop  /  Noob" as NSString).draw(at: CGPoint(x: 26, y: 54),
+                                               withAttributes: [.font: UIFont.boldSystemFont(ofSize: 32), .foregroundColor: UIColor.white])
+        }
+    }()
     private static let attachmentName = isReport ? "对比研究.md" : "Session notes.txt"
     private static let attachmentType = isReport ? "text/markdown" : "text/plain"
     private static let attachmentBytes: Data = {
@@ -121,6 +130,7 @@ actor CoreUITransport: StreamingTransport {
     private var opener: Message?
     private var received: Message?
     private var answered = false
+    private var reportReads = 0
     private var otherDeviceDecided = false
     private var showsApproval: Bool { ["approval", "remote", "markdown", "turns", "turns-zh", "turns-en"].contains(CoreUIFixture.mode ?? "") }
     private var enabled = true
@@ -234,7 +244,7 @@ actor CoreUITransport: StreamingTransport {
                                        scopes: ["chat:write", "agents:read", "work:decide"], createdAt: Self.timestamp, expiresAt: Self.timestamp)
             ))
         case ("GET", Self.root + "/conversations"):
-            return try json(ConversationPage(items: opener == nil && !showsApproval && !["report", "report-long", "math", "history", "export", "export-long", "cards", "cards-hold", "sidechat", "sidechat-long", "blocked", "answer-replay"].contains(CoreUIFixture.mode ?? "") ? [] : [conversation]))
+            return try json(ConversationPage(items: opener == nil && !showsApproval && !["report", "report-long", "received", "math", "history", "export", "export-long", "cards", "cards-hold", "sidechat", "sidechat-long", "blocked", "answer-replay"].contains(CoreUIFixture.mode ?? "") ? [] : [conversation]))
         case ("POST", Self.root + "/conversations"):
             let value = try input(StartConversation.self, request)
             guard value.agentId == conversation.agentId, !value.text.isEmpty,
@@ -326,6 +336,22 @@ actor CoreUITransport: StreamingTransport {
                 Message(id: "request", conversationId: conversation.id, kind: .known(.person), text: "请整理发布说明和周报。"),
                 Message(id: "report", conversationId: conversation.id, kind: .known(.agent), text: "周报还缺一份数据，需要等周五的统计吗？")
             ] + saved))
+        case ("GET", Self.chat + "/messages") where CoreUIFixture.mode == "received":
+            return raw(#"""
+            {"items":[
+              {"id":"ask","conversationId":"studio-chat","kind":"person","text":"这张截图的出处是什么？","files":["截图.png"],
+               "attachments":[{"id":"in_picture","name":"截图.png","mimeType":"image/png","sizeBytes":\#(Self.screenshot.count)}]},
+              {"id":"continued","conversationId":"studio-chat","kind":"notice","label":"continued from a handoff the host wrote"},
+              {"id":"receipt","conversationId":"studio-chat","kind":"notice","label":"System context","text":"已核对截图"},
+              {"id":"report","conversationId":"studio-chat","kind":"agent",
+               "text":"核对步骤：\n\n```text\n识别截图\n核对来源\n```\n\n[下载《Noop 与 Noob 对比研究》](/home/box/work/research/noop-noob/对比研究.md)",
+               "fileReferences":[{"href":"/home/box/work/research/noop-noob/%E5%AF%B9%E6%AF%94%E7%A0%94%E7%A9%B6.md","name":"对比研究.md","deliverableId":"studio-deliverable"}]}
+            ]}
+            """#)
+        case ("GET", Self.root + "/attachments/in_picture"):
+            return raw(#"{"id":"in_picture","conversationId":"studio-chat","name":"截图.png","mimeType":"image/png","sizeBytes":\#(Self.screenshot.count),"sha256":"\#(digest(Self.screenshot))","url":"/api/v1/attachments/in_picture/content?link=fixture","urlExpiresAt":"\#(Self.timestamp)"}"#)
+        case ("GET", Self.root + "/attachments/in_picture/content") where !request.requiresCredential:
+            return TransportResponse(statusCode: 200, body: Self.screenshot)
         case ("GET", Self.chat + "/messages") where CoreUIFixture.mode == "blocked":
             return try json(MessagePage(items: [
                 Message(id: "request", conversationId: conversation.id, kind: .known(.person), text: "请整理发布说明和周报。"),
@@ -423,6 +449,8 @@ actor CoreUITransport: StreamingTransport {
             return raw(#"{"id":"studio-attachment","conversationId":"studio-chat","name":"\#(Self.attachmentName)","mimeType":"\#(Self.attachmentType)","sizeBytes":\#(Self.attachmentBytes.count),"sha256":"\#(digest(Self.attachmentBytes))","url":"\#(Self.attachmentContent)","urlExpiresAt":"\#(Self.timestamp)"}"#)
         case ("GET", Self.attachment + "/content") where request.path == Self.attachmentContent && !request.requiresCredential:
             return TransportResponse(statusCode: 200, body: Self.attachmentBytes)
+        case ("GET", Self.root + "/inbox") where CoreUIFixture.mode == "blocked":
+            return raw(reportReads > 1 ? #"{"items":[]}"# : #"{"items":[{"id":"studio-question","kind":"question","title":"确认周报日期","detail":"需要等周五的统计吗？","decision":true,"actions":["answer"],"stepUpRequired":false,"question":{"options":["需要","不用"]}}]}"#)
         case ("GET", Self.root + "/inbox"):
             if ["turns", "markdown"].contains(CoreUIFixture.mode ?? ""), answered { return raw(#"{"items":[]}"#) }
             if ["turns-zh", "turns-en"].contains(CoreUIFixture.mode ?? "") { return raw(#"{"items":[]}"#) }
@@ -454,8 +482,25 @@ actor CoreUITransport: StreamingTransport {
             return try json(Board(columns: [
                 BoardColumn(id: work.state, title: "Studio", total: 1, cards: [work])
             ]))
+        case ("GET", Self.root + "/work/report") where CoreUIFixture.mode == "blocked":
+            reportReads += 1
+            let done = reportReads > 1
+            return try json(Work(id: "report", title: "准备周报", state: done ? .known(.done) : .known(.blocked),
+                                 topLevelId: "report", agentId: "studio-agent", waitsOnMe: !done,
+                                 waitKind: done ? nil : .known(.question), displayState: done ? "done" : "answer",
+                                 activity: done ? "ended" : "blocked", deliverableIds: [],
+                                 createdAt: Self.timestamp, updatedAt: Self.timestamp))
+        case ("GET", Self.root + "/work/report/history"):
+            return try json(WorkChangePage(items: []))
         case ("GET", Self.root + "/work"):
             if CoreUIFixture.mode == "blocked" {
+                if reportReads > 1 {
+                    return raw(#"""
+                    {"items":[{"id":"studio-task","title":"整理发布说明","state":"open","topLevelId":"studio-task","agentId":"studio-agent",
+                    "displayState":"stuck","activity":"blocked","waitsOnMe":false,"deliverableIds":[],"createdAt":"\#(Self.timestamp)","updatedAt":"\#(Self.timestamp)"}],
+                    "counts":{"running":0,"queued":0,"waiting":0,"blocked":1,"ended":1,"unknown":0,"waitsOnMe":0}}
+                    """#)
+                }
                 let counts = request.path.contains("includeCounts=true")
                     ? #","counts":{"running":0,"queued":0,"waiting":0,"blocked":2,"ended":0,"unknown":0,"waitsOnMe":1}"# : ""
                 return raw(#"""
@@ -494,7 +539,7 @@ actor CoreUITransport: StreamingTransport {
         case Self.chat + "/stream":
             if CoreUIFixture.mode == "answer-replay" { return replay }
             if CoreUIFixture.mode?.hasPrefix("turns") == true { return CoreUIEventStream([]) }
-            if ["report", "report-long", "math", "delivery", "export", "export-long", "cards", "cards-hold", "sidechat", "sidechat-long", "blocked"].contains(CoreUIFixture.mode ?? "") { return CoreUIEventStream([]) }
+            if ["report", "report-long", "received", "math", "delivery", "export", "export-long", "cards", "cards-hold", "sidechat", "sidechat-long", "blocked"].contains(CoreUIFixture.mode ?? "") { return CoreUIEventStream([]) }
             if CoreUIFixture.mode == "markdown" {
                 let rows = (1...60).map { "| 文件\($0) | 完成 | \($0) |" }.joined(separator: "\n")
                 let code = (1...60).map { "let item\($0) = \"内容\"" }.joined(separator: "\n")

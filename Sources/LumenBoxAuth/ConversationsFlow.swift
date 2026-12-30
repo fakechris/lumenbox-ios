@@ -384,7 +384,7 @@ public final class ConversationsFlow {
             inboxChanged()
         }
         switch change.type {
-        case .known(.work), .known(.agent):
+        case .known(.work), .known(.agent), .known(.inbox):
             rosterChanged()
         default:
             break
