@@ -621,7 +621,7 @@ struct ConversationScreen: View {
 
     private func timelineList(_ proxy: ScrollViewProxy, viewportHeight: CGFloat) -> some View {
         let items = timeline
-        let turns = ProcessTurns(items)
+        let turns = ProcessTurns(items, record: flow.displayedMessages + flow.echoes)
         let visible = rows(turns.visible(items, collapsed: collapsedTurns))
         return List {
             if flow.hasOlder {

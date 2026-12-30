@@ -46,11 +46,17 @@ final class CoreFlowsTests: XCTestCase {
         files.activate()
         let close = files.buttons["QLOverlayDoneButtonAccessibilityIdentifier"]
         if close.waitForExistence(timeout: 2) { close.tap() }
-        let saved = files.cells["对比研究, md"].firstMatch
-        XCTAssertTrue(saved.waitForExistence(timeout: 10))
+        let saved = files.cells.containing(.staticText, identifier: "对比研究").firstMatch
+        if !saved.wait(for: \.isHittable, toEqual: true, timeout: 5) {
+            // Recents may not have indexed the new document on a fresh simulator.
+            files.buttons["Browse"].firstMatch.tap()
+            let local = files.staticTexts["On My iPhone"].firstMatch
+            if local.waitForExistence(timeout: 3), local.isHittable { local.tap() }
+        }
+        XCTAssertTrue(saved.wait(for: \.isHittable, toEqual: true, timeout: 10), files.debugDescription)
         capture("files-saved")
         saved.tap()
-        let content = files.textViews.containing(NSPredicate(format: "value BEGINSWITH %@", "# 示例报告")).firstMatch
+        let content = files.textViews.matching(NSPredicate(format: "value BEGINSWITH %@", "# 示例报告")).firstMatch
         XCTAssertTrue(content.waitForExistence(timeout: 10))
         XCTAssertTrue((content.value as? String)?.contains("本次只做了静态核查。") == true)
         capture("files-open")

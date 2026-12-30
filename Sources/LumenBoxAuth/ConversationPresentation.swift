@@ -99,9 +99,8 @@ public struct ProcessTurns {
     public private(set) var groups: [String: [String]] = [:]
     public private(set) var earlierDeliveries: [String: [MessageAttachment]] = [:]
 
-    public init(_ items: [ConversationTimelineItem]) {
+    public init(_ items: [ConversationTimelineItem], record: [Message]? = nil) {
         var start: Message?
-        var deliveries: [String: MessageAttachment] = [:]
         for item in items {
             switch item {
             case .message(let message):
@@ -111,24 +110,43 @@ public struct ProcessTurns {
                 switch message.kind {
                 case .known(.person), .known(.notice):
                     start = message
-                    deliveries.removeAll()
                 case .known(.teammate), .other: start = nil
                 default: break
-                }
-                if start == nil { deliveries.removeAll() }
-                if start != nil, message.kind == .known(.agent) {
-                    if message.text?.contains("/outbox/") == true, !deliveries.isEmpty {
-                        earlierDeliveries[message.id] = Array(deliveries.values)
-                    }
-                    for file in message.attachments ?? [] {
-                        if let id = file.deliverableId { deliveries[id] = file }
-                    }
                 }
             case .processGroup(let group):
                 if group.id.hasPrefix(ConversationFlow.standInPrefix) { start = nil }
                 guard let start else { continue }
                 owner[group.id] = start.id
                 groups[start.id, default: []].append(group.id)
+            }
+        }
+        // Hidden notices still delimit legacy deliveries, even when progress stays in the same capsule.
+        let messages = record ?? items.compactMap { item -> Message? in
+            if case .message(let message) = item { return message }
+            return nil
+        }
+        var deliveries: [String: MessageAttachment] = [:]
+        var conversation: String?
+        for message in messages {
+            if message.conversationId != conversation || message.id.hasPrefix(ConversationFlow.standInPrefix) {
+                conversation = nil
+                deliveries.removeAll()
+            }
+            switch message.kind {
+            case .known(.person), .known(.notice):
+                conversation = message.conversationId
+                deliveries.removeAll()
+            case .known(.teammate), .other:
+                conversation = nil
+                deliveries.removeAll()
+            case .known(.agent) where conversation != nil:
+                if message.text?.contains("/outbox/") == true, !deliveries.isEmpty {
+                    earlierDeliveries[message.id] = Array(deliveries.values)
+                }
+                for file in message.attachments ?? [] {
+                    if let id = file.deliverableId { deliveries[id] = file }
+                }
+            default: break
             }
         }
     }

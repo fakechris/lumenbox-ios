@@ -224,13 +224,14 @@ public final class RosterFlow {
     /// stands; an installation gone takes it along. Two readings of one agent's work may be under
     /// way at once (the conversation's and one the roster's changes asked for): only the latest
     /// asked for is kept, whichever answers first.
-    public func loadWork(agentId: String) async {
+    @discardableResult
+    public func loadWork(agentId: String) async -> Bool {
         if agentWork[agentId] == nil {
             agentWork[agentId] = cachedSnapshot(agentId: agentId)
         }
         workGenerations[agentId, default: 0] += 1
         let asked = workGenerations[agentId]
-        guard let transport = try? await transportProvider() else { return }
+        guard let transport = try? await transportProvider() else { return false }
         do {
             var counts: WorkCounts?
             let items = try await everyPage(of: transport, list: "/api/v1/work", includeCounts: true, filter: "agentId=\(InboxFlow.component(agentId))") { page in
@@ -239,20 +240,22 @@ public final class RosterFlow {
                 return (work.items.map(\.id), work.items, work.nextCursor)
             }
             let read = WorkPage(items: items, counts: counts)
-            guard workGenerations[agentId] == asked else { return }
+            guard workGenerations[agentId] == asked else { return false }
             agentWork[agentId] = read
             if let offline = try? sessionStore.offline() {
                 try? offline.put(read, table: "roster", key: "work:" + agentId)
             }
+            return true
         } catch let problem as InstallationProblem where problem == .accessRemoved {
-            guard workGenerations[agentId] == asked else { return }
+            guard workGenerations[agentId] == asked else { return false }
             agentWork[agentId] = nil
             if let offline = try? sessionStore.offline() {
                 try? offline.put([Work](), table: "roster", key: "work:" + agentId)
             }
         } catch {
-            // Asked for again.
+            return false
         }
+        return false
     }
 
     // MARK: - Inside

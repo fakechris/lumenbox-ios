@@ -915,6 +915,10 @@ struct MarkdownBlockParserTests {
         let followUp = Message(id: "follow-up", conversationId: "c-1", kind: .known(.person), text: "还有呢？")
         let separate = ProcessTurns([.message(question), .message(delivery), .message(followUp), .message(reply)])
         #expect(separate.earlierDeliveries[reply.id] == nil)
+        let hidden = Message(id: "system", conversationId: "c-1", kind: .known(.notice), label: "System context")
+        let record = [question, delivery, hidden, reply]
+        let folded = ProcessTurns(ConversationTimeline.build(from: record), record: record)
+        #expect(folded.earlierDeliveries[reply.id] == nil)
     }
 
     @Test func proseGroupsKeepInlineSourceAndContinuationLines() {
