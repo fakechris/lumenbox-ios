@@ -639,11 +639,15 @@ final class CoreFlowsTests: XCTestCase {
         capture("send-while-working")
         send.tap()
         XCTAssertTrue(send.waitForNonExistence(timeout: 5))
-        XCTAssertNotEqual(input.value as? String, "你好")
         // Sending did not stop the turn, which this fixture ends only on a stop.
         XCTAssertTrue(stop.waitForExistence(timeout: 5))
         XCTAssertFalse(app.staticTexts["本轮已停止"].exists)
-        XCTAssertTrue(app.staticTexts["你好"].waitForExistence(timeout: 5))
+        // A message that did not go through puts its words back in the composer. (Its row is above
+        // the answer still being written, out of view, so it is not looked for here.)
+        let returned = XCTNSPredicateExpectation(predicate: NSPredicate(format: "value == %@", "你好"), object: input)
+        returned.isInverted = true
+        XCTAssertEqual(XCTWaiter.wait(for: [returned], timeout: 3), .completed)
+        XCTAssertTrue(stop.exists)
         capture("sent-while-working")
     }
 
