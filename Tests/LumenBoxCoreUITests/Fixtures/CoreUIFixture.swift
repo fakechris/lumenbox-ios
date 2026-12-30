@@ -286,6 +286,10 @@ actor CoreUITransport: StreamingTransport {
             guard valid, action.clientMessageId == request.idempotencyKey,
                   cardReceipts.insert(action.surfaceId).inserted else { return TransportResponse(statusCode: 400) }
             return raw("{}")
+        case ("POST", Self.chat + "/messages") where CoreUIFixture.mode == "markdown":
+            let value = try input(SendMessage.self, request)
+            return try json(MessageSent(messageId: "while-running", clientMessageId: value.clientMessageId,
+                                        conversationId: conversation.id, acceptedAt: Self.timestamp))
         case ("POST", Self.chat + "/messages") where CoreUIFixture.mode == "sidechat-long":
             let value = try input(SendMessage.self, request)
             received = Message(id: "continued", conversationId: conversation.id, kind: .known(.person),

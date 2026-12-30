@@ -8380,6 +8380,28 @@
         }
       }
     },
+    "Sign out of %@?": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "退出 %@？"
+          }
+        }
+      }
+    },
+    "Send saves this on your phone. It goes out the next time you open LumenBox.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "点“发送”后先存在这台手机上，下次打开 LumenBox 时发出。"
+          }
+        }
+      }
+    },
     "Shares sent": {
       "extractionState": "manual",
       "localizations": {

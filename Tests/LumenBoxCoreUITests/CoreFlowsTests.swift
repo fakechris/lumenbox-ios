@@ -604,8 +604,9 @@ final class CoreFlowsTests: XCTestCase {
         XCTAssertTrue(app.staticTexts["approval.receipt"].label.contains("Allowed"))
         XCTAssertEqual(input.value as? String, "你好")
         capture("allowed-during-stream")
+        XCTAssertTrue(app.buttons["Send"].isEnabled)
         app.buttons["Stop"].tap()
-        XCTAssertTrue(app.buttons["Send"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.buttons["Stop"].waitForNonExistence(timeout: 5))
         XCTAssertEqual(input.value as? String, "你好")
         XCTAssertTrue(app.staticTexts["本轮已停止"].waitForExistence(timeout: 5))
         capture("stopped-with-draft")
@@ -616,6 +617,38 @@ final class CoreFlowsTests: XCTestCase {
         app.buttons["Send"].tap()
         XCTAssertEqual(input.value as? String, "你好ma")
         capture("unconfirmed-pinyin")
+    }
+
+    func testSendWhileAgentWorks() {
+        let app = launch("markdown")
+        app.tabBars.buttons["Matters"].tap()
+        let title = app.staticTexts["Publish release notes"]
+        XCTAssertTrue(title.waitForExistence(timeout: 10))
+        title.tap()
+        let stop = app.buttons["Stop"]
+        let send = app.buttons["Send"]
+        XCTAssertTrue(stop.waitForExistence(timeout: 10))
+        XCTAssertFalse(send.isEnabled)
+
+        let input = element("conversation.input", in: app)
+        input.tap()
+        let composed = XCTNSPredicateExpectation(predicate: NSPredicate(format: "value == %@", "你好"), object: input)
+        XCTAssertEqual(XCTWaiter.wait(for: [composed], timeout: 10), .completed)
+        XCTAssertTrue(send.wait(for: \.isEnabled, toEqual: true, timeout: 5))
+        XCTAssertTrue(stop.exists)
+        capture("send-while-working")
+        send.tap()
+        XCTAssertTrue(send.wait(for: \.isEnabled, toEqual: false, timeout: 5))
+        // Sending did not stop the turn, which this fixture ends only on a stop.
+        XCTAssertTrue(stop.waitForExistence(timeout: 5))
+        XCTAssertFalse(app.staticTexts["本轮已停止"].exists)
+        // A message that did not go through puts its words back in the composer. (Its row is above
+        // the answer still being written, out of view, so it is not looked for here.)
+        let returned = XCTNSPredicateExpectation(predicate: NSPredicate(format: "value == %@", "你好"), object: input)
+        returned.isInverted = true
+        XCTAssertEqual(XCTWaiter.wait(for: [returned], timeout: 3), .completed)
+        XCTAssertTrue(stop.exists)
+        capture("sent-while-working")
     }
 
     func testApprovalOpensInDock() {
