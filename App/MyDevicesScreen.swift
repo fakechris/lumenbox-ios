@@ -12,6 +12,7 @@ struct InstallationScreen: View {
     @Environment(AppModel.self) private var model
     @Environment(\.dismiss) private var dismiss
     @State private var confirmingForget = false
+    @State private var confirmingSignOut = false
 
     private var isPersonalMac: Bool { installation.kind == .personalMac }
     private var flow: PersonalMacFlow { model.personal }
@@ -47,11 +48,9 @@ struct InstallationScreen: View {
                     }
                 } else {
                     Button("Sign out", role: .destructive) {
-                        Task {
-                            await pushDelegate.prepareForRemoval(installation)
-                            model.signOut(installation)
-                        }
+                        confirmingSignOut = true
                     }
+                    .accessibilityIdentifier("installation.sign-out")
                 }
             } footer: {
                 Text(isPersonalMac
@@ -66,6 +65,22 @@ struct InstallationScreen: View {
         .onChange(of: model.installations, initial: false) { _, installations in
             // `401 access-removed`, the device removed, signed out, the Mac forgotten: back out.
             if !installations.contains(where: { $0.id == installation.id }) { dismiss() }
+        }
+        // Asked first here as it is in 我: signing out deletes what this phone holds.
+        .confirmationDialog(
+            L10n.format("Sign out of %@?", installation.displayName),
+            isPresented: $confirmingSignOut,
+            titleVisibility: .visible
+        ) {
+            Button("Sign out", role: .destructive) {
+                Task {
+                    await pushDelegate.prepareForRemoval(installation)
+                    model.signOut(installation)
+                }
+            }
+            Button("Cancel", role: .cancel) {}
+        } message: {
+            Text(RemovalCopy.message(for: installation))
         }
         // Names the Mac, and says what goes (`INV-2666`).
         .confirmationDialog(

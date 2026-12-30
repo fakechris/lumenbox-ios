@@ -73,6 +73,9 @@ struct ShareSheetView: View {
                 phrases
                 TextField("Add a note", text: $model.note, axis: .vertical)
                     .lineLimit(1...4)
+            } footer: {
+                // Nothing is asked of a server from here: said before Send, as the sheet closes on it.
+                Text("Send saves this on your phone. It goes out the next time you open LumenBox.")
             }
             if !model.items.isEmpty || !notices.isEmpty {
                 Section("What is shared") {
