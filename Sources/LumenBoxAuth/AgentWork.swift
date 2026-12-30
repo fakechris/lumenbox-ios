@@ -107,6 +107,14 @@ public enum AgentWork {
         return record.updatedAt != other.updatedAt
     }
 
+    /// A direct read wins a timestamp tie on status. Don't fill cleared wait fields from the old list.
+    public static func refreshed(_ current: Work, with read: Work) -> Work {
+        guard read.id == current.id, !isLater(current, than: read) else { return current }
+        if current.state != read.state || current.waitsOnMe != read.waitsOnMe ||
+            current.displayState != read.displayState || current.activity != read.activity { return read }
+        return reconciled(read, with: current)
+    }
+
     /// The record a work page shows, of the one it was opened with and one the board holds: the
     /// one that says the later moment (`isLater`). At the same moment neither is a change, and
     /// what one knows and the other does not is more of the same record — a list may leave what

@@ -99,9 +99,8 @@ public struct ProcessTurns {
     public private(set) var groups: [String: [String]] = [:]
     public private(set) var earlierDeliveries: [String: [MessageAttachment]] = [:]
 
-    public init(_ items: [ConversationTimelineItem]) {
+    public init(_ items: [ConversationTimelineItem], record: [Message]? = nil) {
         var start: Message?
-        var deliveries: [String: MessageAttachment] = [:]
         for item in items {
             switch item {
             case .message(let message):
@@ -111,24 +110,43 @@ public struct ProcessTurns {
                 switch message.kind {
                 case .known(.person), .known(.notice):
                     start = message
-                    deliveries.removeAll()
                 case .known(.teammate), .other: start = nil
                 default: break
-                }
-                if start == nil { deliveries.removeAll() }
-                if start != nil, message.kind == .known(.agent) {
-                    if message.text?.contains("/outbox/") == true, !deliveries.isEmpty {
-                        earlierDeliveries[message.id] = Array(deliveries.values)
-                    }
-                    for file in message.attachments ?? [] {
-                        if let id = file.deliverableId { deliveries[id] = file }
-                    }
                 }
             case .processGroup(let group):
                 if group.id.hasPrefix(ConversationFlow.standInPrefix) { start = nil }
                 guard let start else { continue }
                 owner[group.id] = start.id
                 groups[start.id, default: []].append(group.id)
+            }
+        }
+        // Hidden notices still delimit legacy deliveries, even when progress stays in the same capsule.
+        let messages = record ?? items.compactMap { item -> Message? in
+            if case .message(let message) = item { return message }
+            return nil
+        }
+        var deliveries: [String: MessageAttachment] = [:]
+        var conversation: String?
+        for message in messages {
+            if message.conversationId != conversation || message.id.hasPrefix(ConversationFlow.standInPrefix) {
+                conversation = nil
+                deliveries.removeAll()
+            }
+            switch message.kind {
+            case .known(.person), .known(.notice):
+                conversation = message.conversationId
+                deliveries.removeAll()
+            case .known(.teammate), .other:
+                conversation = nil
+                deliveries.removeAll()
+            case .known(.agent) where conversation != nil:
+                if message.text?.contains("/outbox/") == true, !deliveries.isEmpty {
+                    earlierDeliveries[message.id] = Array(deliveries.values)
+                }
+                for file in message.attachments ?? [] {
+                    if let id = file.deliverableId { deliveries[id] = file }
+                }
+            default: break
             }
         }
     }
@@ -271,7 +289,21 @@ public enum ConversationTimeline {
             case .known(.steps):
                 appendToBuffer(messageID: message.id, entries: stepEntries(of: message))
 
-            case .known(.notice), .known(.status):
+            case .known(.notice):
+                let label = (message.label ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+                let words = (message.text ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+                let internalLabels = ["", "System context", "System", "系统", "continued from a handoff the host wrote"]
+                if internalLabels.contains(label), !label.isEmpty || internalLabels.contains(words) {
+                    var entries = stepEntries(of: message)
+                    if !internalLabels.contains(words) {
+                        entries.append(ProcessEntry(id: "\(message.id):notice", kind: .toolStep, text: words, finished: true))
+                    }
+                    appendToBuffer(messageID: message.id, entries: entries)
+                    continue
+                }
+                flushBuffer()
+                items.append(.message(message))
+            case .known(.status):
                 // Notices delimit turns (even without a label); status may be a failure reason.
                 flushBuffer()
                 items.append(.message(message))
@@ -327,6 +359,7 @@ public enum ConversationTimeline {
                         question: message.question,
                         steps: nil,
                         attachments: message.attachments,
+                        fileReferences: message.fileReferences,
                         sidePoint: message.sidePoint,
                         sidechats: message.sidechats
                     )))
@@ -386,7 +419,8 @@ public enum ConversationTimeline {
 
 extension Message {
     var isAgentAnswer: Bool {
-        kind == .known(.agent) && (aside != true || attachments?.isEmpty == false || files?.isEmpty == false)
+        kind == .known(.agent) && (aside != true || attachments?.isEmpty == false ||
+                                  files?.isEmpty == false || fileReferences?.isEmpty == false)
     }
 }
 
@@ -615,8 +649,8 @@ public enum MarkdownBlockParser {
                 source.insert(contentsOf: boundary, at: end)
             }
         }
-        if source.contains("/outbox/") {
-            let path = /\]\((\/home\/box\/work\/chats\/[^\s()<>]+\/outbox\/[^\/\n()<>]+ [^\/\n()<>]*\.md)\)/
+        if source.contains("/home/box/work/") {
+            let path = /\]\((\/home\/box\/work\/[^\n()<>]+ [^\n()<>]*\.md)\)/
             let original = source
             for match in original.matches(of: path).reversed() {
                 guard !Stream.insideCode(original[..<match.range.lowerBound]) else { continue }
@@ -631,14 +665,22 @@ public enum MarkdownBlockParser {
         return result
     }
 
-    /// An outbox path identifies an attachment, never a local file or a download URL.
+    /// Only the host can bind a Markdown destination to a deliverable. Older hosts
+    /// supply sent copies for outbox links instead.
     public static func attachment(for url: URL, in attachments: [MessageAttachment],
+                                  references: [MessageFileReference]? = nil,
                                   earlierDeliveries: [MessageAttachment] = []) -> MessageAttachment? {
         guard url.scheme == nil, url.host == nil, url.query == nil, url.fragment == nil else { return nil }
         let path = url.path(percentEncoded: false)
         let parts = path.split(separator: "/", omittingEmptySubsequences: false)
+        guard path.hasPrefix("/home/box/work/"),
+              parts.dropFirst().allSatisfy({ !$0.isEmpty && $0 != "." && $0 != ".." }) else { return nil }
+        if let references {
+            let matches = references.filter { $0.href == url.absoluteString }
+            guard matches.count == 1, let match = matches.first, !match.deliverableId.isEmpty else { return nil }
+            return match.attachment
+        }
         guard path.hasPrefix("/home/box/work/chats/"), parts.count >= 8,
-              parts.dropFirst().allSatisfy({ !$0.isEmpty && $0 != "." && $0 != ".." }),
               parts[parts.count - 2] == "outbox", let name = parts.last else { return nil }
         let local = attachments.filter { $0.name == name }
         let matches = local.isEmpty ? earlierDeliveries.filter { $0.name == name && $0.deliverableId != nil } : local

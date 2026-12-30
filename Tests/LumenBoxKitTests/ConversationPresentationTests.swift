@@ -835,6 +835,53 @@ struct MarkdownBlockParserTests {
         #expect(String(MarkdownBlockParser.inline("`" + code + "`").characters) == code)
     }
 
+    @Test func directReadClearsAnAnsweredOrManuallyCompletedWait() {
+        func task(_ state: WorkState, _ date: String) -> Work {
+            Work(id: "report", title: "Report", state: .known(state), topLevelId: "report",
+                 waitsOnMe: state == .blocked, waitKind: state == .blocked ? .known(.question) : nil,
+                 deliverableIds: [], createdAt: date, updatedAt: date)
+        }
+        let held = task(.blocked, "2026-12-30T08:00:00Z")
+        for state in [WorkState.done, .doing] {
+            let fresh = task(state, held.updatedAt)
+            #expect(AgentWork.refreshed(held, with: fresh) == fresh)
+            #expect(AgentWork.refreshed(fresh, with: task(.blocked, "2026-12-30T07:00:00Z")) == fresh)
+        }
+    }
+
+    @Test func internalNoticesKeepPublicProgressInTheTurn() throws {
+        let messages = ["continued from a handoff the host wrote", "System context", "系统"].enumerated().map {
+            Message(id: String($0.offset), conversationId: "c", kind: .known(.notice), text: $0.element, label: $0.element)
+        }
+        let result = Message(id: "result", conversationId: "c", kind: .known(.notice), text: "Report ready", label: "System context")
+        let task = Message(id: "request", conversationId: "c", kind: .known(.person), text: "Report")
+        let items = ConversationTimeline.build(from: [task] + messages + [result])
+        #expect(items.count == 2)
+        guard case .processGroup(let group) = items.last else { Issue.record("Missing progress"); return }
+        #expect(group.entries.map(\.text) == ["Report ready"])
+        #expect(ProcessTurns(items).owner[group.id] == task.id)
+    }
+
+    @Test func historicalReferenceSurvivesCacheAndReasoningExtraction() throws {
+        let path = "/home/box/work/research/noop-noob/对比研究.md"
+        let href = "/home/box/work/research/noop-noob/%E5%AF%B9%E6%AF%94%E7%A0%94%E7%A9%B6.md"
+        let json = #"{"id":"r","conversationId":"c","kind":"agent","text":"<think>thinking</think>[下载](\#(path))","fileReferences":[{"href":"\#(href)","name":"对比研究.md","deliverableId":"dl_a"}]}"#
+        let decoded = try JSONDecoder().decode(Message.self, from: Data(json.utf8))
+        let cached = try JSONDecoder().decode(Message.self, from: JSONEncoder().encode(decoded))
+        guard case .message(let message) = ConversationTimeline.build(from: [cached]).last else {
+            Issue.record("Missing report"); return
+        }
+        let refs = try #require(message.fileReferences)
+        let url = try #require(MarkdownBlockParser.inline(message.text ?? "").runs.first?.link)
+        let file = try #require(MarkdownBlockParser.attachment(for: url, in: [], references: refs))
+        #expect(file.deliverableId == "dl_a")
+        #expect(file.unavailable == true)
+        #expect(MarkdownBlockParser.attachment(for: url, in: [file], references: []) == nil)
+        #expect(MarkdownBlockParser.attachment(for: url, in: [], references: refs + refs) == nil)
+        let other = try #require(URL(string: "/home/box/work/reports/对比研究.md"))
+        #expect(MarkdownBlockParser.attachment(for: other, in: [file], references: refs) == nil)
+    }
+
     @Test func outboxLinksRequireOneMatchingMessageFile() throws {
         let file = try JSONDecoder().decode(MessageAttachment.self, from: Data(
             #"{"id":"report","name":"示例报告.md"}"#.utf8
@@ -868,6 +915,10 @@ struct MarkdownBlockParserTests {
         let followUp = Message(id: "follow-up", conversationId: "c-1", kind: .known(.person), text: "还有呢？")
         let separate = ProcessTurns([.message(question), .message(delivery), .message(followUp), .message(reply)])
         #expect(separate.earlierDeliveries[reply.id] == nil)
+        let hidden = Message(id: "system", conversationId: "c-1", kind: .known(.notice), label: "System context")
+        let record = [question, delivery, hidden, reply]
+        let folded = ProcessTurns(ConversationTimeline.build(from: record), record: record)
+        #expect(folded.earlierDeliveries[reply.id] == nil)
     }
 
     @Test func proseGroupsKeepInlineSourceAndContinuationLines() {

@@ -482,6 +482,10 @@ struct WorkScreen: View {
     let board: BoardFlow
     let conversations: ConversationsFlow
     @State private var current: Work?
+    @State private var pendingAgents: Set<String> = []
+    @State private var pendingInbox = false
+    @State private var pendingHistory = false
+    @Environment(\.scenePhase) private var scenePhase
     @State private var opening: String?
     @State private var preview: PreparedPreviewFile?
     @State private var problem: InstallationProblem?
@@ -603,12 +607,9 @@ struct WorkScreen: View {
             breakdown
             history
         }
-        // The board's record takes the page's place only where it says a later moment than the one
-        // the page was opened with — the board's list may hold an older one than the roster gave —
-        // and where it says the same one, each fills the other in (`AgentWork.reconciled`).
-        .task {
-            guard let read = await board.card(work.id) else { return }
-            current = AgentWork.reconciled(work, with: read)
+        .task(id: scenePhase) {
+            guard scenePhase == .active else { return }
+            await followTask()
         }
         .task(id: shown.id) { await board.loadHistory(of: work.id) }
         .task(id: shown.id) { await readRuns() }
@@ -865,6 +866,50 @@ struct WorkScreen: View {
         }
     }
 
+    /// A desktop decision can end the wait without an answer in this conversation.
+    private func followTask() async {
+        var readTask = true
+        repeat {
+            if readTask, !deciding {
+                let read = await board.refresh(work.id)
+                guard !Task.isCancelled, !emptied else { return }
+                if !deciding, let read {
+                    let previous = shown
+                    current = AgentWork.refreshed(previous, with: read)
+                    refreshProblem = nil
+                    if previous != shown {
+                        pendingHistory = true
+                        pendingAgents.formUnion([previous.agentId, shown.agentId].compactMap { $0 })
+                        pendingInbox = pendingInbox || previous.waitsOnMe || shown.waitsOnMe
+                    }
+                } else if !deciding, board.lastRefreshProblem == .offline,
+                          let cached = board.work.first(where: { $0.id == work.id }) {
+                    current = AgentWork.reconciled(shown, with: cached)
+                }
+            }
+            if pendingHistory {
+                await board.loadHistory(of: work.id)
+                pendingHistory = board.historyProblems[work.id] != nil
+            }
+            guard !Task.isCancelled, !emptied,
+                  let connection = model.installations.first(where: { $0.id == board.connectionId }) else { return }
+            for agent in pendingAgents {
+                if await model.roster(for: connection).loadWork(agentId: agent) {
+                    pendingAgents.remove(agent)
+                }
+            }
+            if pendingInbox {
+                let inbox = model.inbox(for: connection)
+                await inbox.load()
+                pendingInbox = inbox.lastReadProblem != nil
+            }
+            readTask = !AgentWork.isFinished(shown.state) && shown.activity != "ended" &&
+                (shown.waitsOnMe || shown.activity == "blocked" || shown.state == .known(.blocked))
+            guard readTask || pendingHistory || pendingInbox || !pendingAgents.isEmpty else { return }
+            do { try await Task.sleep(for: .seconds(5)) } catch { return }
+        } while !Task.isCancelled
+    }
+
     private func decide(_ decision: WorkDecision.Decision) async {
         let went = await board.decide(
             shown,
@@ -889,7 +934,9 @@ struct WorkScreen: View {
     /// The card once more, without the decision again: it may have been taken though the card
     /// could not be read after it.
     private func readAgain() async {
-        current = await board.refresh(work.id)
+        if let read = await board.refresh(work.id) {
+            current = AgentWork.refreshed(shown, with: read)
+        }
         refreshProblem = board.lastRefreshProblem
     }
 

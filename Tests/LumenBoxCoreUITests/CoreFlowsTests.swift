@@ -9,8 +9,69 @@ final class CoreFlowsTests: XCTestCase {
         continueAfterFailure = false
     }
 
+    private func dismissSheet(in app: XCUIApplication) {
+        let start = app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.135))
+        start.press(forDuration: 0.1, thenDragTo: app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.9)))
+    }
+
+    func testReceivedHistory() {
+        let app = launch("received")
+        element("roster.agent.studio-agent", in: app).tap()
+        let picture = app.buttons["截图.png"]
+        XCTAssertTrue(picture.waitForExistence(timeout: 10))
+        app.terminate()
+        app.launch()
+        element("roster.agent.studio-agent", in: app).tap()
+        XCTAssertTrue(picture.waitForExistence(timeout: 10))
+        XCTAssertTrue(picture.wait(for: \.isHittable, toEqual: true, timeout: 5))
+        XCTAssertFalse(app.staticTexts["System context"].exists)
+        XCTAssertFalse(app.staticTexts["TEXT"].exists)
+        XCTAssertGreaterThan(picture.frame.height, 120)
+        XCTAssertTrue(app.staticTexts["已核对截图"].exists)
+        capture("received-history")
+        picture.tap()
+        let share = app.buttons["deliverable.saveOrShare"]
+        XCTAssertTrue(share.waitForExistence(timeout: 10))
+        XCTAssertTrue(app.staticTexts["截图.png"].waitForExistence(timeout: 5))
+        capture("received-image")
+        dismissSheet(in: app)
+        XCTAssertTrue(share.waitForNonExistence(timeout: 5))
+        element("下载《Noop 与 Noob 对比研究》", in: app).tap()
+        XCTAssertTrue(app.staticTexts["示例报告"].waitForExistence(timeout: 10))
+        XCTAssertTrue(element("deliverable.saveOrShare", in: app).isHittable)
+        capture("received-report")
+        saveToFiles(share, in: app)
+        let files = XCUIApplication(bundleIdentifier: "com.apple.DocumentsApp")
+        files.terminate()
+        files.activate()
+        let close = files.buttons["QLOverlayDoneButtonAccessibilityIdentifier"]
+        if close.waitForExistence(timeout: 2) { close.tap() }
+        let saved = files.cells.containing(.staticText, identifier: "对比研究").firstMatch
+        if !saved.wait(for: \.isHittable, toEqual: true, timeout: 5) {
+            // Recents may not have indexed the new document on a fresh simulator.
+            files.buttons["Browse"].firstMatch.tap()
+            let local = files.staticTexts["On My iPhone"].firstMatch
+            if local.waitForExistence(timeout: 3), local.isHittable { local.tap() }
+        }
+        XCTAssertTrue(saved.wait(for: \.isHittable, toEqual: true, timeout: 10), files.debugDescription)
+        capture("files-saved")
+        saved.tap()
+        let content = files.textViews.matching(NSPredicate(format: "value BEGINSWITH %@", "# 示例报告")).firstMatch
+        XCTAssertTrue(content.waitForExistence(timeout: 10))
+        XCTAssertTrue((content.value as? String)?.contains("本次只做了静态核查。") == true)
+        capture("files-open")
+        close.tap()
+        files.terminate()
+    }
+
     func testBlockedWorkIsNotInProgress() {
         let app = launch("blocked", chinese: true)
+        let matters = app.tabBars.buttons["事"]
+        matters.tap()
+        let pending = app.staticTexts["确认周报日期"]
+        XCTAssertTrue(pending.waitForExistence(timeout: 10))
+        capture("needs-you-before")
+        app.tabBars.buttons.firstMatch.tap()
         element("roster.agent.studio-agent", in: app).tap()
         let bar = element("conversation.work", in: app)
         XCTAssertTrue(bar.waitForExistence(timeout: 10))
@@ -24,6 +85,26 @@ final class CoreFlowsTests: XCTestCase {
         XCTAssertTrue(app.buttons.containing(NSPredicate(format: "label CONTAINS %@", "卡住了")).firstMatch.exists)
         XCTAssertTrue(app.buttons.containing(NSPredicate(format: "label CONTAINS %@", "等待回答")).firstMatch.exists)
         capture("blocked-tasks")
+        app.buttons.containing(NSPredicate(format: "label CONTAINS %@", "等待回答")).firstMatch.tap()
+        XCTAssertTrue(app.navigationBars["准备周报"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.staticTexts.containing(NSPredicate(format: "label CONTAINS %@", "等待回答")).firstMatch.waitForExistence(timeout: 3))
+        capture("waiting-detail")
+        XCTAssertTrue(app.staticTexts.containing(NSPredicate(format: "label CONTAINS %@", "已完成")).firstMatch.waitForExistence(timeout: 12))
+        XCTAssertFalse(app.staticTexts.containing(NSPredicate(format: "label CONTAINS %@", "等待回答")).firstMatch.exists)
+        capture("resolved-detail")
+        app.navigationBars["准备周报"].buttons.firstMatch.tap()
+        XCTAssertTrue(app.navigationBars["未结束的任务"].waitForExistence(timeout: 5))
+        XCTAssertFalse(app.buttons.containing(NSPredicate(format: "label CONTAINS %@", "等待回答")).firstMatch.exists)
+        dismissSheet(in: app)
+        XCTAssertTrue(app.navigationBars["未结束的任务"].waitForNonExistence(timeout: 5))
+        XCTAssertTrue(bar.waitForExistence(timeout: 5))
+        XCTAssertTrue(bar.label.contains("受阻 1"))
+        XCTAssertFalse(bar.label.contains("等你 1"))
+        app.navigationBars.buttons.firstMatch.tap()
+        matters.tap()
+        XCTAssertTrue(app.staticTexts["没有事等你。"].waitForExistence(timeout: 5))
+        XCTAssertFalse(pending.exists)
+        capture("needs-you-after")
     }
 
     func testCardFormAndApproval() {
@@ -811,6 +892,10 @@ final class CoreFlowsTests: XCTestCase {
         let share = element("deliverable.saveOrShare", in: app)
         XCTAssertTrue(share.waitForExistence(timeout: 10), app.debugDescription)
         capture("09-deliverable-preview")
+        saveToFiles(share, in: app)
+    }
+
+    private func saveToFiles(_ share: XCUIElement, in app: XCUIApplication) {
         share.tap()
         let saveToFiles = app.descendants(matching: .any).matching(NSPredicate(
             format: "label == %@ AND (elementType == %d OR elementType == %d)",

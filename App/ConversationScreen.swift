@@ -621,7 +621,7 @@ struct ConversationScreen: View {
 
     private func timelineList(_ proxy: ScrollViewProxy, viewportHeight: CGFloat) -> some View {
         let items = timeline
-        let turns = ProcessTurns(items)
+        let turns = ProcessTurns(items, record: flow.displayedMessages + flow.echoes)
         let visible = rows(turns.visible(items, collapsed: collapsedTurns))
         return List {
             if flow.hasOlder {
@@ -1521,6 +1521,7 @@ struct MessageView: View {
             let live = message.id == flow.liveRowID
             AgentWordsView(
                 text: message.text ?? "", from: message.from, attachments: message.attachments,
+                fileReferences: message.fileReferences,
                 legacyFiles: message.files ?? [],
                 incomplete: live ? flow.displayedLive.missedWords : flow.incompleteStandIns.contains(message.id),
                 live: live, surroundings: surroundings, earlierDeliveries: earlierDeliveries
@@ -1570,7 +1571,7 @@ struct MessageView: View {
     /// What this phone sent: on this side, with the marks of what the agent has not taken in.
     private var mine: some View {
         VStack(alignment: .trailing, spacing: 4) {
-            WordsView(text: message.text ?? "")
+            personContent
             if flow.wasAskedToReadNow(message) {
                 // Asked for at once: the agent takes it in once the step under way ends.
                 Text("Asked to read it now")
@@ -1600,10 +1601,17 @@ struct MessageView: View {
             default:
                 EmptyView()
             }
-            WordsView(text: message.text ?? "")
+            personContent
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .accessibilityIdentifier("conversation.words-from-another")
+    }
+
+    @ViewBuilder
+    private var personContent: some View {
+        if let text = message.text, !text.isEmpty { WordsView(text: text) }
+        ConversationFiles(attachments: message.attachments ?? [], legacyFiles: message.files ?? [],
+                          surroundings: surroundings)
     }
 
     /// What a person sent that the agent has not taken in yet — queued behind what it is doing —
@@ -1669,6 +1677,7 @@ struct AgentWordsView: View {
     let text: String
     let from: String?
     var attachments: [MessageAttachment]? = nil
+    var fileReferences: [MessageFileReference]?
     var legacyFiles: [String] = []
     var incomplete = false
     var live = false
@@ -1690,30 +1699,37 @@ struct AgentWordsView: View {
             }
             if !text.isEmpty {
                 ConversationMarkdownView(blocks: markdown.blocks(for: text, live: live), work: surroundings.work,
-                                         attachments: attachments ?? [], earlierDeliveries: earlierDeliveries,
+                                         attachments: attachments ?? [], fileReferences: fileReferences,
+                                         earlierDeliveries: earlierDeliveries,
                                          openFile: surroundings.openFile)
                     .onGeometryChange(for: CGSize.self) { $0.size } action: { size in
                         if live, size.width != peak.width || size.height > peak.height { peak = size }
                     }
                     .frame(minHeight: live ? peak.height : nil, alignment: .top)
             }
-            if let attachments {
-                ForEach(attachments.indices, id: \.self) { index in
-                    let attachment = attachments[index]
-                    AttachmentCard(
-                        attachment: attachment,
-                        open: { surroundings.openFile(attachment) },
-                        load: { try await surroundings.loadFile(attachment) }
-                    )
-                    .id(attachment.id)
-                }
-            }
-            let unavailable = ConversationTimeline.unrepresentedFiles(legacyFiles, attachments: attachments ?? [])
-            ForEach(unavailable.indices, id: \.self) { index in
-                AttachmentCardShape(name: unavailable[index], unavailable: true)
-            }
+            ConversationFiles(attachments: attachments ?? [], legacyFiles: legacyFiles, surroundings: surroundings)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
+    }
+}
+
+private struct ConversationFiles: View {
+    let attachments: [MessageAttachment]
+    let legacyFiles: [String]
+    let surroundings: ConversationSurroundings
+
+    var body: some View {
+        ForEach(attachments.indices, id: \.self) { index in
+            let attachment = attachments[index]
+            AttachmentCard(attachment: attachment,
+                           open: { surroundings.openFile(attachment) },
+                           load: { try await surroundings.loadFile(attachment) })
+                .id(attachment.id)
+        }
+        let unavailable = ConversationTimeline.unrepresentedFiles(legacyFiles, attachments: attachments)
+        ForEach(unavailable.indices, id: \.self) { index in
+            AttachmentCardShape(name: unavailable[index], unavailable: true)
+        }
     }
 }
 
