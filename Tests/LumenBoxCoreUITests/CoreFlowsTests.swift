@@ -604,9 +604,9 @@ final class CoreFlowsTests: XCTestCase {
         XCTAssertTrue(app.staticTexts["approval.receipt"].label.contains("Allowed"))
         XCTAssertEqual(input.value as? String, "你好")
         capture("allowed-during-stream")
-        XCTAssertTrue(app.buttons["Send"].exists)
+        XCTAssertTrue(app.buttons["Send"].isEnabled)
         app.buttons["Stop"].tap()
-        XCTAssertTrue(app.buttons["Send"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.buttons["Stop"].waitForNonExistence(timeout: 5))
         XCTAssertEqual(input.value as? String, "你好")
         XCTAssertTrue(app.staticTexts["本轮已停止"].waitForExistence(timeout: 5))
         capture("stopped-with-draft")
@@ -628,17 +628,17 @@ final class CoreFlowsTests: XCTestCase {
         let stop = app.buttons["Stop"]
         let send = app.buttons["Send"]
         XCTAssertTrue(stop.waitForExistence(timeout: 10))
-        XCTAssertFalse(send.exists)
+        XCTAssertFalse(send.isEnabled)
 
         let input = element("conversation.input", in: app)
         input.tap()
         let composed = XCTNSPredicateExpectation(predicate: NSPredicate(format: "value == %@", "你好"), object: input)
         XCTAssertEqual(XCTWaiter.wait(for: [composed], timeout: 10), .completed)
-        XCTAssertTrue(send.waitForExistence(timeout: 5))
+        XCTAssertTrue(send.wait(for: \.isEnabled, toEqual: true, timeout: 5))
         XCTAssertTrue(stop.exists)
         capture("send-while-working")
         send.tap()
-        XCTAssertTrue(send.waitForNonExistence(timeout: 5))
+        XCTAssertTrue(send.wait(for: \.isEnabled, toEqual: false, timeout: 5))
         // Sending did not stop the turn, which this fixture ends only on a stop.
         XCTAssertTrue(stop.waitForExistence(timeout: 5))
         XCTAssertFalse(app.staticTexts["本轮已停止"].exists)

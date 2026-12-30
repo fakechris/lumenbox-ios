@@ -104,8 +104,6 @@ struct ConversationScreen: View {
     @State private var importing = false
     @State private var uploadingCount = 0
     @State private var sending = false
-    /// For a moment after a tap on Send: Stop is not to be tapped by the same press.
-    @State private var justSent = false
     @State private var problem: InstallationProblem?
     @State private var failedUploads: [FailedUpload] = []
     @State private var showingFailedUploads = false
@@ -1194,27 +1192,25 @@ struct ConversationScreen: View {
                     .accessibilityLabel("Attach")
                     // Words can be sent whatever the agent is doing: the server takes them, keeps
                     // them behind the step under way, and says which it has not read yet. So a
-                    // running turn puts Stop beside Send; Send is away only while there is nothing
-                    // to send.
+                    // running turn puts Stop beside Send, and Send keeps its place: typing the
+                    // first word moves nothing in the row, and a second tap of the same press
+                    // never lands on Stop.
                     if flow.displayedLive.running {
                         Button {
                             Task { await flow.stopTurn() }
                         } label: {
                             Image(systemName: "stop.circle.fill")
                         }
-                        .disabled(justSent)
                         .accessibilityLabel("Stop")
                     }
-                    if !flow.displayedLive.running || holdsMessage {
-                        Button {
-                            send()
-                        } label: {
-                            Image(systemName: "arrow.up.circle.fill")
-                        }
-                        .disabled(sending || uploadingCount > 0 || !failedUploads.isEmpty || (trimmed.isEmpty && attachments.isEmpty))
-                        .accessibilityLabel("Send")
-                        .accessibilityIdentifier(isSidechat ? "sidechat.send" : "conversation.send")
+                    Button {
+                        send()
+                    } label: {
+                        Image(systemName: "arrow.up.circle.fill")
                     }
+                    .disabled(sending || uploadingCount > 0 || !failedUploads.isEmpty || (trimmed.isEmpty && attachments.isEmpty))
+                    .accessibilityLabel("Send")
+                    .accessibilityIdentifier(isSidechat ? "sidechat.send" : "conversation.send")
                 }
             }
         }
@@ -1251,11 +1247,6 @@ struct ConversationScreen: View {
         }
     }
 
-    /// Whether the composer holds something of a message: words, or a file on its way or there.
-    private var holdsMessage: Bool {
-        !trimmed.isEmpty || !attachments.isEmpty || uploadingCount > 0 || !failedUploads.isEmpty
-    }
-
     private func send() {
         guard !sending, uploadingCount == 0, failedUploads.isEmpty else { return }
         // A tap while picking a candidate must not submit even the already committed prefix.
@@ -1268,13 +1259,6 @@ struct ConversationScreen: View {
         attachments = []
         problem = nil
         filesGone = []
-        // Send goes as the words do, and Stop may take its place under the finger: a second tap of
-        // the same press must not stop the agent.
-        justSent = true
-        Task {
-            try? await Task.sleep(for: .milliseconds(600))
-            justSent = false
-        }
         Task {
             defer { sending = false }
             // The files go along as the server described them, so this phone keeps them with the
