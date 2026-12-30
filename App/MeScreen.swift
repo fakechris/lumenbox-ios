@@ -105,10 +105,9 @@ struct MeScreen: View {
         }
         // What goes, named, by what the installation is (`INV-2666`): a Mac is forgotten here and
         // stays as it is; an organisation is signed out of.
-        .confirmationDialog(
+        .alert(
             removing.map { L10n.format("Remove %@?", $0.displayName) } ?? "",
-            isPresented: Binding(get: { removing != nil }, set: { if !$0 { removing = nil } }),
-            titleVisibility: .visible
+            isPresented: Binding(get: { removing != nil }, set: { if !$0 { removing = nil } })
         ) {
             Button("Remove", role: .destructive) {
                 if let installation = removing {

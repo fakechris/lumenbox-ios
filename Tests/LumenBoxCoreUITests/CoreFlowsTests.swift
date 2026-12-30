@@ -14,6 +14,25 @@ final class CoreFlowsTests: XCTestCase {
         start.press(forDuration: 0.1, thenDragTo: app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.9)))
     }
 
+    func testCancelSignOutKeepsInstallation() {
+        let app = launch()
+        app.tabBars.buttons["Me"].tap()
+        let installation = app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "Studio Fixture")).firstMatch
+        XCTAssertTrue(installation.waitForExistence(timeout: 5))
+        installation.tap()
+        let signOut = app.buttons["installation.sign-out"]
+        XCTAssertTrue(signOut.waitForExistence(timeout: 5))
+        signOut.tap()
+        let alert = app.alerts.firstMatch
+        XCTAssertTrue(alert.buttons["Cancel"].waitForExistence(timeout: 5))
+        XCTAssertTrue(alert.buttons["Sign out"].exists)
+        alert.buttons["Cancel"].tap()
+        XCTAssertTrue(alert.waitForNonExistence(timeout: 5))
+        XCTAssertTrue(signOut.isHittable)
+        app.tabBars.buttons.firstMatch.tap()
+        XCTAssertTrue(element("roster.agent.studio-agent", in: app).waitForExistence(timeout: 5))
+    }
+
     func testReceivedHistory() {
         let app = launch("received")
         element("roster.agent.studio-agent", in: app).tap()
