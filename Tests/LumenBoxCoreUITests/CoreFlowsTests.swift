@@ -79,6 +79,8 @@ final class CoreFlowsTests: XCTestCase {
         capture("office-same-agent")
         allow.tap()
         XCTAssertTrue(allow.waitForNonExistence(timeout: 5))
+        input.tap()
+        input.typeText("Office draft")
         app.navigationBars.buttons.firstMatch.tap()
         choose("Team")
         choose("Studio Fixture")
@@ -88,6 +90,8 @@ final class CoreFlowsTests: XCTestCase {
         XCTAssertTrue(title.waitForExistence(timeout: 5))
         app.navigationBars.buttons.firstMatch.tap()
         choose("Office Mac")
+        open("Office Mac")
+        XCTAssertEqual(input.value as? String, "Office draft")
         app.terminate()
         app.launchEnvironment["LUMENBOX_CORE_UI_FIXTURE"] = "switch-restored"
         app.launch()

@@ -485,6 +485,8 @@ struct ConversationScreen: View {
         .onChange(of: attachments) { _, _ in keepDraft() }
         .onChange(of: composing, initial: true) { _, editing in flow.setComposing(editing) }
         .onDisappear {
+            // A back gesture can remove the view before the last edit's onChange runs.
+            keepDraft()
             flow.setComposing(false)
             onScreen = false
             voice.cancel()
