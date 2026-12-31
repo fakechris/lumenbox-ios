@@ -12,6 +12,7 @@ import LumenBoxStorage
 /// session opens. A list hands its own down to the conversations it opens, so they are replaced
 /// with it.
 struct OfflineStoreOfSession {
+    let kind: InstallationConnection.Kind?
     private let store: InstallationStore
     private let connectionId: String
     private let sessionID: UUID?
@@ -20,7 +21,9 @@ struct OfflineStoreOfSession {
     init(store: InstallationStore, connectionId: String) {
         self.store = store
         self.connectionId = connectionId
-        sessionID = store.connection(byId: connectionId)?.installationSessionID
+        let connection = store.connection(byId: connectionId)
+        kind = connection?.kind
+        sessionID = connection?.installationSessionID
     }
 
     /// The connection's store, while this session is the one that stands.

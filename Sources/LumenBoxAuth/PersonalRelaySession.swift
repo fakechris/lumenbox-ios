@@ -120,11 +120,11 @@ private final class Once<Value: Sendable>: @unchecked Sendable {
 /// What is left for the screens (`INV-2244`): the pairing and sleeping banners, and the installed
 /// list. This is the library under them.
 public actor PersonalRelaySession {
-    /// The one personal installation this phone may have (`InstallationStore`).
+    /// Original installation ID, retained for existing pairings.
     public static let installationId = "personal-mac"
 
     public enum SessionError: Error, Sendable, Equatable {
-        /// This phone already has a personal Mac; it is forgotten with `unpair()` first.
+        /// This Mac is already paired.
         case alreadyPaired
         /// A pairing is under way; it finishes or fails before another begins.
         case pairingInProgress
@@ -165,7 +165,7 @@ public actor PersonalRelaySession {
         public let signedIn: Bool
     }
 
-    public let connectionId: String
+    public nonisolated let connectionId: String
     public private(set) var state: State
     /// Something of an installation refused to be destroyed when it was forgotten; `retryCleanup()`
     /// tries again.
@@ -238,6 +238,7 @@ public actor PersonalRelaySession {
     public init(
         store: InstallationStore,
         keychain: any KeychainStoreProtocol,
+        connectionId: String = PersonalRelaySession.installationId,
         connector: WebSocketRelayConnector = WebSocketRelayConnector(),
         lockFileURL: URL,
         now: @escaping @Sendable () -> Date = Date.init,
@@ -245,8 +246,8 @@ public actor PersonalRelaySession {
         allowLoopbackCandidates: Bool = false,
         upgradeDrainDelay: TimeInterval = 5
     ) {
-        connectionId = Self.installationId
-        state = store.connection(byId: Self.installationId) == nil ? .unpaired : .disconnected
+        self.connectionId = connectionId
+        state = store.connection(byId: connectionId) == nil ? .unpaired : .disconnected
         self.store = store
         self.keychain = keychain
         self.connector = connector
@@ -255,7 +256,7 @@ public actor PersonalRelaySession {
         self.refreshMargin = refreshMargin
         self.allowLoopbackCandidates = allowLoopbackCandidates
         self.upgradeDrainDelay = upgradeDrainDelay
-        installationIdentity = try? store.currentConnection(byId: Self.installationId)
+        installationIdentity = try? store.currentConnection(byId: connectionId)
     }
 
     deinit {
@@ -518,6 +519,12 @@ public actor PersonalRelaySession {
             // A pairing whose credential is gone is paired over; any other stands until it is unpaired.
             guard try credential(for: standing) == .lost else { throw SessionError.alreadyPaired }
             try await forget(standing)
+        }
+        for other in store.topLevelNeedsYouProjection() where other.installationId != connectionId {
+            guard store.connection(byId: other.installationId)?.kind == .personalMac else { continue }
+            if try keychain.read(namespace: "conn.\(other.installationId)", key: Keys.hostPublicKey) == offer.hostPublicKey {
+                throw SessionError.alreadyPaired
+            }
         }
         let deviceKeypair = try X25519Keypair.generate()
         let startedFor = generation

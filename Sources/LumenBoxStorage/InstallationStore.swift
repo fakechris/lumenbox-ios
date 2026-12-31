@@ -166,7 +166,6 @@ public enum InstallMarker {
 }
 
 public enum InstallationStoreError: Error, Sendable, Equatable {
-    case personalInstallationAlreadyExists
     case installationNotFound(String)
     case installationIndexUnavailable
 }
@@ -343,10 +342,6 @@ public final class InstallationStore: @unchecked Sendable {
         defer { lock.unlock() }
         try InstallationListFileLock.withLock(at: listLockFileURL) {
             try requireFreshConnections()
-            if connection.kind == .personalMac,
-               connections.values.contains(where: { $0.kind == .personalMac && $0.id != connection.id }) {
-                throw InstallationStoreError.personalInstallationAlreadyExists
-            }
 
             let previous = connections
             let dbKey = SymmetricKey(size: .bits256).withUnsafeBytes { Data($0) }

@@ -3873,6 +3873,39 @@
         }
       }
     },
+    "Switch to this connection": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "切换到此连接"
+          }
+        }
+      }
+    },
+    "Current connection": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "当前连接"
+          }
+        }
+      }
+    },
+    "Mac name (optional)": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Mac 名称（选填）"
+          }
+        }
+      }
+    },
     "Personal Mac": {
       "extractionState": "manual",
       "localizations": {
@@ -5831,13 +5864,13 @@
         }
       }
     },
-    "This phone already has a personal Mac. Forget it first to pair another.": {
+    "This Mac is already paired. Choose it in Conversations.": {
       "extractionState": "manual",
       "localizations": {
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "这台手机已配对了一台个人 Mac。请先忘记它，再配对另一台。"
+            "value": "这台 Mac 已配对。请在「对话」顶部切换。"
           }
         }
       }

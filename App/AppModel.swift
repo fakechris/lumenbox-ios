@@ -68,15 +68,14 @@ final class AppModel {
     private(set) var installations: [InstallationConnection] = []
     /// The installation chosen last, while it is on this phone (`INV-2697`); kept between launches.
     private(set) var chosenInstallationId: String? = UserDefaults.standard.string(forKey: AppModel.chosenInstallationKey)
-    /// The one personal Mac this phone may have (`docs/110 §3`): paired by its QR code, with a
-    /// session kept open from here on for as long as it stands.
-    let personal: PersonalMacFlow
+    @ObservationIgnored private var macs: [String: PersonalMacFlow] = [:]
+    @ObservationIgnored private var pendingMac: PersonalMacFlow?
     /// What the person was writing in each conversation, kept while they are elsewhere — by
     /// installation and conversation, so one never shows in another (`ConversationDrafts`, `INV-2666`).
     let drafts = ConversationDrafts()
 
 #if DEBUG && targetEnvironment(simulator)
-    @ObservationIgnored var coreUITransport: CoreUITransport?
+    @ObservationIgnored var coreUITransports: [String: CoreUITransport] = [:]
 #endif
 
     /// - Parameters:
@@ -105,29 +104,65 @@ final class AppModel {
             keychain: keychain,
             rootDirectory: container.appendingPathComponent("installations", isDirectory: true)
         )
-        let personalSession = PersonalRelaySession(
-            store: store,
-            keychain: keychain,
-            connector: WebSocketRelayConnector(lanDiscovery: NWBrowsingLanDiscovery()),
-            lockFileURL: container.appendingPathComponent("device-refresh.lock")
-        )
-        personal = PersonalMacFlow(
-            session: personalSession,
-            store: store,
-            deviceName: UIDevice.current.name,
-            stepUp: Self.stepUpRegistration(signer: coordinator),
-            macDisplayName: String(localized: "Personal Mac")
-        )
         // Re-probe Bonjour and Tailscale direct paths whenever network reachability changes
         // (for example, returning to Wi-Fi or enabling Tailscale while on a relay session).
-        networkMonitor.pathUpdateHandler = { path in
+        networkMonitor.pathUpdateHandler = { [weak self] path in
             guard path.status == .satisfied else { return }
-            Task { await personalSession.triggerDirectUpgrade() }
+            Task { @MainActor in
+                guard let self else { return }
+                for flow in self.macs.values { await flow.session.triggerDirectUpgrade() }
+            }
         }
         networkMonitor.start(queue: DispatchQueue(label: "com.lumenopen.lumenbox.network-path"))
-        // With a Mac paired, a session is kept open with it from here on; with none, it waits for
-        // the camera.
-        Task { await personal.start() }
+        reload()
+    }
+
+    private func makeMac(id: String) -> PersonalMacFlow {
+        PersonalMacFlow(
+            session: PersonalRelaySession(
+                store: store, keychain: keychain, connectionId: id,
+                connector: WebSocketRelayConnector(lanDiscovery: NWBrowsingLanDiscovery()),
+                lockFileURL: lockFileURL
+            ),
+            store: store, deviceName: UIDevice.current.name,
+            stepUp: Self.stepUpRegistration(signer: stepUpCoordinator),
+            macDisplayName: String(localized: "Personal Mac")
+        )
+    }
+
+    var pairingFlow: PersonalMacFlow {
+        if let pendingMac { return pendingMac }
+        let flow = makeMac(id: "personal-mac-" + UUID().uuidString)
+        pendingMac = flow
+        return flow
+    }
+
+    func finishPairing() {
+        guard let flow = pendingMac else { return }
+        let id = flow.session.connectionId
+        pendingMac = nil
+        guard store.connection(byId: id) != nil else { return }
+        macs[id] = flow
+        reload()
+        selectInstallation(id)
+    }
+
+    func personal(_ id: String) -> PersonalMacFlow {
+        if let flow = macs[id] { return flow }
+        if let pendingMac, pendingMac.session.connectionId == id { return pendingMac }
+        let flow = makeMac(id: id)
+        if store.connection(byId: id)?.kind == .personalMac {
+            macs[id] = flow
+#if DEBUG && targetEnvironment(simulator)
+            if CoreUIFixture.mode != nil { return flow }
+#endif
+            Task { await flow.start() }
+        }
+        return flow
+    }
+
+    var macFlows: [PersonalMacFlow] {
+        installations.filter { $0.kind == .personalMac }.map { personal($0.id) }
     }
 
     /// The window the sign-in browser is shown from.
@@ -158,6 +193,14 @@ final class AppModel {
 
     func reload() {
         installations = store.topLevelNeedsYouProjection().compactMap { store.connection(byId: $0.installationId) }
+        for installation in installations where installation.kind == .personalMac {
+            _ = personal(installation.id)
+        }
+        for id in macs.keys where store.connection(byId: id) == nil {
+            macs.removeValue(forKey: id)?.stop()
+            forgetFlows(id)
+        }
+        if let currentInstallation { selectInstallation(currentInstallation.id) }
         // Whoever is gone from the list takes its drafts along, whatever way it went — signed out
         // of, forgotten, removed from the Mac, its access removed (`ConversationDrafts`, `INV-2666`).
         drafts.keepOnly(installations.map(\.id))
@@ -223,7 +266,7 @@ final class AppModel {
             : stepUpCoordinator
         let flow: InboxFlow
 #if DEBUG && targetEnvironment(simulator)
-        if let coreUITransport {
+        if let coreUITransport = coreUITransports[connection.id] {
             let fixtureInbox = InboxFlow(
                 connectionId: connection.id, store: store, transportProvider: { coreUITransport },
                 deviceId: { "studio-device" }, signer: signer
@@ -235,8 +278,8 @@ final class AppModel {
             flow = InboxFlow(
                 connectionId: connection.id,
                 store: store,
-                transportProvider: { @MainActor in try await self.personal.transport() },
-                deviceId: { @MainActor in await self.personal.session.deviceId },
+                transportProvider: { @MainActor in try await self.personal(connection.id).transport() },
+                deviceId: { @MainActor in await self.personal(connection.id).session.deviceId },
                 signer: signer
             )
         } else {
@@ -276,9 +319,7 @@ final class AppModel {
     /// What waits in an installation changed count: the list of installations shows the new number,
     /// and the personal Mac's own word on it follows, so its screens do too.
     private func needsYouCountChanged(_ connectionId: String, _ count: Int) {
-        if connectionId == PersonalRelaySession.installationId {
-            personal.adoptNeedsYouCount(count)
-        }
+        macs[connectionId]?.adoptNeedsYouCount(count)
         reload()
     }
 
@@ -317,15 +358,6 @@ final class AppModel {
         for (key, flow) in conversationLists where key.hasPrefix(installationId + "@") {
             flow.unwatch()
         }
-    }
-
-    /// The personal Mac's, the same way.
-    func watchPersonalChanges() async {
-        await personalConversations().watch()
-    }
-
-    func unwatchPersonalChanges() {
-        personalConversations().unwatch()
     }
 
     /// The board and the work of one installation (`BoardFlow`), with each deliverable's bytes for
@@ -462,7 +494,7 @@ final class AppModel {
     /// the first screen, the badge on the icon and the `Needs you` list all read it.
     var needsYouBox: NeedsYouBox {
         NeedsYouBox(shares: installations.map { installation in
-            if installation.kind == .personalMac, personal.isAsleepOrAway {
+            if installation.kind == .personalMac, personal(installation.id).isAsleepOrAway {
                 return NeedsYouShare(
                     installationId: installation.id, installationName: installation.displayName,
                     items: [], reach: .unreachable
@@ -481,7 +513,7 @@ final class AppModel {
                 installation: installation,
                 flow: inbox(for: installation),
                 control: agentControl(for: installation),
-                readOnly: installation.kind == .personalMac && personal.isAsleepOrAway
+                readOnly: installation.kind == .personalMac && personal(installation.id).isAsleepOrAway
             )
         }
     }
@@ -566,7 +598,7 @@ final class AppModel {
             : stepUpCoordinator
         let deviceId: @Sendable () async -> String?
         if connection.kind == .personalMac {
-            deviceId = { @MainActor in await self.personal.session.deviceId }
+            deviceId = { @MainActor in await self.personal(connection.id).session.deviceId }
         } else {
             let session = self.session(for: connection)
             deviceId = {
@@ -617,10 +649,10 @@ final class AppModel {
     /// The installation's `/api/v1` with its credential, for requests and streams alike.
     private func streamingTransport(for connection: InstallationConnection) -> @Sendable () async throws -> any StreamingTransport {
 #if DEBUG && targetEnvironment(simulator)
-        if let coreUITransport { return { coreUITransport } }
+        if let coreUITransport = coreUITransports[connection.id] { return { coreUITransport } }
 #endif
         if connection.kind == .personalMac {
-            return { @MainActor in PersonalSessionTransport(session: self.personal.session) }
+            return { @MainActor in PersonalSessionTransport(session: self.personal(connection.id).session) }
         }
         let session = self.session(for: connection)
         return { DeviceAuthenticatedTransport(session: session) }
@@ -683,29 +715,10 @@ final class AppModel {
         automationLedgers = automationLedgers.filter { !$0.key.hasPrefix(prefix) }
     }
 
-    /// The personal Mac's, whether or not the list of installations has been read since pairing.
-    private func personalConnection() -> InstallationConnection {
-        let id = PersonalRelaySession.installationId
-        return store.connection(byId: id)
-            ?? InstallationConnection(id: id, connId: "", kind: .personalMac, displayName: String(localized: "Personal Mac"), serverOriginOrRelayURL: "")
-    }
-
-    func personalInbox() -> InboxFlow {
-        inbox(for: personalConnection())
-    }
-
-    func personalConversations() -> ConversationsFlow {
-        conversations(for: personalConnection())
-    }
-
-    func personalBoard() -> BoardFlow {
-        board(for: personalConnection())
-    }
-
-    /// Evicts every personal flow and watcher, unpairs the Mac, and refreshes the installation list.
-    func forgetPersonalMac() async {
-        forgetFlows(PersonalRelaySession.installationId)
-        await personal.unpair()
+    func forgetPersonalMac(_ connection: InstallationConnection) async {
+        guard store.isCurrentInstallation(connection) else { return }
+        forgetFlows(connection.id)
+        await personal(connection.id).unpair()
         reload()
     }
 
@@ -714,7 +727,7 @@ final class AppModel {
     /// its live `PersonalRelaySession` transport and `RelayMux` binary stream on each request.
     func makeDesktopsFlow(for connection: InstallationConnection) -> ReadOnlyDesktopAgentsFlow {
         if connection.kind == .personalMac {
-            return makePersonalDesktopsFlow()
+            return makePersonalDesktopsFlow(for: connection)
         }
         let session = self.session(for: connection)
         let transport = DeviceAuthenticatedTransport(session: session)
@@ -732,8 +745,8 @@ final class AppModel {
 
     /// Loads `/api/v1/agents` and opens read-only desktop streams over the personal Mac's live
     /// `PersonalRelaySession` (`PersonalSessionTransport` + `RelayMux` binary sub-streams; `INV-2614`).
-    func makePersonalDesktopsFlow() -> ReadOnlyDesktopAgentsFlow {
-        let personalSession = personal.session
+    private func makePersonalDesktopsFlow(for connection: InstallationConnection) -> ReadOnlyDesktopAgentsFlow {
+        let personalSession = personal(connection.id).session
         let transport = PersonalSessionTransport(session: personalSession)
         let client = ReadOnlyDesktopClient(
             transport: transport,
@@ -780,7 +793,7 @@ final class AppModel {
     func signOut(_ connection: InstallationConnection) {
         if connection.kind == .personalMac {
             // There is no organisation to sign out of: the Mac is forgotten here, and nothing else.
-            Task { await forgetPersonalMac() }
+            Task { await forgetPersonalMac(connection) }
             return
         }
         let session = self.session(for: connection)
@@ -794,11 +807,9 @@ final class AppModel {
     ///   reaches sign-in only after the person confirms the server once
     ///   (`OrganisationLinkConfirmationGate`); then sign-in opens with that address pre-filled, and
     ///   redeems the code if the link carries one.
-    /// - `lumenbox://pair#hostPub=…`: personal Mac pairing code held for confirmation (ignored when
-    ///   a personal Mac is already paired).
+    /// - `lumenbox://pair#hostPub=…`: personal Mac pairing code held for confirmation.
     func open(_ url: URL) -> InstallationLinkRoute? {
-        let paired = store.connection(byId: PersonalRelaySession.installationId) != nil
-        return InstallationLinkRoute.parse(url.absoluteString, hasPersonalMac: paired)
+        InstallationLinkRoute.parse(url.absoluteString)
     }
 
     /// The screens of signing in to one more organisation.

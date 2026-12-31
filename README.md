@@ -2,7 +2,7 @@
 
 Native iOS client (Swift 6 / SwiftUI) for **LumenBox** (`fakechris/lumenbox`, `docs/106` & `docs/110`).
 
-Supports both **Personal mode** (one paired Mac over direct LAN/tailnet or untrusted E2EE relay using `Noise_NK` + `Noise_IK`) and **Organisation mode** (any number of enterprise servers using DingTalk / Feishu OAuth + PKCE, rotating hardware-held device tokens, and automatic remote wipe) inside a single multi-installation app.
+Supports both **Personal mode** (multiple paired Macs over direct LAN/tailnet or untrusted E2EE relay using `Noise_NK` + `Noise_IK`) and **Organisation mode** (any number of enterprise servers using DingTalk / Feishu OAuth + PKCE, rotating hardware-held device tokens, and automatic remote wipe) inside a single multi-installation app.
 
 ## Architecture
 

@@ -195,7 +195,7 @@ public final class ConversationFlow {
 
     public let conversationId: String
     /// Whether this conversation belongs to the paired personal Mac installation.
-    public var isPersonalMac: Bool { connectionId == PersonalRelaySession.installationId }
+    public var isPersonalMac: Bool { sessionStore.kind.map { $0 == .personalMac } ?? (connectionId == PersonalRelaySession.installationId) }
     /// The installation this conversation is of (`InstallationConnection.id`).
     public let connectionId: String
     /// This conversation's store, under the session the conversation was opened in (`INV-2994`):

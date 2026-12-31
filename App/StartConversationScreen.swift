@@ -105,6 +105,7 @@ struct StartConversationScreen: View {
             .padding()
         }
         .navigationTitle(agent.name)
+        .safeAreaInset(edge: .top, spacing: 0) { ConversationSource(connection: installation) }
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
             if !canWrite {

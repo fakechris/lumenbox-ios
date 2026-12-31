@@ -461,8 +461,8 @@ final class PushNotificationDelegate: NSObject, UIApplicationDelegate, UNUserNot
             prepare: {
                 switch connection.kind {
                 case .personalMac:
-                    if (try? await model.personal.transport()) == nil {
-                        _ = try? await model.personal.session.connect()
+                    if (try? await model.personal(connection.id).transport()) == nil {
+                        _ = try? await model.personal(connection.id).session.connect()
                     }
                 case .organisation:
                     _ = await model.session(for: connection).restore()

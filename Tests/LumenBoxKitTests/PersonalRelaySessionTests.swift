@@ -133,15 +133,41 @@ struct PersonalRelaySessionTests {
         try? FileManager.default.removeItem(at: world.root)
     }
 
-    private func makeSession(_ world: World) -> PersonalRelaySession {
+    private func makeSession(_ world: World, id: String = PersonalRelaySession.installationId) -> PersonalRelaySession {
         PersonalRelaySession(
             store: world.store,
             keychain: world.keychain,
+            connectionId: id,
             connector: world.connector,
             lockFileURL: world.root.appendingPathComponent("refresh.lock"),
             now: { world.clock.now },
             allowLoopbackCandidates: true
         )
+    }
+
+    @Test("Two hosts keep independent credentials, counts and sessions across restart and removal")
+    func multipleMacs() async throws {
+        let home = try await makeWorld()
+        let office = try await makeWorld()
+        defer { Task { await self.tearDown(home); await self.tearDown(office) } }
+        let (legacy, _) = try await paired(home)
+        let second = makeSession(home, id: "office")
+        await #expect(throws: PersonalRelaySession.SessionError.alreadyPaired) {
+            try await second.pair(offerURI: try await self.offerURI(home), displayName: "Duplicate", deviceName: "Phone", stepUp: nil)
+        }
+        try await second.pair(offerURI: try await offerURI(office), displayName: "Office", deviceName: "Phone", stepUp: nil)
+        _ = try await second.connect()
+        try home.store.setNeedsYouCount(7, forConnectionId: second.connectionId)
+        #expect(home.store.connection(byId: legacy.connectionId)?.needsYouCount == 0)
+        await second.disconnect()
+        let restored = makeSession(home, id: "office")
+        _ = try await restored.connect()
+        try await legacy.unpair()
+        #expect(home.store.connection(byId: legacy.connectionId) == nil)
+        #expect(home.store.connection(byId: restored.connectionId)?.needsYouCount == 7)
+        #expect(try home.store.readRefreshToken(forConnectionId: restored.connectionId) != nil)
+        #expect(await restored.activeSession() != nil)
+        try await restored.unpair()
     }
 
     /// The `lumenbox://pair#…` offer the way the Mac app renders its QR code, with no direct path, so

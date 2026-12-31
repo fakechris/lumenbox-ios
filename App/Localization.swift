@@ -84,7 +84,7 @@ extension PersonalMacFlow.Problem {
         case .expiredCode:
             "This pairing code is over. The Mac shows a new one."
         case .alreadyPaired:
-            "This phone already has a personal Mac. Forget it first to pair another."
+            "This Mac is already paired. Choose it in Conversations."
         case .macRefused:
             "The Mac refused this code: it was used, or its two minutes are over. Show a new QR code."
         case .couldNotReach:

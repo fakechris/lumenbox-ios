@@ -10,7 +10,8 @@ import UIKit
 /// it shows is `flow.phase`.
 struct PersonalMacPairingScreen: View {
     @Bindable var flow: PersonalMacFlow
-    let onPaired: () -> Void
+    @State private var nickname = ""
+    @Environment(AppModel.self) private var model
 
     @Environment(\.dismiss) private var dismiss
     @Environment(\.scenePhase) private var scenePhase
@@ -25,16 +26,16 @@ struct PersonalMacPairingScreen: View {
         content
             .navigationTitle("Pair a personal Mac")
         .navigationBarTitleDisplayMode(.inline)
+        .interactiveDismissDisabled(flow.isBusy)
         .toolbar {
             ToolbarItem(placement: .cancellationAction) {
-                Button("Cancel") { dismiss() }
+                Button("Cancel") { dismiss() }.disabled(flow.isBusy)
             }
         }
         .onChange(of: flow.phase) { _, phase in
             switch phase {
             case .reconnecting, .online, .sleeping:
                 // The Mac is in the list; the sheet has nothing more to show.
-                onPaired()
                 dismiss()
             case .confirming:
                 // The link was read; it is not left in the field for the next one.
@@ -119,8 +120,14 @@ struct PersonalMacPairingScreen: View {
                     .font(.system(.footnote, design: .monospaced))
                     .textSelection(.enabled)
             }
+            TextField("Mac name (optional)", text: $nickname)
             Button("Connect") {
-                Task { await flow.confirmPairing() }
+                let trimmed = nickname.trimmingCharacters(in: .whitespacesAndNewlines)
+                let name = trimmed.isEmpty ? String(localized: "Personal Mac") : String(trimmed.prefix(40))
+                let duplicate = model.installations.contains { $0.displayName == name }
+                let suffix = String(confirming.fingerprint.prefix(8))
+                let label = duplicate || trimmed.isEmpty ? [name, suffix].joined(separator: " · ") : name
+                Task { await flow.confirmPairing(name: label) }
             }
             Button("Cancel", role: .cancel) {
                 flow.cancelPairing()

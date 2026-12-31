@@ -12,6 +12,8 @@ import SwiftUI
 /// Where there is room for both — an iPad in its regular width — the roster stands on the left and
 /// the conversation opened on the right (`INV-2688`); on a phone it is pushed on the roster's stack.
 struct RosterScreen: View {
+    let pairMac: () -> Void
+    let signIn: () -> Void
     /// A conversation opened from outside the roster — one a tapped banner named (`INV-2687`):
     /// shown here, and let go.
     @Binding var opening: ConversationRoute?
@@ -94,7 +96,10 @@ struct RosterScreen: View {
         // Another installation is the one shown: what stood beside the roster, and what was asked
         // for, was the one before's.
         .onChange(of: installation?.id) { _, id in selection.installationChanged(to: id) }
-        .onChange(of: installation?.id) { _, _ in startingAgentId = nil }
+        .onChange(of: installation?.id) { _, _ in
+            team = ""
+            startingAgentId = nil
+        }
         // A conversation gone from the list — archived, or beyond the page's end — stands beside
         // the roster no longer.
         .onChange(of: conversationIds) { _, ids in selection.reconcile(with: ids) }
@@ -162,10 +167,6 @@ struct RosterScreen: View {
             await followChanges()
         }
         .refreshable { await model.refreshFirstScreen() }
-        .onChange(of: model.personal.isAsleepOrAway) { wasAway, isAway in
-            guard wasAway, !isAway, case .online = model.personal.phase else { return }
-            Task { await model.personalInbox().load() }
-        }
         // Back from the background: read again, and caught up from the ledger first.
         .onChange(of: scenePhase) { _, phase in
             if phase == .active { Task { await model.refreshFirstScreen() } }
@@ -422,7 +423,8 @@ struct RosterScreen: View {
                     model.selectInstallation(installation.id)
                 } label: {
                     HStack {
-                        Text(installation.displayName)
+                        Label(installation.displayName, systemImage: model.currentInstallation?.id == installation.id
+                              ? "checkmark" : (installation.kind == .personalMac ? "desktopcomputer" : "building"))
                         Spacer()
                         if installation.needsYouCount > 0 {
                             Text(installation.needsYouCount.formatted()).monospacedDigit()
@@ -430,6 +432,9 @@ struct RosterScreen: View {
                     }
                 }
             }
+            Divider()
+            Button(action: pairMac) { Label("Pair a personal Mac", systemImage: "desktopcomputer") }
+            Button(action: signIn) { Label("Sign in to an organisation", systemImage: "building") }
         } label: {
             HStack(spacing: 6) {
                 Circle()
@@ -438,22 +443,21 @@ struct RosterScreen: View {
                 Text(installation?.displayName ?? "")
                     .font(.headline)
                     .lineLimit(1)
-                if manyInstallations {
-                    Image(systemName: "chevron.up.chevron.down")
-                        .font(.caption2)
-                        .foregroundStyle(.secondary)
-                }
+                Image(systemName: "chevron.up.chevron.down")
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
             }
             .foregroundStyle(.primary)
-            .accessibilityIdentifier("roster.installation")
         }
+        .accessibilityLabel(installation?.displayName ?? "")
+        .accessibilityIdentifier("roster.installation")
     }
 
     /// How the installation stands, as the dot beside its name says it. A personal Mac says it
     /// itself; an organisation is as good as its last reading went.
     private func standingColour(_ installation: InstallationConnection) -> Color {
         if installation.kind == .personalMac {
-            switch model.personal.phase {
+            switch model.personal(installation.id).phase {
             case .online:
                 return .green
             case .sleeping:
@@ -493,13 +497,14 @@ struct RosterScreen: View {
     /// A personal Mac asleep or out of reach (`docs/110 §3.3`): said here, and asked for now.
     @ViewBuilder
     private var macAsleep: some View {
-        if installation?.kind == .personalMac, model.personal.isAsleepOrAway {
+        if let installation, installation.kind == .personalMac, model.personal(installation.id).isAsleepOrAway {
+            let mac = model.personal(installation.id)
             Section {
                 HStack(spacing: 10) {
                     Image(systemName: "moon.zzz")
                         .foregroundStyle(.secondary)
                     VStack(alignment: .leading, spacing: 2) {
-                        switch model.personal.phase {
+                        switch mac.phase {
                         case .sleeping:
                             Text("The Mac is asleep")
                         case .reconnecting:
@@ -507,22 +512,22 @@ struct RosterScreen: View {
                         default:
                             EmptyView()
                         }
-                        if let lastSeenAt = lastSeen {
+                        if let lastSeenAt = lastSeen(mac) {
                             Text(L10n.format("last seen %@", relative(lastSeenAt)))
                                 .font(.caption)
                                 .foregroundStyle(.secondary)
                         }
                     }
                     Spacer()
-                    Button("Reconnect") { Task { await model.personal.reconnectNow() } }
-                        .disabled(model.personal.reachingNow)
+                    Button("Reconnect") { Task { await mac.reconnectNow() } }
+                        .disabled(mac.reachingNow)
                 }
             }
         }
     }
 
-    private var lastSeen: String? {
-        switch model.personal.phase {
+    private func lastSeen(_ mac: PersonalMacFlow) -> String? {
+        switch mac.phase {
         case .sleeping(let lastSeenAt, _): lastSeenAt
         case .reconnecting(let lastSeenAt): lastSeenAt
         default: nil

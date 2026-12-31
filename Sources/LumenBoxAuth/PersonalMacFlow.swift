@@ -73,7 +73,7 @@ public final class PersonalMacFlow {
         case leakedInQuery
         /// The link says its code is over; the Mac shows a new one.
         case expiredCode
-        /// This phone already has a personal Mac; it is forgotten from its screen first.
+        /// This Mac is already paired.
         case alreadyPaired
         /// The Mac refused the code: spent before, or out of its two minutes.
         case macRefused
@@ -109,6 +109,7 @@ public final class PersonalMacFlow {
     /// keeper of a pairing that is gone stops at its next step. Also what tells an answer that came
     /// late that the pairing it asked about is gone.
     private var run = 0
+    private var unpairing = false
     /// A "reconnect" asked for from the page (`reconnectNow()`) is reaching for the Mac still: until
     /// the attempt it began ends, either way. Not throughout a backoff, which "reconnect" is there to
     /// bypass — so the page can hold the button only while an ask would truly overlap another.
@@ -157,7 +158,7 @@ public final class PersonalMacFlow {
 
     /// The Mac's name as the list shows it, when it is paired.
     public var displayName: String? {
-        store.connection(byId: PersonalRelaySession.installationId)?.displayName
+        store.connection(byId: session.connectionId)?.displayName
     }
 
     /// The session's `/api/v1` transport, for the screens under this one.
@@ -168,7 +169,7 @@ public final class PersonalMacFlow {
     /// What the Mac had waiting when it was last read, from the encrypted cache: what there is to
     /// browse while it sleeps or is away.
     public func cachedInbox() -> [InboxItem] {
-        guard let offline = try? store.offlineStore(forConnectionId: PersonalRelaySession.installationId) else { return [] }
+        guard let offline = try? store.offlineStore(forConnectionId: session.connectionId) else { return [] }
         return (try? InboxCache.items(in: offline)) ?? []
     }
 
@@ -182,7 +183,7 @@ public final class PersonalMacFlow {
             needsYouCount = 0
             phase = .scanning(problem: nil)
         case .disconnected, .online:
-            needsYouCount = store.connection(byId: PersonalRelaySession.installationId)?.needsYouCount ?? 0
+            needsYouCount = store.connection(byId: session.connectionId)?.needsYouCount ?? 0
             startReadingSleep()
             if let status = await session.recordedHostStatus(), status.sleeping {
                 // Until a session says otherwise: the banner stays from where the app left off.
@@ -236,14 +237,14 @@ public final class PersonalMacFlow {
 
     /// Pairs with the code that stands confirmed. The code is spent on this pairing; one the Mac
     /// refuses leaves nothing half-paired (`PersonalRelaySession.pair`), and the camera looks again.
-    public func confirmPairing() async {
+    public func confirmPairing(name: String? = nil) async {
         guard case .confirming = phase, !isPairing, let link = pendingPairingLink else { return }
         let journey = pairingJourney
         pairingJourney = nil
         phase = .pairing
         pendingPairingLink = nil
         do {
-            try await session.pair(offerURI: link, displayName: macDisplayName, deviceName: deviceName, stepUp: stepUp)
+            try await session.pair(offerURI: link, displayName: name ?? macDisplayName, deviceName: deviceName, stepUp: stepUp)
         } catch {
             let problem = Self.problem(from: error)
             let result: JourneyResult = switch problem {
@@ -294,7 +295,7 @@ public final class PersonalMacFlow {
     public func reconnectNow() async {
         // One ask at a time, said before anything waits: a second while this one reads the state
         // below is dropped here, not allowed to cut across the first's handshake.
-        guard !reachingNow else { return }
+        guard !unpairing, !reachingNow else { return }
         reachingNow = true
         let asked = run
         guard await session.state != .unpaired else { reachingNow = false; return }
@@ -339,6 +340,9 @@ public final class PersonalMacFlow {
 
     /// Forgets the Mac on this phone, and stops keeping a session with it.
     public func unpair() async {
+        guard !unpairing else { return }
+        unpairing = true
+        defer { unpairing = false }
         stop()
         pendingPairingLink = nil
         try? await session.unpair()
@@ -365,10 +369,10 @@ public final class PersonalMacFlow {
             guard response.statusCode == 200 else { return }
             let page = try JSONDecoder().decode(InboxPage.self, from: response.body)
             guard pairing == run else { return }
-            if let offline = try? store.offlineStore(forConnectionId: PersonalRelaySession.installationId) {
+            if let offline = try? store.offlineStore(forConnectionId: session.connectionId) {
                 try InboxCache.write(page.items, to: offline)
             }
-            try store.setNeedsYouCount(page.items.count, forConnectionId: PersonalRelaySession.installationId)
+            try store.setNeedsYouCount(page.items.count, forConnectionId: session.connectionId)
             needsYouCount = page.items.count
         } catch is CancellationError {
             // The screen went away; the count stands as it was.

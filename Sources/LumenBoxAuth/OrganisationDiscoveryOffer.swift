@@ -71,19 +71,18 @@ public enum InstallationLinkRoute: Sendable, Equatable {
     /// the credential-free discovery QR (`lumenbox://org#server=…`). Both are confirmed once
     /// through `OrganisationLinkConfirmationGate` before sign-in opens with that server.
     case organisation(OrganisationLink)
-    /// A personal Mac's own pairing QR (`lumenbox://pair#hostPub=…`), only when no personal Mac
-    /// is paired yet; the pairing screen holds it for confirmation before connecting.
+    /// A personal Mac's own pairing QR (`lumenbox://pair#hostPub=…`), the pairing screen holds it for confirmation before connecting.
     case personalMac(String)
 
     /// Parses a `lumenbox://` link without opening any network connection or auth flow.
-    public static func parse(_ uriString: String, hasPersonalMac: Bool) -> InstallationLinkRoute? {
+    public static func parse(_ uriString: String, hasPersonalMac _: Bool = false) -> InstallationLinkRoute? {
         if let pairing = try? OrganisationPairingOffer.parse(uriString) {
             return .organisation(.pairing(pairing))
         }
         if let discovery = try? OrganisationDiscoveryOffer.parse(uriString) {
             return .organisation(.discovery(discovery))
         }
-        if !hasPersonalMac, (try? ParsedPairingOffer.parse(uriString)) != nil {
+        if (try? ParsedPairingOffer.parse(uriString)) != nil {
             return .personalMac(uriString)
         }
         return nil

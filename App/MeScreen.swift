@@ -39,10 +39,6 @@ struct MeScreen: View {
     @AppStorage(Appearance.schemeKey) private var scheme = Appearance.Scheme.system.rawValue
     @AppStorage(Appearance.textSizeKey) private var textSize = Appearance.TextSize.standard.rawValue
 
-    private var hasPersonalMac: Bool {
-        model.installations.contains { $0.kind == .personalMac }
-    }
-
     private var organisations: [InstallationConnection] {
         model.installations.filter { $0.kind == .organisation }
     }
@@ -154,6 +150,11 @@ struct MeScreen: View {
                 NavigationLink {
                     InstallationScreen(installation: installation, pushDelegate: pushDelegate)
                 } label: {
+                    if model.currentInstallation?.id == installation.id {
+                        Image(systemName: "checkmark.circle.fill")
+                            .foregroundStyle(.tint)
+                            .accessibilityLabel("Current connection")
+                    }
                     row(installation)
                 }
                 .swipeActions(edge: .leading, allowsFullSwipe: false) {
@@ -181,12 +182,10 @@ struct MeScreen: View {
             Text("The number is what waits on you there; swipe left to remove an installation.")
         }
         Section {
-            if !hasPersonalMac {
-                Button {
-                    pairingMac = true
-                } label: {
-                    Label("Pair a personal Mac", systemImage: "desktopcomputer")
-                }
+            Button {
+                pairingMac = true
+            } label: {
+                Label("Pair a personal Mac", systemImage: "desktopcomputer")
             }
             Button(action: signIn) {
                 Label("Sign in to an organisation", systemImage: "building")
@@ -213,7 +212,7 @@ struct MeScreen: View {
                     StandingLine(
                         standing: standing,
                         macName: installation.displayName,
-                        reconnect: { Task { await model.personal.reconnectNow() } },
+                        reconnect: { Task { await model.personal(installation.id).reconnectNow() } },
                         signInAgain: { signInAgain(installation.serverOriginOrRelayURL) },
                         retry: { Task { await refreshStandings() } }
                     )
@@ -243,7 +242,7 @@ struct MeScreen: View {
 
     private func standing(for installation: InstallationConnection) -> InstallationStanding? {
         installation.kind == .personalMac
-            ? InstallationStanding.of(model.personal.phase)
+            ? InstallationStanding.of(model.personal(installation.id).phase)
             : standings[installation.id]
     }
 

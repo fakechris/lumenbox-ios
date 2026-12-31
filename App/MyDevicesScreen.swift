@@ -15,19 +15,25 @@ struct InstallationScreen: View {
     @State private var confirmingSignOut = false
 
     private var isPersonalMac: Bool { installation.kind == .personalMac }
-    private var flow: PersonalMacFlow { model.personal }
+    private var flow: PersonalMacFlow { model.personal(installation.id) }
     /// The Mac's name as it is shown, when it is paired; the app's words otherwise.
     private var macName: String { flow.displayName ?? String(localized: "Personal Mac") }
 
     var body: some View {
         List {
+            if model.currentInstallation?.id != installation.id {
+                Button("Switch to this connection") {
+                    model.selectInstallation(installation.id)
+                    dismiss()
+                }
+            }
             if isPersonalMac {
                 Section { standing }
             }
             Section {
                 NavigationLink("Read-only desktop") {
                     DesktopScreen(
-                        flow: isPersonalMac ? model.makePersonalDesktopsFlow() : model.makeDesktopsFlow(for: installation),
+                        flow: model.makeDesktopsFlow(for: installation),
                         installationId: installation.id
                     )
                 }
@@ -89,10 +95,8 @@ struct InstallationScreen: View {
         ) {
             Button("Forget", role: .destructive) {
                 Task {
-                    if let connection = model.installations.first(where: { $0.kind == .personalMac }) {
-                        await pushDelegate.prepareForRemoval(connection)
-                    }
-                    await model.forgetPersonalMac()
+                    await pushDelegate.prepareForRemoval(installation)
+                    await model.forgetPersonalMac(installation)
                 }
             }
             Button("Cancel", role: .cancel) { confirmingForget = false }

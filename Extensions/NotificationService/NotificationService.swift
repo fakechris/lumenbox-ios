@@ -99,7 +99,7 @@ public final class NotificationService: UNNotificationServiceExtension {
         ) { connection in
             switch connection.kind {
             case .personalMac:
-                let session = PersonalRelaySession(store: store, keychain: keychain, lockFileURL: lockFileURL)
+                let session = PersonalRelaySession(store: store, keychain: keychain, connectionId: connection.id, lockFileURL: lockFileURL)
                 return await withTaskCancellationHandler {
                     do {
                         _ = try await session.connect()
