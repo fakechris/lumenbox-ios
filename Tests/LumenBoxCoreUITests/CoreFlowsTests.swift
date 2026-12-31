@@ -23,11 +23,17 @@ final class CoreFlowsTests: XCTestCase {
         XCTAssertTrue(menu.wait(for: \.label, toEqual: "Office Mac", timeout: 5))
         let home = element("roster.needs-you.personal-mac/approval:publish", in: app)
         XCTAssertTrue(home.waitForExistence(timeout: 5))
-        XCTAssertTrue(app.staticTexts["All connections"].exists)
-        XCTAssertTrue(app.staticTexts["Needs you · 4"].exists)
+        // Some iOS versions expose a section header as one combined accessibility label.
+        func assertHeadingContains(_ text: String) {
+            let heading = app.descendants(matching: .any)
+                .matching(NSPredicate(format: "label CONTAINS[c] %@", text)).firstMatch
+            XCTAssertTrue(heading.waitForExistence(timeout: 10), app.debugDescription)
+        }
+        assertHeadingContains("All connections")
+        assertHeadingContains("Needs you · 4")
         capture("all-connections")
         home.tap()
-        XCTAssertTrue(app.staticTexts["All connections"].waitForExistence(timeout: 5))
+        assertHeadingContains("All connections")
         let source = app.staticTexts["Home Mac"]
         XCTAssertTrue(source.waitForExistence(timeout: 5))
         source.tap()
