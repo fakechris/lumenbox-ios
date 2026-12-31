@@ -227,7 +227,7 @@ struct OrganisationDiscoveryOfferTests {
         #expect(InstallationLinkRoute.parse(orgPairURI, hasPersonalMac: false) == .organisation(.pairing(expectedOrgPair)))
         #expect(InstallationLinkRoute.parse(orgPairURI, hasPersonalMac: true) == .organisation(.pairing(expectedOrgPair)))
 
-        // 4. Personal Mac pairing QR routes only when no personal Mac is paired yet.
+        // 4. Personal Mac pairing QR also routes when another Mac is paired.
         let hostPub = Data(repeating: 0x11, count: 32).base64EncodedString()
             .replacingOccurrences(of: "+", with: "-")
             .replacingOccurrences(of: "/", with: "_")
@@ -238,6 +238,6 @@ struct OrganisationDiscoveryOfferTests {
             .replacingOccurrences(of: "=", with: "")
         let macURI = "lumenbox://pair#hostPub=\(hostPub)&relay=wss%3A%2F%2Frelay.example.com&route=host_1&pairSecret=\(secret)&exp=4102444800"
         #expect(InstallationLinkRoute.parse(macURI, hasPersonalMac: false) == .personalMac(macURI))
-        #expect(InstallationLinkRoute.parse(macURI, hasPersonalMac: true) == nil)
+        #expect(InstallationLinkRoute.parse(macURI, hasPersonalMac: true) == .personalMac(macURI))
     }
 }

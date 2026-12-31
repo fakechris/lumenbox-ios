@@ -205,18 +205,16 @@ struct MainTabsView: View {
                 tabs
             }
         }
-        .sheet(isPresented: $pairingMac) {
+        .sheet(isPresented: $pairingMac, onDismiss: model.finishPairing) {
             NavigationStack {
-                PersonalMacPairingScreen(flow: model.personal) {
-                    model.reload()
-                }
+                PersonalMacPairingScreen(flow: model.pairingFlow)
             }
-            .onDisappear { model.reload() }
         }
         .sheet(item: $signInSheet) { sheet in
             NavigationStack {
                 OrganisationSignInScreen(flow: sheet.flow, pairing: sheet.pairing, journey: sheet.journey) {
                     model.reload()
+                    if case .signedIn(let id, _) = sheet.flow.phase { model.selectInstallation(id) }
                 }
             }
             // A sheet's own: an alert of the view under a sheet is not shown while it is up,
@@ -269,16 +267,20 @@ struct MainTabsView: View {
                 Task { await pushDelegate.clearNotifications(connectionID: removed.connId) }
             }
         }
-        .onChange(of: model.personal.phase) { _, phase in
-            model.reload()
-            Task { await updatePushConnections() }
-            // The Mac is there now: what the sheet put in for it, which waited for it, goes.
-            if case .online = phase {
-                Task { await model.sendShares() }
+        .background {
+            ForEach(model.macFlows, id: \.session.connectionId) { mac in
+                Color.clear
+                    .onChange(of: mac.phase) { _, phase in
+                        model.reload()
+                        Task { await updatePushConnections() }
+                        if case .online = phase,
+                           let connection = model.store.connection(byId: mac.session.connectionId) {
+                            Task { await model.sendShares() }
+                            Task { await model.inbox(for: connection).load() }
+                        }
+                    }
+                    .onChange(of: mac.needsYouCount) { _, _ in model.reload() }
             }
-        }
-        .onChange(of: model.personal.needsYouCount) { _, _ in
-            model.reload()
         }
         // With no sign-in sheet up, it is said from here.
         .staleSignInAlert(Binding(
@@ -307,7 +309,7 @@ struct MainTabsView: View {
                 confirmingLink = LinkSheet(link: link)
             case .personalMac(let link):
                 pairingMac = true
-                Task { await model.personal.scan(link) }
+                Task { await model.pairingFlow.scan(link) }
             case nil:
                 break
             }
@@ -383,7 +385,7 @@ struct MainTabsView: View {
         TabView(selection: $tab) {
             // The stack is the roster's own: it opens a conversation from the box, in place — and
             // one a tapped banner named.
-            RosterScreen(opening: $conversationOpening) { entry in
+            RosterScreen(pairMac: { pairingMac = true }, signIn: signIn, opening: $conversationOpening) { entry in
                 openMatters(on: entry)
             }
             .tabItem {
@@ -593,7 +595,7 @@ struct MainTabsView: View {
         for connection in model.installations {
             switch connection.kind {
             case .personalMac:
-                if let transport = try? await model.personal.transport() {
+                if let transport = try? await model.personal(connection.id).transport() {
                     transports[connection.id] = transport
                 }
             case .organisation:

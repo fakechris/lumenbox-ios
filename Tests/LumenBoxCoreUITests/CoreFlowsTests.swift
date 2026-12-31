@@ -14,6 +14,108 @@ final class CoreFlowsTests: XCTestCase {
         start.press(forDuration: 0.1, thenDragTo: app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.9)))
     }
 
+    func testApprovalFromAnotherMac() {
+        let app = launch("switch")
+        let menu = element("roster.installation", in: app)
+        XCTAssertTrue(menu.waitForExistence(timeout: 10))
+        menu.tap()
+        app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "Office Mac")).firstMatch.tap()
+        XCTAssertTrue(menu.wait(for: \.label, toEqual: "Office Mac", timeout: 5))
+        let home = element("roster.needs-you.personal-mac/approval:publish", in: app)
+        XCTAssertTrue(home.waitForExistence(timeout: 5))
+        // Some iOS versions expose a section header as one combined accessibility label.
+        func assertHeadingContains(_ text: String) {
+            let heading = app.descendants(matching: .any)
+                .matching(NSPredicate(format: "label CONTAINS[c] %@", text)).firstMatch
+            XCTAssertTrue(heading.waitForExistence(timeout: 10), app.debugDescription)
+        }
+        assertHeadingContains("All connections")
+        assertHeadingContains("Needs you · 4")
+        capture("all-connections")
+        home.tap()
+        assertHeadingContains("All connections")
+        let source = app.staticTexts["Home Mac"]
+        XCTAssertTrue(source.waitForExistence(timeout: 5))
+        source.tap()
+        let allow = app.buttons["conversation.dock.allow:once"]
+        XCTAssertTrue(allow.waitForExistence(timeout: 10))
+        XCTAssertEqual(element("conversation.connection", in: app).label, "Home Mac")
+        capture("cross-source-approval")
+        allow.tap()
+        XCTAssertTrue(allow.waitForNonExistence(timeout: 5))
+        app.navigationBars.buttons.firstMatch.tap()
+        let office = element("roster.needs-you.personal-mac-office/approval:publish", in: app)
+        XCTAssertTrue(office.waitForExistence(timeout: 5))
+        XCTAssertFalse(home.exists)
+        capture("office-still-pending")
+    }
+
+    func testSwitchInstallations() {
+        let app = launch("switch")
+        let menu = element("roster.installation", in: app)
+        func choose(_ name: String) {
+            XCTAssertTrue(menu.waitForExistence(timeout: 5))
+            menu.tap()
+            let option = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", name)).firstMatch
+            XCTAssertTrue(option.waitForExistence(timeout: 5), app.debugDescription)
+            option.tap()
+            XCTAssertTrue(menu.wait(for: \.label, toEqual: name, timeout: 5))
+        }
+        let input = element("conversation.input", in: app)
+        func open(_ name: String) {
+            let agent = element("roster.agent.studio-agent", in: app)
+            XCTAssertTrue(agent.waitForExistence(timeout: 10))
+            agent.tap()
+            XCTAssertTrue(input.waitForExistence(timeout: 10))
+            XCTAssertEqual(element("conversation.connection", in: app).label, name, app.debugDescription)
+        }
+        open("Home Mac")
+        input.tap()
+        input.typeText("Home draft")
+        capture("home-draft")
+        app.navigationBars.buttons.firstMatch.tap()
+        choose("Office Mac")
+        open("Office Mac")
+        XCTAssertNotEqual(input.value as? String, "Home draft")
+        let title = app.staticTexts["Publish release notes"]
+        XCTAssertTrue(title.waitForExistence(timeout: 5))
+        title.tap()
+        let allow = app.buttons["conversation.dock.allow:once"]
+        XCTAssertTrue(allow.waitForExistence(timeout: 5))
+        capture("office-same-agent")
+        allow.tap()
+        XCTAssertTrue(allow.waitForNonExistence(timeout: 5))
+        input.tap()
+        input.typeText("Office draft")
+        app.navigationBars.buttons.firstMatch.tap()
+        choose("Team")
+        choose("Studio Fixture")
+        choose("Home Mac")
+        open("Home Mac")
+        XCTAssertEqual(input.value as? String, "Home draft")
+        XCTAssertTrue(title.waitForExistence(timeout: 5))
+        app.navigationBars.buttons.firstMatch.tap()
+        choose("Office Mac")
+        open("Office Mac")
+        XCTAssertEqual(input.value as? String, "Office draft")
+        app.terminate()
+        app.launchEnvironment["LUMENBOX_CORE_UI_FIXTURE"] = "switch-restored"
+        app.launch()
+        XCTAssertTrue(menu.wait(for: \.label, toEqual: "Office Mac", timeout: 10))
+        capture("restored-selection")
+        app.tabBars.buttons["Me"].tap()
+        app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "Office Mac")).firstMatch.tap()
+        app.buttons["Forget this Mac"].tap()
+        app.buttons["Forget"].tap()
+        app.tabBars.buttons.firstMatch.tap()
+        menu.tap()
+        XCTAssertTrue(app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "Home Mac")).firstMatch.waitForExistence(timeout: 5))
+        XCTAssertFalse(app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "Office Mac")).firstMatch.exists)
+        XCTAssertTrue(app.buttons["Pair a personal Mac"].exists)
+        XCTAssertTrue(app.buttons["Sign in to an organisation"].exists)
+        capture("remaining-connections")
+    }
+
     func testCancelSignOutKeepsInstallation() {
         let app = launch()
         app.tabBars.buttons["Me"].tap()

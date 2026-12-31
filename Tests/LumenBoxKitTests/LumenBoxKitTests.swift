@@ -185,18 +185,15 @@ struct LumenBoxKitTests {
                 needsYouCount: 2
             )
         )
-        // Second personal Mac installation is rejected
-        #expect(throws: InstallationStoreError.personalInstallationAlreadyExists) {
-            try store.addConnection(
-                .init(
-                    id: "mac-2",
-                    connId: "c_mac2",
-                    kind: .personalMac,
-                    displayName: "Second Mac",
-                    serverOriginOrRelayURL: "wss://relay.lumenbox.com"
-                )
+        try store.addConnection(
+            .init(
+                id: "mac-2",
+                connId: "c_mac2",
+                kind: .personalMac,
+                displayName: "Second Mac",
+                serverOriginOrRelayURL: "wss://relay.lumenbox.com"
             )
-        }
+        )
 
         // Multiple organisation connections are allowed and isolated
         let organisation = InstallationConnection(
@@ -210,7 +207,7 @@ struct LumenBoxKitTests {
         )
         try store.addConnection(organisation)
         try store.saveRefreshToken("rt_acme_secret", forConnectionId: "org-acme")
-        #expect(store.topLevelNeedsYouProjection().count == 2)
+        #expect(store.topLevelNeedsYouProjection().count == 3)
 
         // Wake-Only notification resolver honours org lock-screen redaction
         #expect(LumenPushToken.isValid("LumenPushToken[AbCdEfGhIjKlMnOpQrSt12]"))

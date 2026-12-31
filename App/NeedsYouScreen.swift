@@ -137,9 +137,21 @@ struct NeedsYouScreen: View {
         }
     }
 
+    private var scope: some View {
+        VStack(spacing: 0) {
+            if sources.count > 1 {
+                let name = sifting ? filtered?.source.installation.displayName : nil
+                Text(name ?? String(localized: "All connections"))
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+            gone
+        }
+    }
+
     var body: some View {
         list
-            .safeAreaInset(edge: .top, spacing: 0) { gone }
+            .safeAreaInset(edge: .top, spacing: 0) { scope }
             .safeAreaInset(edge: .bottom, spacing: 0) { batchBar }
             .navigationTitle("Needs you")
             .navigationBarTitleDisplayMode(.inline)

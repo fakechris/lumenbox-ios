@@ -6,6 +6,25 @@ import PhotosUI
 import SwiftUI
 import UniformTypeIdentifiers
 
+struct ConversationSource: View {
+    @Environment(AppModel.self) private var model
+    let connection: InstallationConnection?
+
+    var body: some View {
+        if model.installations.count > 1, let connection {
+            Label(connection.displayName, systemImage: connection.kind == .personalMac ? "desktopcomputer" : "building")
+                .font(.caption.weight(.medium))
+                .foregroundStyle(.secondary)
+                .padding(.vertical, 3)
+                .frame(maxWidth: .infinity)
+                .background(.bar)
+                .accessibilityElement(children: .ignore)
+                .accessibilityLabel(connection.displayName)
+                .accessibilityIdentifier("conversation.connection")
+        }
+    }
+}
+
 /// An agent's conversation, with its others a tap away (`INV-2697`): the title is a menu of this
 /// agent's conversations as the list has them — its own first — and choosing one shows it in this
 /// place. A roster line is an agent, never a conversation; this is where its conversations are.
@@ -215,12 +234,12 @@ struct ConversationScreen: View {
     /// The host is reachable while the stream stands open; a personal Mac that is asleep or out of
     /// reach is not, whatever the stream last said.
     private var hostIsReachable: Bool {
-        if flow.isPersonalMac, model.personal.isAsleepOrAway { return false }
+        if flow.isPersonalMac, model.personal(flow.connectionId).isAsleepOrAway { return false }
         return flow.streamConnected
     }
 
     private var hostIsSleeping: Bool {
-        flow.isPersonalMac && model.personal.isAsleep
+        flow.isPersonalMac && model.personal(flow.connectionId).isAsleep
     }
 
     // MARK: - What the page stands on (`INV-2698`)
@@ -264,7 +283,7 @@ struct ConversationScreen: View {
     /// Nothing can be asked of the installation now: a personal Mac asleep or away, or a
     /// conversation this phone may not write in.
     private var dockReadOnly: Bool {
-        !flow.canWrite || (flow.isPersonalMac && model.personal.isAsleepOrAway)
+        !flow.canWrite || (flow.isPersonalMac && model.personal(flow.connectionId).isAsleepOrAway)
     }
 
     /// The agent's work (`RosterFlow.agentWork`): its bar at the top and the tasks its words name.
@@ -350,6 +369,7 @@ struct ConversationScreen: View {
                 }
             }
             .navigationTitle(title)
+            .safeAreaInset(edge: .top, spacing: 0) { ConversationSource(connection: connection) }
         .navigationBarTitleDisplayMode(.inline)
     }
 
@@ -465,6 +485,8 @@ struct ConversationScreen: View {
         .onChange(of: attachments) { _, _ in keepDraft() }
         .onChange(of: composing, initial: true) { _, editing in flow.setComposing(editing) }
         .onDisappear {
+            // A back gesture can remove the view before the last edit's onChange runs.
+            keepDraft()
             flow.setComposing(false)
             onScreen = false
             voice.cancel()
@@ -708,7 +730,7 @@ struct ConversationScreen: View {
             updateWorking()
         }
         .onChange(of: flow.streamConnected) { _, _ in updateWorking() }
-        .onChange(of: model.personal.phase) { _, _ in updateWorking() }
+        .onChange(of: flow.isPersonalMac ? model.personal(flow.connectionId).phase : nil) { _, _ in updateWorking() }
         // The person scrolled: at the bottom again, or up in earlier words.
         .modifier(BottomTracking(anchor: anchor))
     }

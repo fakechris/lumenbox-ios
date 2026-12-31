@@ -79,7 +79,15 @@ struct MattersScreen: View {
                 }
             }
         }
-        .safeAreaInset(edge: .top, spacing: 0) { segments }
+        .id(model.currentInstallation?.id)
+        .safeAreaInset(edge: .top, spacing: 0) {
+            VStack(spacing: 0) {
+                if segment != .needsYou, model.installations.count > 1, let current = model.currentInstallation {
+                    Text(current.displayName).font(.caption).foregroundStyle(.secondary)
+                }
+                segments
+            }
+        }
         .alert("Could not open the completed task", isPresented: Binding(
             get: {
                 unavailableCompletionInstallation != nil

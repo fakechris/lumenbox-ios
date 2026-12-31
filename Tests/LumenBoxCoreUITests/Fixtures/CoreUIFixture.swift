@@ -41,16 +41,33 @@ enum CoreUIFixture {
             }
         }
         let directory = URL.applicationSupportDirectory.appendingPathComponent("CoreUIFixture", isDirectory: true)
-        if FileManager.default.fileExists(atPath: directory.path) {
+        if mode != "switch-restored", FileManager.default.fileExists(atPath: directory.path) {
             try FileManager.default.removeItem(at: directory)
         }
         let model = try AppModel(
             container: directory,
             keychain: SystemKeychainStore(servicePrefix: "com.lumenopen.lumenbox.core-ui-fixture")
         )
-        if mode != "sign-in" {
+        if mode == "switch" {
+            try model.store.addConnection(.init(
+                id: "personal-mac", connId: "home", kind: .personalMac,
+                displayName: "Home Mac", serverOriginOrRelayURL: "wss://home.invalid"
+            ))
+            model.reload()
+            try model.store.addConnection(.init(
+                id: "personal-mac-office", connId: "office", kind: .personalMac,
+                displayName: "Office Mac", serverOriginOrRelayURL: "wss://office.invalid"
+            ))
             try model.store.addConnection(connection)
-            model.coreUITransport = CoreUITransport()
+            try model.store.addConnection(.init(
+                id: "org-team", connId: "team", kind: .organisation,
+                displayName: "Team", serverOriginOrRelayURL: "https://team.invalid"
+            ))
+        } else if mode != "sign-in", mode != "switch-restored" {
+            try model.store.addConnection(connection)
+        }
+        for row in model.store.topLevelNeedsYouProjection() {
+            model.coreUITransports[row.installationId] = CoreUITransport()
         }
         return model
     }
@@ -132,7 +149,7 @@ actor CoreUITransport: StreamingTransport {
     private var answered = false
     private var reportReads = 0
     private var otherDeviceDecided = false
-    private var showsApproval: Bool { ["approval", "remote", "markdown", "turns", "turns-zh", "turns-en"].contains(CoreUIFixture.mode ?? "") }
+    private var showsApproval: Bool { ["switch", "switch-restored", "approval", "remote", "markdown", "turns", "turns-zh", "turns-en"].contains(CoreUIFixture.mode ?? "") }
     private var enabled = true
     private var held = true
 
@@ -456,14 +473,14 @@ actor CoreUITransport: StreamingTransport {
         case ("GET", Self.root + "/inbox") where CoreUIFixture.mode == "blocked":
             return raw(reportReads > 1 ? #"{"items":[]}"# : #"{"items":[{"id":"studio-question","kind":"question","title":"确认周报日期","detail":"需要等周五的统计吗？","decision":true,"actions":["answer"],"stepUpRequired":false,"question":{"options":["需要","不用"]}}]}"#)
         case ("GET", Self.root + "/inbox"):
-            if ["turns", "markdown"].contains(CoreUIFixture.mode ?? ""), answered { return raw(#"{"items":[]}"#) }
+            if ["turns", "markdown", "switch"].contains(CoreUIFixture.mode ?? ""), answered { return raw(#"{"items":[]}"#) }
             if ["turns-zh", "turns-en"].contains(CoreUIFixture.mode ?? "") { return raw(#"{"items":[]}"#) }
             if showsApproval {
                 // This replica keeps serving the old page after the other phone decides.
                 return raw(#"{"items":[{"id":"approval:publish","kind":"approval","agentId":"studio-agent","agentName":"Studio Assistant","conversationId":"studio-chat","title":"Publish release notes","detail":"Publish to the public site","decision":true,"actions":["allow","deny"],"stepUpRequired":false,"approval":{"id":"publish","description":"Publish to the public site","tier":"reach","scopes":["once"],"requestedAt":"\#(Self.timestamp)"}}]}"#)
             }
             return raw(answered ? #"{"items":[]}"# : #"{"items":[{"id":"studio-question","kind":"question","title":"Choose a review day","detail":"Which day works for the studio?","decision":true,"actions":["answer"],"stepUpRequired":false,"question":{"options":["Friday","Monday"]}}]}"#)
-        case ("POST", Self.root + "/approvals/publish") where ["turns", "markdown"].contains(CoreUIFixture.mode ?? ""):
+        case ("POST", Self.root + "/approvals/publish") where ["turns", "markdown", "switch"].contains(CoreUIFixture.mode ?? ""):
             guard try input(ApprovalDecision.self, request).decision == .allow else {
                 return TransportResponse(statusCode: 400)
             }

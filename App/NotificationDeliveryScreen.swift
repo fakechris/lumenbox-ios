@@ -263,7 +263,7 @@ struct NotificationDeliveryScreen: View {
         let permission = await DeliveryFacts.Permission.now()
         let reachability: DeliveryFacts.Reachability
         if installation.kind == .personalMac {
-            reachability = switch InstallationStanding.of(model.personal.phase) {
+            reachability = switch InstallationStanding.of(model.personal(installation.id).phase) {
             case .connected: .reachable
             case .asleep: .asleep
             case .reconnecting, .signInExpired, .unreachable, nil: .unreachable
@@ -337,7 +337,7 @@ struct NotificationDeliveryScreen: View {
             openingPreferences = true
         case .reconnect:
             Task {
-                if installation?.kind == .personalMac { await model.personal.reconnectNow() }
+                if let installation, installation.kind == .personalMac { await model.personal(installation.id).reconnectNow() }
                 await read()
             }
         }
