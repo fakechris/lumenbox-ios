@@ -14,6 +14,36 @@ final class CoreFlowsTests: XCTestCase {
         start.press(forDuration: 0.1, thenDragTo: app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.9)))
     }
 
+    func testApprovalFromAnotherMac() {
+        let app = launch("switch")
+        let menu = element("roster.installation", in: app)
+        XCTAssertTrue(menu.waitForExistence(timeout: 10))
+        menu.tap()
+        app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "Office Mac")).firstMatch.tap()
+        XCTAssertTrue(menu.wait(for: \.label, toEqual: "Office Mac", timeout: 5))
+        let home = element("roster.needs-you.personal-mac/approval:publish", in: app)
+        XCTAssertTrue(home.waitForExistence(timeout: 5))
+        XCTAssertTrue(app.staticTexts["All connections"].exists)
+        XCTAssertTrue(app.staticTexts["Needs you · 4"].exists)
+        capture("all-connections")
+        home.tap()
+        XCTAssertTrue(app.staticTexts["All connections"].waitForExistence(timeout: 5))
+        let source = app.staticTexts["Home Mac"]
+        XCTAssertTrue(source.waitForExistence(timeout: 5))
+        source.tap()
+        let allow = app.buttons["conversation.dock.allow:once"]
+        XCTAssertTrue(allow.waitForExistence(timeout: 10))
+        XCTAssertEqual(element("conversation.connection", in: app).label, "Home Mac")
+        capture("cross-source-approval")
+        allow.tap()
+        XCTAssertTrue(allow.waitForNonExistence(timeout: 5))
+        app.navigationBars.buttons.firstMatch.tap()
+        let office = element("roster.needs-you.personal-mac-office/approval:publish", in: app)
+        XCTAssertTrue(office.waitForExistence(timeout: 5))
+        XCTAssertFalse(home.exists)
+        capture("office-still-pending")
+    }
+
     func testSwitchInstallations() {
         let app = launch("switch")
         let menu = element("roster.installation", in: app)

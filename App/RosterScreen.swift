@@ -796,7 +796,7 @@ struct RosterNeedsYouBox: View {
                             .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
-                    .accessibilityIdentifier("roster.needs-you." + entry.item.id)
+                    .accessibilityIdentifier("roster.needs-you." + entry.id)
                 }
                 if box.overflow > 0 {
                     Button {
@@ -821,12 +821,18 @@ struct RosterNeedsYouBox: View {
                     .foregroundStyle(.secondary)
             }
         } header: {
-            if !box.isWaiting && !box.isConfirmedEmpty {
-                Text("Needs you")
-            } else {
-                Text(box.isCountConfirmed
-                    ? L10n.format("Needs you · %lld", box.count)
-                    : L10n.format("Needs you · %lld+", box.count))
+            HStack {
+                if !box.isWaiting && !box.isConfirmedEmpty {
+                    Text("Needs you")
+                } else {
+                    Text(box.isCountConfirmed
+                        ? L10n.format("Needs you · %lld", box.count)
+                        : L10n.format("Needs you · %lld+", box.count))
+                }
+                if namesInstallations {
+                    Spacer()
+                    Text("All connections").font(.caption)
+                }
             }
         }
     }

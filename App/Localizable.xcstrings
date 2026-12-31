@@ -3873,6 +3873,17 @@
         }
       }
     },
+    "All connections": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "所有连接"
+          }
+        }
+      }
+    },
     "Switch to this connection": {
       "extractionState": "manual",
       "localizations": {
