@@ -132,6 +132,14 @@ final class AppModel {
         if flow.wait != nil { joining = flow } else if joining === flow { joining = nil }
     }
 
+    /// Asks about the wait with no page of it open, as the app comes to the front. Not while this phone is
+    /// signed in to the same organisation as somebody else: the sign-in would take that account's place
+    /// with nobody asked. The waiting page, once opened, does.
+    func checkJoining() async {
+        guard let joining, let wait = joining.wait, !installations.contains(where: { $0.id == wait.installationId }) else { return }
+        await joining.checkWithAdmins()
+    }
+
     /// Signed in to an account: a wait for the same one is over, however it was signed in to.
     func joined(_ installationId: String) {
         if joining?.wait?.installationId == installationId || joining?.signedInTo == installationId { joining = nil }

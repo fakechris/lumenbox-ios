@@ -79,8 +79,8 @@ struct MeTabTests {
         let chinese = try Self.catalog()
         let me = try Self.source("MeScreen.swift")
         let sentences = [
-            "Connection: Same Wi-Fi",
-            "Connection: Away from your Wi-Fi",
+            "Connected directly",
+            "Connected over the internet",
             "Connected",
             "Not connected",
             "Not connected · Reconnecting…",
@@ -92,10 +92,10 @@ struct MeTabTests {
             #expect(chinese[sentence]?.isEmpty == false, "\(sentence) is in the catalog, in Chinese")
             #expect(me.contains("\"\(sentence)\""), "\(sentence) is said")
         }
-        let network = try #require(chinese["Connection: Same Wi-Fi"])
-        #expect(network == "连接方式：同一 Wi-Fi")
-        let relay = try #require(chinese["Connection: Away from your Wi-Fi"])
-        #expect(relay == "连接方式：不在同一 Wi-Fi")
+        let network = try #require(chinese["Connected directly"])
+        #expect(network == "已连接 · 直接连接")
+        let relay = try #require(chinese["Connected over the internet"])
+        #expect(relay == "已连接 · 通过互联网")
         let expired = try #require(chinese["Your sign-in has expired. Sign in again."])
         #expect(expired.contains("重新登录"), "it says what to do")
         let away = try #require(chinese["The server cannot be reached. Check the network."])

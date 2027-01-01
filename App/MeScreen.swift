@@ -595,8 +595,8 @@ private struct StandingLine: View {
 private enum StandingCopy {
     static func sentence(_ standing: InstallationStanding, macName: String) -> String {
         switch standing {
-        case .connected(.ownNetwork): String(localized: "Connection: Same Wi-Fi")
-        case .connected(.relay): String(localized: "Connection: Away from your Wi-Fi")
+        case .connected(.ownNetwork): String(localized: "Connected directly")
+        case .connected(.relay): String(localized: "Connected over the internet")
         case .connected(.server): String(localized: "Connected")
         case .reconnecting: String(localized: "Not connected · Reconnecting…")
         case .asleep: L10n.format("Not connected · %@ is asleep", macName)

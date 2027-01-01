@@ -247,7 +247,7 @@ struct MainTabsView: View {
                 Task { await appLock.cameToFront(reason: AppLock.reason) }
                 Task { await model.syncBadge() }
                 // An Admin may have let the person in while the app was away.
-                Task { await model.joining?.checkWithAdmins() }
+                Task { await model.checkJoining() }
                 // What the share sheet put in while the app was not in front goes now, each
                 // installation in its own queue's order.
                 Task { await model.sendShares() }
@@ -521,6 +521,8 @@ struct MainTabsView: View {
     }
 
     private func land(_ route: PushNotificationRoute) {
+        // The page of a wait gives way; the wait itself goes on.
+        if signInSheet?.flow.wait != nil { signInSheet = nil }
         // A task an earlier tap opened is not left on top of where this one goes.
         taskOpening = nil
         unavailableCompletionInstallation = nil

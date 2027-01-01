@@ -1932,24 +1932,24 @@
         }
       }
     },
-    "Connection: Same Wi-Fi": {
+    "Connected directly": {
       "extractionState": "manual",
       "localizations": {
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "连接方式：同一 Wi-Fi"
+            "value": "已连接 · 直接连接"
           }
         }
       }
     },
-    "Connection: Away from your Wi-Fi": {
+    "Connected over the internet": {
       "extractionState": "manual",
       "localizations": {
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "连接方式：不在同一 Wi-Fi"
+            "value": "已连接 · 通过互联网"
           }
         }
       }
@@ -4843,13 +4843,13 @@
         }
       }
     },
-    "The Mac could not be reached. Check that it is awake and on the same Wi-Fi as this phone.": {
+    "The Mac could not be reached. Check that it is awake and on the same Wi-Fi as this phone, or set up to be used away from it.": {
       "extractionState": "manual",
       "localizations": {
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "连不上 Mac。请确认它没有休眠，并和手机在同一 Wi-Fi。"
+            "value": "连不上 Mac。请确认它没有休眠，并和手机在同一 Wi-Fi，或已设置为在外面也能用。"
           }
         }
       }
@@ -6225,13 +6225,13 @@
         }
       }
     },
-    "on the same Wi-Fi": {
+    "direct connection": {
       "extractionState": "manual",
       "localizations": {
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "在同一 Wi-Fi"
+            "value": "直接连接"
           }
         }
       }
@@ -6269,13 +6269,13 @@
         }
       }
     },
-    "away from its Wi-Fi": {
+    "over the internet": {
       "extractionState": "manual",
       "localizations": {
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "不在同一 Wi-Fi"
+            "value": "通过互联网"
           }
         }
       }

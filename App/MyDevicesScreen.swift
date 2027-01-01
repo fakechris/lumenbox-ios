@@ -93,7 +93,7 @@ struct InstallationScreen: View {
         case .online(let path):
             Label {
                 LabeledContent("Connected") {
-                    Text(path == .direct ? "on the same Wi-Fi" : "away from its Wi-Fi")
+                    Text(path == .direct ? "direct connection" : "over the internet")
                 }
             } icon: {
                 Image(systemName: "checkmark.circle")

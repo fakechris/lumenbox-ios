@@ -99,7 +99,7 @@ extension PersonalMacFlow.Problem {
         case .macRefused:
             "This code no longer works. Show a new one on the Mac."
         case .couldNotReach:
-            "The Mac could not be reached. Check that it is awake and on the same Wi-Fi as this phone."
+            "The Mac could not be reached. Check that it is awake and on the same Wi-Fi as this phone, or set up to be used away from it."
         case .unexpected:
             "Could not connect. Try again."
         }
