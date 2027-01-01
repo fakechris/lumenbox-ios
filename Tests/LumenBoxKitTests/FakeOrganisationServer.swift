@@ -69,6 +69,8 @@ final class FakeOrganisationServer: APITransport, @unchecked Sendable {
     var lostJoinChecks = 0
     /// What stands between the phone and the server answers instead, when set.
     var joinCheckStatus: Int?
+    /// Holds the answers about a wait back, once the server has given them, until it is released.
+    var joinAnswers: ChatGate?
     private var waitSpent = false
     var accessTokenLifetime: TimeInterval = 15 * 60
     var refreshTokenLifetime: TimeInterval = 30 * 24 * 3600
@@ -126,7 +128,9 @@ final class FakeOrganisationServer: APITransport, @unchecked Sendable {
         if request.method == "POST", request.path == "/api/v1/auth/refresh" { willAnswerRefresh?() }
         var headers = request.headers
         if let key = request.idempotencyKey { headers["Idempotency-Key"] = key }
-        return try lock.withLock { try answer(request, headers: headers) }
+        let response = try lock.withLock { try answer(request, headers: headers) }
+        if request.path == "/api/v1/auth/join/check", let joinAnswers { await joinAnswers.wait() }
+        return response
     }
 
     private func answer(_ request: TransportRequest, headers: [String: String]) throws -> TransportResponse {

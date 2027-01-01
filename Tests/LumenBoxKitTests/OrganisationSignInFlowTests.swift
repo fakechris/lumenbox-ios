@@ -229,6 +229,32 @@ struct OrganisationSignInFlowTests {
         #expect(JoinWaitStore(keychain: world.keychain).load() == nil)
     }
 
+    @Test("A late approval never takes the place of a sign-in made since")
+    func lateApproval() async throws {
+        let world = try World.make()
+        defer { world.cleanup() }
+        let flow = await waiting(in: world)
+        let account = try #require(flow.wait?.installationId)
+        world.server.signInStatus = "authenticated"
+        let gate = ChatGate()
+        world.server.joinAnswers = gate
+        let question = Task { await flow.checkWithAdmins() }
+        try await gate.waitUntilArrived(within: .seconds(10))
+
+        let later = makeFlow(world: world, webAuth: agreeingBrowser(world))
+        later.address = "org.example.test"
+        await later.submitAddress()
+        await later.signIn(through: World.dingtalk)
+        #expect(later.signedInTo == account)
+        let kept = try #require(try world.store.readRefreshToken(forConnectionId: account))
+
+        await gate.release()
+        await question.value
+        #expect(try world.store.readRefreshToken(forConnectionId: account) == kept)
+        #expect(flow.signedInTo == nil)
+        #expect(JoinWaitStore(keychain: world.keychain).load() == nil)
+    }
+
     @Test("Turned down, or given up: the wait is over, and the person may sign in again")
     func waitOver() async throws {
         let world = try World.make()
