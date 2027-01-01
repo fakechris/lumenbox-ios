@@ -255,6 +255,44 @@ struct OrganisationSignInFlowTests {
         #expect(JoinWaitStore(keychain: world.keychain).load() == nil)
     }
 
+    @Test("Given up while an approval is on its way: nobody is signed in")
+    func approvalAfterStopping() async throws {
+        let world = try World.make()
+        defer { world.cleanup() }
+        let flow = await waiting(in: world)
+        world.server.signInStatus = "authenticated"
+        let gate = ChatGate()
+        world.server.joinAnswers = gate
+        let question = Task { await flow.checkWithAdmins() }
+        try await gate.waitUntilArrived(within: .seconds(10))
+
+        flow.stopWaiting()
+        await gate.release()
+        await question.value
+        #expect(flow.phase == .address(problem: nil))
+        #expect(flow.signedInTo == nil)
+        #expect(world.store.topLevelNeedsYouProjection().isEmpty)
+    }
+
+    @Test("A server in trouble as the app opens again ends no wait")
+    func waitsOutTroubleAfterALaunch() async throws {
+        let world = try World.make()
+        defer { world.cleanup() }
+        _ = await waiting(in: world)
+        let kept = try #require(JoinWaitStore(keychain: world.keychain).load())
+        let later = makeFlow(world: world, webAuth: agreeingBrowser(world), resuming: kept)
+        world.server.signInStatus = "authenticated"
+        for status in [503, 429] {
+            world.server.metaStatus = status
+            await later.checkWithAdmins()
+            #expect(later.wait == kept)
+            #expect(later.waitsUnreached)
+        }
+        world.server.metaStatus = nil
+        await later.checkWithAdmins()
+        #expect(later.signedInTo == kept.installationId)
+    }
+
     @Test("Turned down, or given up: the wait is over, and the person may sign in again")
     func waitOver() async throws {
         let world = try World.make()

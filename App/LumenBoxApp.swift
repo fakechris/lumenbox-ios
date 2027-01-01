@@ -312,7 +312,14 @@ struct MainTabsView: View {
                 // Nothing else is on this phone yet: the wait is what it opens on.
                 NavigationStack {
                     OrganisationSignInScreen(flow: joining, closes: false, cancel: { model.keepWaiting(joining) }) {
-                        if let id = joining.signedInTo { arrived(.organisation(installationId: id)) }
+                        guard let id = joining.signedInTo else { return }
+                        // Another sign-in is open over the wait: it goes on, and once it is closed
+                        // the person is asked whether to switch.
+                        if scanning != nil || signInSheet != nil {
+                            model.reload()
+                        } else {
+                            arrived(.organisation(installationId: id))
+                        }
                     }
                 }
             } else if model.installations.isEmpty {
@@ -523,6 +530,7 @@ struct MainTabsView: View {
     private func land(_ route: PushNotificationRoute) {
         // The page of a wait gives way; the wait itself goes on.
         if signInSheet?.flow.wait != nil { signInSheet = nil }
+        if let sheet = scanning, sheet.flow.signIn?.wait != nil { closeScan(sheet) }
         // A task an earlier tap opened is not left on top of where this one goes.
         taskOpening = nil
         unavailableCompletionInstallation = nil

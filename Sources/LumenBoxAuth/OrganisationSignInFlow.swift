@@ -285,14 +285,15 @@ public final class OrganisationSignInFlow {
 
     /// Asks the server once whether the person was let in: as the app comes to the front, and from
     /// `waitForAdmins`. Who is let in is its to say; this only shows the answer. The question is
-    /// finished even when whoever asked went away: its answer may be the sign-in.
+    /// finished even when whoever asked went away: its answer may be the sign-in. Only
+    /// `stopWaiting` cuts it off.
     public func checkWithAdmins() async {
         if let question { return await question.value }
         guard let wait, case .askedToJoin = phase else { return }
         let asked = Task { await ask(wait) }
         question = asked
         await asked.value
-        question = nil
+        if question == asked { question = nil }
     }
 
     private func ask(_ wait: JoinWait) async {
@@ -304,6 +305,7 @@ public final class OrganisationSignInFlow {
                 server = known
             } else {
                 server = try await OrganisationSignIn.discover(serverOrigin: wait.origin, transport: transport(wait.origin))
+                try Task.checkCancellation()
                 self.server = server
             }
             let session = makeSession(server)
@@ -339,9 +341,12 @@ public final class OrganisationSignInFlow {
         return false
     }
 
-    /// The person gives the wait up. Their request stays with the Admins; this phone asks no more.
+    /// The person gives the wait up. Their request stays with the Admins; this phone asks no more,
+    /// and an answer still on its way signs nobody in.
     public func stopWaiting() {
         guard let wait else { return }
+        question?.cancel()
+        question = nil
         endWait(wait)
         unansweredKey = nil
         backToAddress()

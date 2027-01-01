@@ -69,6 +69,8 @@ final class FakeOrganisationServer: APITransport, @unchecked Sendable {
     var lostJoinChecks = 0
     /// What stands between the phone and the server answers instead, when set.
     var joinCheckStatus: Int?
+    /// The server is in trouble, and says so itself to whoever looks it up.
+    var metaStatus: Int?
     /// Holds the answers about a wait back, once the server has given them, until it is released.
     var joinAnswers: ChatGate?
     private var waitSpent = false
@@ -139,6 +141,7 @@ final class FakeOrganisationServer: APITransport, @unchecked Sendable {
 
         switch (request.method, path) {
         case ("GET", "/api/v1/meta"):
+            if let metaStatus { return refused(metaStatus, code: "api-internal") }
             return ok([
                 "api": "1.3", "server": "0.4.13",
                 "installation": installationJSON,

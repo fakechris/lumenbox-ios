@@ -494,6 +494,8 @@ public actor DeviceSession {
         let response = try await post(path, body, idempotencyKey: idempotencyKey)
         let signIn = try decode(DeviceSignIn.self, from: response)
         try ensureLive()
+        // Given up while the answer was on its way: nothing of it is kept.
+        try Task.checkCancellation()
         if let authenticated = signIn.authenticated {
             let sessionLock = try await CrossProcessFileLock.lock(at: lockFileURL)
             defer { sessionLock.unlock() }
