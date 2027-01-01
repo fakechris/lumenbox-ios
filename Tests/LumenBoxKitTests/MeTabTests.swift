@@ -35,9 +35,10 @@ struct MeTabTests {
     @Test("我 has seven parts, in the order the milestone names them")
     func sevenParts() throws {
         let me = try Self.source("MeScreen.swift")
-        for part in ["Installations", "Notifications", "Troubleshooting", "Appearance", "Security", "Devices", "Account"] {
+        for part in ["Accounts", "Notifications", "Troubleshooting", "Appearance", "Security", "Devices"] {
             #expect(me.contains("Text(\"\(part)\")"), "\(part) has its header")
         }
+        #expect(me.contains("me.sign-out"), "and the last is leaving the account shown, which says so itself")
         // The list is made of them in that order: each part's line in the body comes after the
         // one before it.
         let body = try #require(me.range(of: "var body: some View {"))

@@ -109,9 +109,23 @@ final class CoreFlowsTests: XCTestCase {
         XCTAssertTrue(menu.wait(for: \.label, toEqual: "Office Mac", timeout: 10))
         capture("restored-selection")
         app.tabBars.buttons["Me"].tap()
-        app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "Office Mac")).firstMatch.tap()
-        app.buttons["Forget this Mac"].tap()
-        app.buttons["Forget"].tap()
+        // A tap on an account switches to it, and its own page is behind the button at its end.
+        let home = element("me.account.personal-mac", in: app)
+        XCTAssertTrue(home.waitForExistence(timeout: 5))
+        XCTAssertFalse(home.isSelected)
+        home.tap()
+        XCTAssertTrue(home.wait(for: \.isSelected, toEqual: true, timeout: 5))
+        element("me.account.personal-mac-office", in: app).tap()
+        XCTAssertTrue(element("me.account.personal-mac-office", in: app).wait(for: \.isSelected, toEqual: true, timeout: 5))
+        capture("accounts")
+        element("me.account.about.personal-mac-office", in: app).tap()
+        app.buttons["Disconnect Office Mac"].tap()
+        XCTAssertTrue(app.alerts["Disconnect Office Mac?"].waitForExistence(timeout: 5))
+        capture("disconnect-mac")
+        app.alerts.buttons["Disconnect"].tap()
+        // It is gone, its page with it, and the next account is the one shown.
+        XCTAssertTrue(home.waitForExistence(timeout: 10))
+        XCTAssertTrue(home.wait(for: \.isSelected, toEqual: true, timeout: 5))
         app.tabBars.buttons.firstMatch.tap()
         menu.tap()
         XCTAssertTrue(app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "Home Mac")).firstMatch.waitForExistence(timeout: 5))
@@ -124,9 +138,9 @@ final class CoreFlowsTests: XCTestCase {
     func testCancelSignOutKeepsInstallation() {
         let app = launch()
         app.tabBars.buttons["Me"].tap()
-        let installation = app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "Studio Fixture")).firstMatch
-        XCTAssertTrue(installation.waitForExistence(timeout: 5))
-        installation.tap()
+        let about = element("me.account.about.core-ui-fixture", in: app)
+        XCTAssertTrue(about.waitForExistence(timeout: 5))
+        about.tap()
         let signOut = app.buttons["installation.sign-out"]
         XCTAssertTrue(signOut.waitForExistence(timeout: 5))
         signOut.tap()
@@ -138,6 +152,31 @@ final class CoreFlowsTests: XCTestCase {
         XCTAssertTrue(signOut.isHittable)
         app.tabBars.buttons.firstMatch.tap()
         XCTAssertTrue(element("roster.agent.studio-agent", in: app).waitForExistence(timeout: 5))
+    }
+
+    /// At the foot of 我, for the account shown: asked once, with what was written and not sent counted.
+    func testSignOutCountsUnsentWords() {
+        let app = launch()
+        element("roster.agent.studio-agent", in: app).tap()
+        let input = element("conversation.input", in: app)
+        XCTAssertTrue(input.waitForExistence(timeout: 10))
+        input.tap()
+        input.typeText("Half a sentence")
+        app.navigationBars.buttons.firstMatch.tap()
+        app.tabBars.buttons["Me"].tap()
+        let signOut = element("me.sign-out", in: app)
+        for _ in 0..<8 where !(signOut.exists && signOut.isHittable) { app.swipeUp() }
+        XCTAssertEqual(signOut.label, "Sign out of Studio Fixture")
+        capture("account-foot")
+        signOut.tap()
+        let alert = app.alerts["Sign out of Studio Fixture?"]
+        XCTAssertTrue(alert.waitForExistence(timeout: 5))
+        XCTAssertTrue(alert.staticTexts.containing(NSPredicate(format: "label CONTAINS %@", "you will lose: 1")).firstMatch.exists, app.debugDescription)
+        capture("sign-out-unsent")
+        alert.buttons["Sign out"].tap()
+        XCTAssertTrue(alert.waitForNonExistence(timeout: 5))
+        XCTAssertTrue(signOut.waitForNonExistence(timeout: 15))
+        capture("signed-out")
     }
 
     func testReceivedHistory() {

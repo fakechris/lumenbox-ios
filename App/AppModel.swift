@@ -794,6 +794,11 @@ final class AppModel {
         return nil
     }
 
+    /// How many things the person wrote for the installation have not left this phone, and go with it.
+    func unsentWords(of connection: InstallationConnection) -> Int {
+        UnsentWords.count(connectionId: connection.id, store: store, drafts: drafts)
+    }
+
     /// `POST /api/v1/auth/logout`, then everything stored for the installation is removed.
     func signOut(_ connection: InstallationConnection) {
         if connection.kind == .personalMac {
