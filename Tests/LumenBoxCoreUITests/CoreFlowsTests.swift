@@ -111,8 +111,8 @@ final class CoreFlowsTests: XCTestCase {
         menu.tap()
         XCTAssertTrue(app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "Home Mac")).firstMatch.waitForExistence(timeout: 5))
         XCTAssertFalse(app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "Office Mac")).firstMatch.exists)
-        XCTAssertTrue(app.buttons["Pair a personal Mac"].exists)
-        XCTAssertTrue(app.buttons["Sign in to an organisation"].exists)
+        XCTAssertTrue(app.buttons["Scan a QR code"].exists)
+        XCTAssertTrue(app.buttons["Use an organisation's address"].exists)
         capture("remaining-connections")
     }
 
@@ -520,7 +520,7 @@ final class CoreFlowsTests: XCTestCase {
 
     func testColdLaunchRecovery() {
         let app = launch("sign-in")
-        let signIn = app.buttons["Sign in to an organisation"]
+        let signIn = app.buttons["first.scan"]
         XCTAssertTrue(signIn.waitForExistence(timeout: 10))
         capture("normal-launch")
         app.launchArguments.append("--simulate-storage-failure")
@@ -580,6 +580,21 @@ final class CoreFlowsTests: XCTestCase {
         app.buttons["scan.continue"].tap()
     }
 
+    /// A page after the scanner: its title whole and above its buttons, which run the page's width at
+    /// the bottom, within reach.
+    private func assertPage(title: XCUIElement, primary: String, in app: XCUIApplication) {
+        let window = app.windows.firstMatch.frame
+        let button = app.buttons[primary]
+        let cancel = app.buttons["scan.cancel"]
+        XCTAssertTrue(title.isHittable)
+        XCTAssertTrue(button.isHittable && cancel.isHittable)
+        XCTAssertGreaterThan(button.frame.width, window.width * 0.8)
+        XCTAssertGreaterThan(button.frame.minY, window.height * 0.6)
+        XCTAssertLessThanOrEqual(title.frame.maxY, button.frame.minY)
+        XCTAssertLessThanOrEqual(button.frame.maxY, cancel.frame.minY + 1)
+        XCTAssertLessThanOrEqual(cancel.frame.maxY, window.maxY)
+    }
+
     func testScanSignsInWithOneConfirmation() {
         let app = launch("scan")
         let home = element("roster.installation", in: app)
@@ -594,6 +609,7 @@ final class CoreFlowsTests: XCTestCase {
         // A code that was used says so, and the scanner is one tap away.
         scan("used", in: app)
         XCTAssertTrue(app.staticTexts["This code was already used"].waitForExistence(timeout: 10), app.debugDescription)
+        assertPage(title: element("scan.problem", in: app), primary: "scan.again", in: app)
         capture("scan-used")
         app.buttons["scan.again"].tap()
 
@@ -601,6 +617,7 @@ final class CoreFlowsTests: XCTestCase {
         XCTAssertTrue(app.staticTexts["Sign in to Acme Studio"].waitForExistence(timeout: 10), app.debugDescription)
         XCTAssertEqual(element("scan.account", in: app).label, "Lin Xia")
         XCTAssertEqual(element("scan.server", in: app).label, "studio.example.test")
+        assertPage(title: element("scan.title", in: app), primary: "scan.confirm", in: app)
         capture("scan-confirm")
         app.buttons["scan.confirm"].tap()
 
@@ -633,6 +650,20 @@ final class CoreFlowsTests: XCTestCase {
         XCTAssertTrue(app.buttons["roster.scan"].waitForExistence(timeout: 10))
     }
 
+    func testCodeReadByTheSystemCameraOpensTheSamePage() throws {
+        let app = launch("scan")
+        XCTAssertTrue(app.buttons["roster.scan"].waitForExistence(timeout: 10))
+        // What the system's camera does with a code of ours: it opens the link.
+        let link = try XCTUnwrap(URL(string: "lumenbox://pair#server=https%3A%2F%2Fstudio.example.test&code=working"))
+        XCUIDevice.shared.system.open(link)
+        let open = springboard.alerts.buttons["Open"]
+        if open.waitForExistence(timeout: 3) { open.tap() }
+        XCTAssertTrue(app.staticTexts["Sign in to Acme Studio"].waitForExistence(timeout: 15), app.debugDescription)
+        app.buttons["scan.cancel"].tap()
+        XCTAssertTrue(app.buttons["roster.scan"].waitForExistence(timeout: 10))
+        XCTAssertEqual(element("roster.installation", in: app).label, "Studio Fixture")
+    }
+
     func testPersonalMacConfirmationNamesTheMac() {
         let app = launch("scan-mac", chinese: true)
         XCTAssertTrue(app.buttons["roster.scan"].waitForExistence(timeout: 10))
@@ -640,6 +671,7 @@ final class CoreFlowsTests: XCTestCase {
         XCTAssertTrue(app.staticTexts["Studio Mac"].waitForExistence(timeout: 10), app.debugDescription)
         // The fingerprint is there for who looks for it, and not in the way.
         XCTAssertEqual(app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH %@", "AE216C2E")).count, 0)
+        assertPage(title: element("scan.title", in: app), primary: "scan.confirm", in: app)
         capture("scan-mac-zh")
         app.buttons["scan.cancel"].tap()
         XCTAssertTrue(app.buttons["roster.scan"].waitForExistence(timeout: 10))

@@ -80,6 +80,11 @@ struct PairingCamera: UIViewControllerRepresentable {
         }
 
         private func authorizeAndConfigure() {
+            // With no camera there is nothing to ask the person's leave for.
+            guard AVCaptureDevice.default(for: .video) != nil else {
+                onEvent(.unavailable(.none))
+                return
+            }
             switch AVCaptureDevice.authorizationStatus(for: .video) {
             case .authorized:
                 configure()
