@@ -545,15 +545,104 @@ final class CoreFlowsTests: XCTestCase {
         capture("recovered-launch")
     }
 
-    func testOrganisationSignInEntry() {
+    func testFirstOpenOffersOneWayIn() {
+        let chinese = launch("sign-in", chinese: true)
+        XCTAssertTrue(chinese.buttons["first.scan"].waitForExistence(timeout: 10))
+        capture("scan-first-open-zh")
+        chinese.terminate()
+
         let app = launch("sign-in")
-        let signIn = app.buttons["Sign in to an organisation"]
-        XCTAssertTrue(signIn.waitForExistence(timeout: 10))
-        signIn.tap()
+        XCTAssertTrue(app.buttons["first.scan"].waitForExistence(timeout: 10))
+        capture("scan-first-open")
+        app.buttons["Use an organisation's address"].tap()
 
         XCTAssertTrue(app.textFields["box.example.com"].waitForExistence(timeout: 10))
         XCTAssertFalse(app.buttons["Continue"].isEnabled)
         capture("01-sign-in")
+        app.buttons["Cancel"].tap()
+        XCTAssertTrue(app.buttons["first.scan"].waitForExistence(timeout: 10))
+        app.buttons["first.scan"].tap()
+        // A simulator has no camera: the scanner says so, and the ways around it stay.
+        XCTAssertTrue(app.staticTexts["No camera"].waitForExistence(timeout: 10), app.debugDescription)
+        XCTAssertTrue(app.buttons["scan.enter"].isHittable)
+        app.buttons["scan.close"].tap()
+        XCTAssertTrue(app.buttons["first.scan"].waitForExistence(timeout: 10))
+    }
+
+    /// Opens the scanner from the home screen and enters a code's link, as a phone with no camera does.
+    private func scan(_ code: String, in app: XCUIApplication) {
+        let text = element("scan.text", in: app)
+        XCTAssertTrue(app.buttons["scan.enter"].waitForExistence(timeout: 10))
+        app.buttons["scan.enter"].tap()
+        XCTAssertTrue(text.waitForExistence(timeout: 10))
+        text.tap()
+        text.typeText("lumenbox://pair#server=https%3A%2F%2Fstudio.example.test&code=\(code)")
+        app.buttons["scan.continue"].tap()
+    }
+
+    func testScanSignsInWithOneConfirmation() {
+        let app = launch("scan")
+        let home = element("roster.installation", in: app)
+        XCTAssertTrue(home.waitForExistence(timeout: 10))
+        XCTAssertEqual(home.label, "Studio Fixture")
+        XCTAssertTrue(app.buttons["roster.scan"].isHittable)
+        capture("scan-home")
+        app.buttons["roster.scan"].tap()
+        XCTAssertTrue(app.buttons["scan.enter"].waitForExistence(timeout: 10))
+        capture("scan-scanner-without-camera")
+
+        // A code that was used says so, and the scanner is one tap away.
+        scan("used", in: app)
+        XCTAssertTrue(app.staticTexts["This code was already used"].waitForExistence(timeout: 10), app.debugDescription)
+        capture("scan-used")
+        app.buttons["scan.again"].tap()
+
+        scan("working", in: app)
+        XCTAssertTrue(app.staticTexts["Sign in to Acme Studio"].waitForExistence(timeout: 10), app.debugDescription)
+        XCTAssertEqual(element("scan.account", in: app).label, "Lin Xia")
+        XCTAssertEqual(element("scan.server", in: app).label, "studio.example.test")
+        capture("scan-confirm")
+        app.buttons["scan.confirm"].tap()
+
+        // Straight home, at the organisation that was scanned.
+        XCTAssertTrue(home.wait(for: \.label, toEqual: "Acme Studio", timeout: 15), app.debugDescription)
+        XCTAssertTrue(app.buttons["roster.scan"].isHittable)
+        capture("scan-signed-in")
+    }
+
+    func testScannedNamesGoWhenTheCodeExpires() {
+        let app = launch("scan", chinese: true)
+        XCTAssertTrue(app.buttons["roster.scan"].waitForExistence(timeout: 10))
+        capture("scan-home-zh")
+        app.buttons["roster.scan"].tap()
+        scan("short", in: app)
+        let account = element("scan.account", in: app)
+        XCTAssertTrue(account.waitForExistence(timeout: 7), app.debugDescription)
+        capture("scan-confirm-zh")
+        XCTAssertTrue(element("scan.problem", in: app).waitForExistence(timeout: 15), app.debugDescription)
+        for name in ["Acme", "Lin Xia", "studio.example.test"] {
+            let shown = app.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS %@", name))
+            XCTAssertEqual(shown.count, 0, "\(name) is still on screen")
+        }
+        XCTAssertFalse(app.buttons["scan.confirm"].exists)
+        capture("scan-expired-zh")
+        app.buttons["scan.again"].tap()
+        XCTAssertTrue(app.buttons["scan.enter"].waitForExistence(timeout: 10))
+        capture("scan-scanner-without-camera-zh")
+        app.buttons["scan.close"].tap()
+        XCTAssertTrue(app.buttons["roster.scan"].waitForExistence(timeout: 10))
+    }
+
+    func testPersonalMacConfirmationNamesTheMac() {
+        let app = launch("scan-mac", chinese: true)
+        XCTAssertTrue(app.buttons["roster.scan"].waitForExistence(timeout: 10))
+        app.buttons["roster.scan"].tap()
+        XCTAssertTrue(app.staticTexts["Studio Mac"].waitForExistence(timeout: 10), app.debugDescription)
+        // The fingerprint is there for who looks for it, and not in the way.
+        XCTAssertEqual(app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH %@", "AE216C2E")).count, 0)
+        capture("scan-mac-zh")
+        app.buttons["scan.cancel"].tap()
+        XCTAssertTrue(app.buttons["roster.scan"].waitForExistence(timeout: 10))
     }
 
     func testEmptyRosterStartsConversationAndOpensAttachmentByID() {

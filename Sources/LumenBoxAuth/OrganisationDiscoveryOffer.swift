@@ -25,15 +25,16 @@ public struct OrganisationDiscoveryOffer: Sendable, Equatable {
     }
 }
 
-/// An organisation link the app was opened with. Both kinds name a server, and reach sign-in only
-/// through `OrganisationLinkConfirmationGate` (`INV-2615`, `INV-2662`).
+/// An organisation link, scanned or opened. Both kinds name a server, and neither signs in by being
+/// read (`ScanFlow`, `INV-2615`, `INV-2662`): a code waits for the person's yes, and at an address
+/// they choose how to sign in.
 public enum OrganisationLink: Sendable, Equatable {
     /// Credential-free server discovery QR (`lumenbox://org#server=<origin>`).
     case discovery(OrganisationDiscoveryOffer)
     /// The QR a signed-in page shows (`lumenbox://pair#server=<origin>&code=<code>`).
     case pairing(OrganisationPairingOffer)
 
-    /// The server it names, as the confirmation shows it.
+    /// The server it names.
     public var serverOrigin: URL {
         switch self {
         case .discovery(let offer): offer.serverOrigin
@@ -42,37 +43,19 @@ public enum OrganisationLink: Sendable, Equatable {
     }
 }
 
-/// A link may reach the existing organization sign-in only once after an explicit choice.
-public struct OrganisationLinkConfirmationGate: Sendable, Equatable {
-    public private(set) var pendingLink: OrganisationLink?
-
-    public init() {}
-
-    public mutating func offer(_ link: OrganisationLink) {
-        pendingLink = link
-    }
-
-    /// The link to open sign-in with, the first time it is asked for this link and no other.
-    public mutating func continueToSignIn(_ link: OrganisationLink) -> OrganisationLink? {
-        guard pendingLink == link else { return nil }
-        pendingLink = nil
-        return link
-    }
-
-    public mutating func cancel(_ link: OrganisationLink) {
-        guard pendingLink == link else { return }
-        pendingLink = nil
-    }
-}
-
 /// What a `lumenbox://` deep link opened by the app resolves to (`INV-2615`, `INV-2662`).
 public enum InstallationLinkRoute: Sendable, Equatable {
     /// An organisation link: a signed-in page's pairing QR (`lumenbox://pair#server=…&code=…`) or
-    /// the credential-free discovery QR (`lumenbox://org#server=…`). Both are confirmed once
-    /// through `OrganisationLinkConfirmationGate` before sign-in opens with that server.
+    /// the credential-free discovery QR (`lumenbox://org#server=…`).
     case organisation(OrganisationLink)
-    /// A personal Mac's own pairing QR (`lumenbox://pair#hostPub=…`), the pairing screen holds it for confirmation before connecting.
+    /// A personal Mac's own pairing QR (`lumenbox://pair#hostPub=…`).
     case personalMac(String)
+
+    /// Whether a link the app was opened with is a code's, whole or not: one that cannot be read is
+    /// said to be so, as it is in the scanner.
+    public static func isScanned(_ url: URL) -> Bool {
+        url.scheme?.lowercased() == "lumenbox" && ["pair", "org"].contains(url.host?.lowercased() ?? "")
+    }
 
     /// Parses a `lumenbox://` link without opening any network connection or auth flow.
     public static func parse(_ uriString: String, hasPersonalMac _: Bool = false) -> InstallationLinkRoute? {

@@ -49,7 +49,7 @@ struct CopyWordsTests {
     func oneRightUse() throws {
         // The word, and every sentence it may be in — each with why it is right.
         let allowed = [
-            "成员": ["它本身不授予成员资格。"],
+            "成员": [],
             "批准": ["等你批准", "等待管理员批准"],
         ]
         for (word, sentences) in allowed {

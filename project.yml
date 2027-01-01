@@ -53,8 +53,8 @@ targets:
         ReleaseChannel: "$(RELEASE_CHANNEL)"
         UILaunchScreen: {}
         NSFaceIDUsageDescription: Face ID confirms that it is you when you approve a high-risk request.
-        # The camera reads the QR code a personal Mac shows to pair with this phone (docs/110 §3.1).
-        NSCameraUsageDescription: The camera reads the QR code a Mac shows to pair with it.
+        # The camera reads an organisation's sign-in code or a personal Mac's (docs/110 §3.1).
+        NSCameraUsageDescription: The camera scans the QR codes LumenBox shows to sign in or connect.
         # A voice memo is sent to the agent in a conversation (`INV-2247`).
         NSMicrophoneUsageDescription: The microphone records a voice memo you send to the agent.
         # Bonjour discovery finds a paired personal Mac on the same Wi-Fi even after its LAN IP changes (`docs/110 §3.1`).

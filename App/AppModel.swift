@@ -76,6 +76,8 @@ final class AppModel {
 
 #if DEBUG && targetEnvironment(simulator)
     @ObservationIgnored var coreUITransports: [String: CoreUITransport] = [:]
+    /// Answers as any organisation's server before the sign-in, for the scanner's UI tests.
+    @ObservationIgnored var coreUISignIn: (any APITransport)?
 #endif
 
     /// - Parameters:
@@ -180,6 +182,9 @@ final class AppModel {
     /// Reaches an organisation's `/api/v1` over HTTPS, with the system's trust (an organisation's
     /// own root certificate installed by MDM is trusted the same way).
     private func transport(for connection: InstallationConnection) -> any APITransport {
+#if DEBUG && targetEnvironment(simulator)
+        if let server = coreUISignIn { return server }
+#endif
         let origin = URL(string: connection.serverOriginOrRelayURL) ?? URL(string: "https://unreachable.invalid")!
         return DirectHTTPSTransport(
             baseURL: origin,
@@ -802,14 +807,12 @@ final class AppModel {
         }
     }
 
-    /// Routes an incoming `lumenbox://` link (`INV-2523`, `INV-2615`, `INV-2662`), opening nothing:
-    /// - `lumenbox://pair#server=…&code=…` and `lumenbox://org#server=…`: an organisation link. It
-    ///   reaches sign-in only after the person confirms the server once
-    ///   (`OrganisationLinkConfirmationGate`); then sign-in opens with that address pre-filled, and
-    ///   redeems the code if the link carries one.
-    /// - `lumenbox://pair#hostPub=…`: personal Mac pairing code held for confirmation.
-    func open(_ url: URL) -> InstallationLinkRoute? {
-        InstallationLinkRoute.parse(url.absoluteString)
+    /// One scan, and the page whatever it reads leads to (`ScanFlow`).
+    func makeScan() -> ScanFlow {
+#if DEBUG && targetEnvironment(simulator)
+        if let scan = CoreUIFixture.scan(makeSignIn: { self.makeFlow() }, makePairing: { self.pairingFlow }) { return scan }
+#endif
+        return ScanFlow(makeSignIn: { self.makeFlow() }, makePairing: { self.pairingFlow })
     }
 
     /// The screens of signing in to one more organisation.
@@ -819,6 +822,9 @@ final class AppModel {
         let stepUp = Self.stepUpRegistration(signer: stepUpCoordinator)
         let flow = OrganisationSignInFlow(
             transport: { origin in
+#if DEBUG && targetEnvironment(simulator)
+                if let server = self.coreUISignIn { return server }
+#endif
                 let connectionId = OrganisationInstallation.identity(of: origin)
                 return DirectHTTPSTransport(
                     baseURL: origin,
@@ -845,10 +851,8 @@ final class AppModel {
     }
 }
 
-/// The sign-in screens as they are presented: from the list, or with a confirmed pairing code in hand.
+/// The sign-in screens as they are presented: to an organisation's address.
 struct SignInSheet: Identifiable {
     let id = UUID()
     let flow: OrganisationSignInFlow
-    var pairing: OrganisationPairingOffer?
-    var journey: UUID?
 }

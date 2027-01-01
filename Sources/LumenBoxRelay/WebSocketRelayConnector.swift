@@ -248,6 +248,42 @@ public struct WebSocketRelayConnector: Sendable {
         }
     }
 
+    /// Asks the Mac what a code is, without spending it (`docs/110 §3.2.1`): the pairing's own
+    /// handshake, with `describe` in the request and never this phone's key. Nil from a Mac made
+    /// before codes were described, which refuses the request and leaves the code as it was.
+    public func describe(offer: ParsedPairingOffer) async throws -> PairingCodeDescription? {
+        // `Noise_NK` has no key of the phone's: the endpoint asks for one, and it is sent nowhere.
+        let endpoint = try RelayEndpoint(offer: offer, deviceKeypair: X25519Keypair.generate())
+        return try await withHandshakeDeadline {
+            try await self.withChannel(endpoint) { (socket, path) -> PairingCodeDescription? in
+                let (message1, state) = try NoiseHandshakes.startNKInitiator(
+                    responderStaticPublicKey: offer.hostPublicKey,
+                    payload: try Self.describeRequest(for: offer)
+                )
+                try await socket.sendText(try Self.envelope("pair_hello", message: message1))
+                let payload: Data
+                do {
+                    let reply = try await authenticatedReply(
+                        socket, path: path, expecting: "pair_ready", hostMayRefuse: true
+                    ) { try state.completeMessage2($0) }
+                    payload = reply.0
+                } catch let error as RelayConnectorError where error.isHostRefusal {
+                    // An older Mac. Over the direct path the refusal is not authenticated, and it
+                    // does not have to be: all it does is leave the Mac unnamed until it is paired.
+                    return nil
+                }
+                return try JSONDecoder().decode(PairingCodeDescription.self, from: payload)
+            }
+        }
+    }
+
+    static func describeRequest(for offer: ParsedPairingOffer) throws -> Data {
+        try JSONSerialization.data(withJSONObject: [
+            "describe": true,
+            "pairSecret": offer.pairSecret.base64URLEncodedString(),
+        ] as [String: Any])
+    }
+
     /// Reconnects a paired phone with `Noise_IK` (mutual zero-knowledge authentication) and returns the
     /// live multiplexer. A revoked device fails here: the host refuses the handshake.
     /// `startRelay` may validate that the relay still applies before starting its socket.
@@ -478,14 +514,17 @@ public struct WebSocketRelayConnector: Sendable {
 
     /// A direct endpoint cannot speak for the Mac until Noise authenticates its reply.
     /// Decode admission and tokens outside this boundary: those failures must be final.
+    /// - Parameter hostMayRefuse: the refusal is an answer to this caller, over either path.
     private func authenticatedReply<T>(
-        _ socket: WebSocketClient, path: RelayPath, expecting type: String, authenticate: (Data) throws -> T
+        _ socket: WebSocketClient, path: RelayPath, expecting type: String, hostMayRefuse: Bool = false,
+        authenticate: (Data) throws -> T
     ) async throws -> T {
         do {
             let ready = try await awaitEnvelope(socket, expecting: type, direct: path == .direct)
             return try authenticate(Self.message(from: ready, type: type))
         } catch {
             try Task.checkCancellation()
+            if hostMayRefuse, (error as? RelayConnectorError)?.isHostRefusal == true { throw error }
             guard path == .direct, !(error is CancellationError), !Self.isTransportFailure(error) else { throw error }
             throw RelayConnectorError.transport("Unauthenticated direct handshake failed")
         }

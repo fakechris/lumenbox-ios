@@ -1419,17 +1419,6 @@
         }
       }
     },
-    "A personal Mac is added by scanning the QR code it shows.": {
-      "extractionState": "manual",
-      "localizations": {
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "通过扫描个人 Mac 上显示的二维码来添加它。"
-          }
-        }
-      }
-    },
     "A personal Mac is forgotten on this phone and stays as it is. An organisation is signed out of, and nothing is removed from the server.": {
       "extractionState": "manual",
       "localizations": {
@@ -1524,17 +1513,6 @@
           "stringUnit": {
             "state": "translated",
             "value": "这次会话内都允许"
-          }
-        }
-      }
-    },
-    "Allow it in Settings, or enter the link below.": {
-      "extractionState": "manual",
-      "localizations": {
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "请在“设置”中允许，或在下方输入链接。"
           }
         }
       }
@@ -1944,17 +1922,6 @@
         }
       }
     },
-    "Confirm organisation server": {
-      "extractionState": "manual",
-      "localizations": {
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "确认组织服务器"
-          }
-        }
-      }
-    },
     "Connect": {
       "extractionState": "manual",
       "localizations": {
@@ -1962,17 +1929,6 @@
           "stringUnit": {
             "state": "translated",
             "value": "连接"
-          }
-        }
-      }
-    },
-    "Connect an Installation": {
-      "extractionState": "manual",
-      "localizations": {
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "连接安装"
           }
         }
       }
@@ -2047,17 +2003,6 @@
           "stringUnit": {
             "state": "translated",
             "value": "继续"
-          }
-        }
-      }
-    },
-    "Continue to sign in": {
-      "extractionState": "manual",
-      "localizations": {
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "继续登录"
           }
         }
       }
@@ -3294,17 +3239,6 @@
         }
       }
     },
-    "No camera? Enter the link": {
-      "extractionState": "manual",
-      "localizations": {
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "没有相机？输入链接"
-          }
-        }
-      }
-    },
     "No conversation yet": {
       "extractionState": "manual",
       "localizations": {
@@ -3499,17 +3433,6 @@
         }
       }
     },
-    "Nothing is sent until you connect. Connect only with a Mac whose code you showed yourself.": {
-      "extractionState": "manual",
-      "localizations": {
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "点“连接”之前不会发送任何内容。只连接你自己出示过配对码的 Mac。"
-          }
-        }
-      }
-    },
     "Nothing is signed in.": {
       "extractionState": "manual",
       "localizations": {
@@ -3653,17 +3576,6 @@
         }
       }
     },
-    "On the Mac, choose “Connect a phone” and show its QR code here. The code works once, for two minutes.": {
-      "extractionState": "manual",
-      "localizations": {
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "在 Mac 上打开“连接手机”，把二维码对准这里。配对码只能用一次，两分钟内有效。"
-          }
-        }
-      }
-    },
     "On.": {
       "extractionState": "manual",
       "localizations": {
@@ -3759,61 +3671,6 @@
           "stringUnit": {
             "state": "translated",
             "value": "欠你：%@"
-          }
-        }
-      }
-    },
-    "Pair": {
-      "extractionState": "manual",
-      "localizations": {
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "配对"
-          }
-        }
-      }
-    },
-    "Pair a personal Mac": {
-      "extractionState": "manual",
-      "localizations": {
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "配对个人 Mac"
-          }
-        }
-      }
-    },
-    "Pair with this Mac?": {
-      "extractionState": "manual",
-      "localizations": {
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "连接这台 Mac？"
-          }
-        }
-      }
-    },
-    "Paired": {
-      "extractionState": "manual",
-      "localizations": {
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "已配对"
-          }
-        }
-      }
-    },
-    "Pairing with the Mac…": {
-      "extractionState": "manual",
-      "localizations": {
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "正在与 Mac 配对…"
           }
         }
       }
@@ -4723,28 +4580,6 @@
         }
       }
     },
-    "Sign in to an organisation": {
-      "extractionState": "manual",
-      "localizations": {
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "登录组织"
-          }
-        }
-      }
-    },
-    "Sign in to an organisation's server, or scan a personal Mac's pairing QR code.": {
-      "extractionState": "manual",
-      "localizations": {
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "登录组织服务器，或扫描个人 Mac 的配对二维码。"
-          }
-        }
-      }
-    },
     "Sign in to the organisation again.": {
       "extractionState": "manual",
       "localizations": {
@@ -4774,17 +4609,6 @@
           "stringUnit": {
             "state": "translated",
             "value": "登录请求已过期"
-          }
-        }
-      }
-    },
-    "Signed in": {
-      "extractionState": "manual",
-      "localizations": {
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "已登录"
           }
         }
       }
@@ -5161,17 +4985,6 @@
         }
       }
     },
-    "The Mac is in your list.": {
-      "extractionState": "manual",
-      "localizations": {
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "这台 Mac 已在你的列表里。"
-          }
-        }
-      }
-    },
     "The Mac is not connected right now. Wait for it to reconnect, then try again.": {
       "localizations": {
         "zh-Hans": {
@@ -5255,17 +5068,6 @@
           "stringUnit": {
             "state": "translated",
             "value": "LumenBox 的相机权限已关闭"
-          }
-        }
-      }
-    },
-    "The code is spent on this pairing; it takes a moment.": {
-      "extractionState": "manual",
-      "localizations": {
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "配对码将用于这次配对，请稍候。"
           }
         }
       }
@@ -5442,17 +5244,6 @@
           "stringUnit": {
             "state": "translated",
             "value": "数字是那里等待你处理的事项数；左滑可移除一个安装。"
-          }
-        }
-      }
-    },
-    "The organisation is in your list.": {
-      "extractionState": "manual",
-      "localizations": {
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "这个组织已在你的列表里。"
           }
         }
       }
@@ -5677,28 +5468,6 @@
         }
       }
     },
-    "This QR code carries a server address and a pairing code. Continue to open organisation sign-in at this server and sign in with the code. It grants no membership on its own.": {
-      "extractionState": "manual",
-      "localizations": {
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "此二维码包含服务器地址和配对码。点击继续将在该服务器打开组织登录，并用该配对码登录。它本身不授予成员资格。"
-          }
-        }
-      }
-    },
-    "This QR code carries only a server address and grants no access on its own. Continue to open organisation sign-in with this address pre-filled.": {
-      "extractionState": "manual",
-      "localizations": {
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "此二维码仅包含服务器地址，本身不授予任何访问权限。点击继续将使用该地址预填并打开组织登录。"
-          }
-        }
-      }
-    },
     "This app cannot see whether a Focus holds its notifications. Look in Control Center.": {
       "extractionState": "manual",
       "localizations": {
@@ -5743,17 +5512,6 @@
         }
       }
     },
-    "This device has no camera the app can use. Enter the link below.": {
-      "extractionState": "manual",
-      "localizations": {
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "这台设备没有 App 可用的相机。请在下方输入链接。"
-          }
-        }
-      }
-    },
     "This device no longer has access to the organisation.": {
       "extractionState": "manual",
       "localizations": {
@@ -5772,17 +5530,6 @@
           "stringUnit": {
             "state": "translated",
             "value": "这台设备将登出 %@。它的凭据，以及保存在这台手机上的对话、收件箱、工作与看板的加密副本都会被删除。服务器上的内容不受影响。"
-          }
-        }
-      }
-    },
-    "This device's camera cannot read QR codes. Enter the link below.": {
-      "extractionState": "manual",
-      "localizations": {
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "这台设备的相机无法识别二维码。请在下方输入链接。"
           }
         }
       }
@@ -9762,6 +9509,347 @@
           "stringUnit": {
             "state": "translated",
             "value": "等待重新连接"
+          }
+        }
+      }
+    },
+    "A link from LumenBox, or your organisation's address.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "LumenBox 给你的链接，或组织的服务器地址。"
+          }
+        }
+      }
+    },
+    "Allow it in Settings, or choose another way below.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "请在“设置”中允许，或用下面的其他方式。"
+          }
+        }
+      }
+    },
+    "Checking the code…": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "正在识别…"
+          }
+        }
+      }
+    },
+    "Choose a photo": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "相册"
+          }
+        }
+      }
+    },
+    "Connect to this Mac?": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "连接这台 Mac？"
+          }
+        }
+      }
+    },
+    "Connection details": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "连接详情"
+          }
+        }
+      }
+    },
+    "Continue only if this is your organisation's address.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "请确认这是你们组织的地址，再继续。"
+          }
+        }
+      }
+    },
+    "Continue only if you opened this code yourself.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "请确认这个码是你自己打开的。"
+          }
+        }
+      }
+    },
+    "Could not connect to the Mac": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "没连上这台 Mac"
+          }
+        }
+      }
+    },
+    "Each code works once. Show a new one and scan that.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "每个码只能用一次。换一个新码再扫。"
+          }
+        }
+      }
+    },
+    "Enter manually": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "手动输入"
+          }
+        }
+      }
+    },
+    "It may have been replaced. Scan the one showing now.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "它可能已经换掉了，扫现在显示的那个就行。"
+          }
+        }
+      }
+    },
+    "Keep scanning": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "继续扫码"
+          }
+        }
+      }
+    },
+    "Once connected, this phone can see and control LumenBox on this Mac. You can disconnect from either one at any time.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "连接后，这台手机能查看和操作这台 Mac 上的 LumenBox。随时可以在两边断开。"
+          }
+        }
+      }
+    },
+    "Open LumenBox on your computer, choose the QR code icon, then scan the code it shows.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "在 Mac 或网页上打开 LumenBox，点二维码图标，然后用这里扫一下。"
+          }
+        }
+      }
+    },
+    "Point at the QR code LumenBox shows on your computer": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "对准 Mac 或网页上 LumenBox 显示的二维码"
+          }
+        }
+      }
+    },
+    "Scan a QR code": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "扫码"
+          }
+        }
+      }
+    },
+    "Scan to add an organisation or a personal Mac.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "扫码添加组织，或连接个人 Mac。"
+          }
+        }
+      }
+    },
+    "Scan to sign in": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "扫码登录"
+          }
+        }
+      }
+    },
+    "Sign in as %@": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "以 %@ 的身份登录"
+          }
+        }
+      }
+    },
+    "Sign in to %@": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "登录到 %@"
+          }
+        }
+      }
+    },
+    "The code changes every two minutes. Scan the one showing now.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "码每两分钟换一次，扫现在显示的那个就行。"
+          }
+        }
+      }
+    },
+    "There's no QR code in this photo": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "这张照片里没有二维码"
+          }
+        }
+      }
+    },
+    "This Mac is already connected": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "这台 Mac 已经连上了"
+          }
+        }
+      }
+    },
+    "This code doesn't work": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "这个码用不了"
+          }
+        }
+      }
+    },
+    "This code has expired": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "这个码过期了"
+          }
+        }
+      }
+    },
+    "This code was already used": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "这个码已经用过了"
+          }
+        }
+      }
+    },
+    "This device has no camera the app can use. Choose another way below.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "这台设备没有可用的相机。请用下面的其他方式。"
+          }
+        }
+      }
+    },
+    "This device's camera cannot read QR codes. Choose another way below.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "这台设备的相机无法识别二维码。请用下面的其他方式。"
+          }
+        }
+      }
+    },
+    "This isn't a LumenBox code": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "这不是 LumenBox 的码"
+          }
+        }
+      }
+    },
+    "Use an organisation's address": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "用组织地址登录"
           }
         }
       }

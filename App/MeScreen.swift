@@ -13,8 +13,8 @@ import UserNotifications
 /// installation, its conversations and its work are the other tabs' own.
 struct MeScreen: View {
     let pushDelegate: PushNotificationDelegate
-    /// Pairing a personal Mac, opened from here.
-    @Binding var pairingMac: Bool
+    /// The scanner, opened from here.
+    let scan: () -> Void
     /// Sign-in to one more organisation, opened from here.
     let signIn: () -> Void
     /// Sign-in to an organisation already on this phone whose sign-in ran out: opened with its address.
@@ -182,16 +182,14 @@ struct MeScreen: View {
             Text("The number is what waits on you there; swipe left to remove an installation.")
         }
         Section {
-            Button {
-                pairingMac = true
-            } label: {
-                Label("Pair a personal Mac", systemImage: "desktopcomputer")
+            Button(action: scan) {
+                Label("Scan a QR code", systemImage: "qrcode.viewfinder")
             }
             Button(action: signIn) {
-                Label("Sign in to an organisation", systemImage: "building")
+                Label("Use an organisation's address", systemImage: "building")
             }
         } footer: {
-            Text("A personal Mac is added by scanning the QR code it shows.")
+            Text("Scan to add an organisation or a personal Mac.")
         }
     }
 

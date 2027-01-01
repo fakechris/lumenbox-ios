@@ -81,7 +81,7 @@ public final class OrganisationSignInFlow {
 
     /// Why the sign-in did not go on. What each says to the person is the app's to say, in the
     /// person's language (`App/Localization.swift`); a refusal's own message is the server's.
-    public enum Problem: Equatable, Sendable {
+    public enum Problem: Error, Equatable, Sendable {
         case notAnOrganisation(mode: String)
         /// The organisation set up no sign-in channel for phones.
         case noSignInChannel
@@ -185,6 +185,19 @@ public final class OrganisationSignInFlow {
         phase = signIn.authenticated == nil
             ? .askedToJoin(message: signIn.askedToJoin ?? "")
             : .signedIn(connectionId: session.connectionId, me: signIn.me)
+    }
+
+    /// What a scanned code is, as its server says it, before the person confirms: nothing is spent,
+    /// nothing is kept, and `phase` stays as it was. Throws a `Problem`, or `CancellationError`.
+    public func describe(_ offer: OrganisationPairingOffer) async throws -> PairingCodeAnswer {
+        let server = self.transport(offer.serverOrigin)
+        do {
+            let found = try await OrganisationSignIn.discover(serverOrigin: offer.serverOrigin, transport: server)
+            return try await OrganisationSignIn.describe(code: offer.code, by: found, transport: server)
+        } catch {
+            if Self.wasCancelled(error) { throw CancellationError() }
+            throw Self.problem(from: error)
+        }
     }
 
     /// The QR code a signed-in page showed (`lumenbox://pair#…`): the code signs the device in,

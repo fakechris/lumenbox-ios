@@ -3,14 +3,11 @@
 import SwiftUI
 import UIKit
 
-/// Reads the Mac's pairing QR code with the camera (`docs/110 §3.1`). Each distinct code the camera
-/// sees is handed over once, and the camera stops with the view.
+/// Reads QR codes with the camera (`docs/110 §3.1`). A code in view is handed over a few times a
+/// second for as long as it is in view — which of them counts is `ScanFlow`'s — and the camera stops
+/// with the view.
 struct PairingCamera: UIViewControllerRepresentable {
     typealias UIViewControllerType = ScannerViewController
-
-    /// Changed by the caller when the person says to try again: the code that failed is then read
-    /// once more, where between ordinary frames a code is handed over only the first time.
-    var attempt = 0
 
     enum Event: Equatable {
         case code(String)
@@ -35,21 +32,16 @@ struct PairingCamera: UIViewControllerRepresentable {
 
     func updateUIViewController(_ controller: ScannerViewController, context: Context) {
         controller.onEvent = onEvent
-        if controller.attempt != attempt {
-            controller.attempt = attempt
-            controller.readAgain()
-        }
     }
 
     final class ScannerViewController: UIViewController, AVCaptureMetadataOutputObjectsDelegate {
         var onEvent: @MainActor @Sendable (Event) -> Void
-        var attempt = 0
 
         private let session = AVCaptureSession()
         private let queue = DispatchQueue(label: "com.lumenopen.lumenbox.pairing-camera")
         private var previewLayer: AVCaptureVideoPreviewLayer!
-        /// The last code the camera read, kept off the main actor as the camera's queue writes it.
-        private let lastCode = LastCode()
+        /// When a code was last handed over, kept off the main actor as the camera's queue writes it.
+        private let pace = Pace()
         private var configured = false
 
         init(onEvent: @escaping @MainActor @Sendable (Event) -> Void) {
@@ -141,11 +133,6 @@ struct PairingCamera: UIViewControllerRepresentable {
             }
         }
 
-        /// Lets the last code the camera read be handed over again.
-        func readAgain() {
-            lastCode.forget()
-        }
-
         nonisolated func metadataOutput(
             _ output: AVCaptureMetadataOutput,
             didOutput metadataObjects: [AVMetadataObject],
@@ -153,28 +140,25 @@ struct PairingCamera: UIViewControllerRepresentable {
         ) {
             guard let object = metadataObjects.first as? AVMetadataMachineReadableCodeObject,
                   let code = object.stringValue,
-                  lastCode.take(code) else { return }
+                  pace.allows() else { return }
             let event = Event.code(code)
             Task { @MainActor in
                 self.onEvent(event)
             }
         }
 
-        private final class LastCode: @unchecked Sendable {
+        /// Lets one frame through every third of a second: the camera reads thirty.
+        private final class Pace: @unchecked Sendable {
             private let lock = NSLock()
-            private var value: String?
+            private var last: ContinuousClock.Instant?
 
-            /// True when `code` is not the one read just before.
-            func take(_ code: String) -> Bool {
+            func allows() -> Bool {
                 lock.withLock {
-                    guard value != code else { return false }
-                    value = code
+                    let now = ContinuousClock.now
+                    if let last, now - last < .milliseconds(300) { return false }
+                    last = now
                     return true
                 }
-            }
-
-            func forget() {
-                lock.withLock { value = nil }
             }
         }
     }

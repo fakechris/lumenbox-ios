@@ -6,13 +6,9 @@ import SwiftUI
 /// the system's sign-in browser, and what came back. Everything it shows is `flow.phase`.
 struct OrganisationSignInScreen: View {
     @Bindable var flow: OrganisationSignInFlow
-    /// Set when the person confirmed the QR code a signed-in page showed (`INV-2662`): this screen
-    /// opens with a code only after `OrganisationLinkConfirmationGate` let the link through.
-    var pairing: OrganisationPairingOffer?
-    var journey: UUID?
+    let cancel: () -> Void
+    /// Signed in: whoever presented this takes it away, and the app is at the organisation.
     let onSignedIn: () -> Void
-
-    @Environment(\.dismiss) private var dismiss
 
     var body: some View {
         Group {
@@ -33,11 +29,7 @@ struct OrganisationSignInScreen: View {
             case .askedToJoin(let message):
                 AskedToJoinView(message: message, tryAgain: flow.tryAgain, back: flow.backToAddress)
             case .signedIn:
-                ContentUnavailableView(
-                    "Signed in",
-                    systemImage: "checkmark.circle",
-                    description: Text("The organisation is in your list.")
-                )
+                ProgressView()
             case .failed(let problem):
                 FailureView(problem: problem, retry: flow.retry, back: flow.backToAddress)
             }
@@ -45,21 +37,9 @@ struct OrganisationSignInScreen: View {
         .navigationTitle("Sign in")
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
-            if case .signedIn = flow.phase {
-                ToolbarItem(placement: .confirmationAction) {
-                    Button { dismiss() } label: {
-                        Text(LocalizedStringKey("Done"), tableName: "OrganisationSignIn")
-                    }
-                }
-            } else {
-                ToolbarItem(placement: .cancellationAction) {
-                    Button("Cancel") { dismiss() }
-                }
+            ToolbarItem(placement: .cancellationAction) {
+                Button("Cancel", action: cancel)
             }
-        }
-        // The confirmed code is redeemed when the screen appears, once.
-        .task(id: pairing) {
-            if let pairing { await flow.signIn(with: pairing, journey: journey) }
         }
         .onChange(of: flow.phase) { _, phase in
             if case .signedIn = phase { onSignedIn() }
@@ -92,7 +72,7 @@ struct OrganisationSignInScreen: View {
 
     private var channels: some View {
         List {
-            Section(flow.server.map { $0.origin.host ?? "" } ?? "") {
+            Section {
                 ForEach(flow.providers) { provider in
                     Button {
                         Task { await flow.signIn(through: provider) }
@@ -109,6 +89,10 @@ struct OrganisationSignInScreen: View {
                         }
                     }
                 }
+            } header: {
+                Text(verbatim: flow.server?.origin.host ?? "")
+            } footer: {
+                Text("Continue only if this is your organisation's address.")
             }
         }
     }

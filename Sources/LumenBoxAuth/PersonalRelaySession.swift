@@ -503,6 +503,24 @@ public actor PersonalRelaySession {
 
     // MARK: - Pairing
 
+    /// What the code is, as the Mac says it, before the person confirms: nothing is spent and nothing
+    /// is written. A Mac already on this phone is told apart first, without asking it.
+    public func describe(offerURI: String) async throws -> PairingCodeAnswer {
+        let offer = try ParsedPairingOffer.parse(offerURI)
+        try refuseKnownMac(offer)
+        return try await connector.describe(offer: offer).map(PairingCodeAnswer.init) ?? .notSaid
+    }
+
+    /// Throws `.alreadyPaired` for a Mac that another installation on this phone already is.
+    private func refuseKnownMac(_ offer: ParsedPairingOffer) throws {
+        for other in store.topLevelNeedsYouProjection() where other.installationId != connectionId {
+            guard store.connection(byId: other.installationId)?.kind == .personalMac else { continue }
+            if try keychain.read(namespace: "conn.\(other.installationId)", key: Keys.hostPublicKey) == offer.hostPublicKey {
+                throw SessionError.alreadyPaired
+            }
+        }
+    }
+
     /// Pairs with the Mac the `lumenbox://pair#…` offer names, which signs this device in
     /// (`Noise_NK`): the answer's token pair becomes its credential. `connect()` opens the first
     /// session; the pairing stands whether or not that succeeds, as the offer is spent.
@@ -520,12 +538,7 @@ public actor PersonalRelaySession {
             guard try credential(for: standing) == .lost else { throw SessionError.alreadyPaired }
             try await forget(standing)
         }
-        for other in store.topLevelNeedsYouProjection() where other.installationId != connectionId {
-            guard store.connection(byId: other.installationId)?.kind == .personalMac else { continue }
-            if try keychain.read(namespace: "conn.\(other.installationId)", key: Keys.hostPublicKey) == offer.hostPublicKey {
-                throw SessionError.alreadyPaired
-            }
-        }
+        try refuseKnownMac(offer)
         let deviceKeypair = try X25519Keypair.generate()
         let startedFor = generation
         let pairing = try await connector.pair(

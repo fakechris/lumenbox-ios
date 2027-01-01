@@ -4,62 +4,6 @@ import Testing
 
 @Suite("The organization discovery QR")
 struct OrganisationDiscoveryOfferTests {
-    private static let root = URL(fileURLWithPath: #filePath)
-        .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
-
-    private static func fixtureCopy(_ key: String, language: String) throws -> String {
-        let catalogURL = root.appendingPathComponent("App/OrganisationQrConfirmationFixture.xcstrings")
-        let data = try Data(contentsOf: catalogURL)
-        let catalog = try #require(try JSONSerialization.jsonObject(with: data) as? [String: Any])
-        let strings = try #require(catalog["strings"] as? [String: Any])
-        let entry = try #require(strings[key] as? [String: Any])
-        let localizations = try #require(entry["localizations"] as? [String: Any])
-        let localization = try #require(localizations[language] as? [String: Any])
-        let stringUnit = try #require(localization["stringUnit"] as? [String: Any])
-        return try #require(stringUnit["value"] as? String)
-    }
-
-    @Test("Fixture copy labels its simulated confirmation and handoff")
-    func fixtureCopyIsExplicitAndLocalized() throws {
-        let keys = [
-            "fixture.title",
-            "fixture.confirmation.title",
-            "fixture.confirmation.explanation",
-            "fixture.confirm-destination",
-            "fixture.cancelled.title",
-            "fixture.cancelled.explanation",
-            "fixture.handoff.title",
-            "fixture.handoff.explanation",
-            "fixture.rescan",
-            "fixture.unavailable.title",
-            "fixture.unavailable.explanation",
-        ]
-
-        for key in keys {
-            #expect(!(try Self.fixtureCopy(key, language: "en")).isEmpty)
-            #expect(!(try Self.fixtureCopy(key, language: "zh-Hans")).isEmpty)
-        }
-
-        #expect(try Self.fixtureCopy("fixture.title", language: "en") == "Isolated QR fixture")
-        #expect(try Self.fixtureCopy("fixture.title", language: "zh-Hans") == "独立二维码测试界面")
-        #expect(try Self.fixtureCopy("fixture.rescan", language: "en") == "Simulate QR rescan")
-        #expect(try Self.fixtureCopy("fixture.rescan", language: "zh-Hans") == "模拟重新扫描二维码")
-
-        let explanation = try Self.fixtureCopy("fixture.confirmation.explanation", language: "en")
-        let cancelled = try Self.fixtureCopy("fixture.cancelled.explanation", language: "en")
-        let handoffTitle = try Self.fixtureCopy("fixture.handoff.title", language: "en")
-        let handoffExplanation = try Self.fixtureCopy("fixture.handoff.explanation", language: "en")
-        #expect(explanation.contains("only a server address"))
-        #expect(explanation.contains("grants no membership"))
-        #expect(explanation.contains("When integrated"))
-        #expect(explanation.contains("existing organisation sign-in"))
-        #expect(cancelled.contains("No handoff occurred"))
-        #expect(handoffTitle.contains("Simulated"))
-        #expect(handoffExplanation.contains("simulated handoff preview"))
-        #expect(handoffExplanation.contains("handed to the existing organisation sign-in"))
-        #expect(handoffExplanation.contains("opens no authentication"))
-    }
-
     @Test("It returns a canonical HTTPS origin")
     func canonicalOrigin() throws {
         let offer = try OrganisationDiscoveryOffer.parse(
@@ -106,78 +50,6 @@ struct OrganisationDiscoveryOfferTests {
         }
     }
 
-    /// The organisation link a `lumenbox://` URI reads as.
-    private static func link(_ uri: String) throws -> OrganisationLink {
-        let route = try #require(InstallationLinkRoute.parse(uri, hasPersonalMac: true))
-        guard case .organisation(let link) = route else { throw OrganisationDiscoveryOfferError.malformed }
-        return link
-    }
-
-    @Test("Confirmation consumes the destination once and ignores a mismatched destination")
-    func confirmationIsOneShot() throws {
-        let link = try Self.link("lumenbox://org#server=https%3A%2F%2Forg.example")
-        let otherLink = try Self.link("lumenbox://org#server=https%3A%2F%2Fother.example")
-        var gate = OrganisationLinkConfirmationGate()
-
-        gate.offer(link)
-        #expect(gate.pendingLink == link)
-        #expect(gate.continueToSignIn(otherLink) == nil)
-        #expect(gate.pendingLink == link)
-        #expect(gate.continueToSignIn(link) == link)
-        #expect(gate.pendingLink == nil)
-        #expect(gate.continueToSignIn(link) == nil)
-    }
-
-    @Test("Cancel clears only the matching pending destination and permits an explicit rescan")
-    func cancellationAllowsRescan() throws {
-        let link = try Self.link("lumenbox://org#server=https%3A%2F%2Forg.example")
-        let otherLink = try Self.link("lumenbox://org#server=https%3A%2F%2Fother.example")
-        var gate = OrganisationLinkConfirmationGate()
-
-        gate.offer(link)
-        gate.cancel(otherLink)
-        #expect(gate.pendingLink == link)
-        gate.cancel(link)
-        #expect(gate.pendingLink == nil)
-        #expect(gate.continueToSignIn(link) == nil)
-
-        let rescannedLink = try Self.link("lumenbox://org#server=https%3A%2F%2Forg.example")
-        gate.offer(rescannedLink)
-        #expect(gate.continueToSignIn(rescannedLink) == rescannedLink)
-    }
-
-    @Test("A pairing link passes the same gate: once, only as offered, and never on the server alone (INV-2662)")
-    func pairingConfirmationIsOneShot() throws {
-        let link = try Self.link("lumenbox://pair#server=https%3A%2F%2Forg.example&code=pair-code-1")
-        let otherLink = try Self.link("lumenbox://pair#server=https%3A%2F%2Forg.example&code=pair-code-2")
-        let discovery = try Self.link("lumenbox://org#server=https%3A%2F%2Forg.example")
-        #expect(discovery.serverOrigin == link.serverOrigin)
-        var gate = OrganisationLinkConfirmationGate()
-
-        gate.offer(link)
-        #expect(gate.continueToSignIn(otherLink) == nil)
-        #expect(gate.pendingLink == link)
-        gate.cancel(otherLink)
-        #expect(gate.pendingLink == link)
-        gate.cancel(link)
-        #expect(gate.continueToSignIn(link) == nil)
-
-        // A link offered while another waits replaces it: the earlier one no longer continues.
-        gate.offer(link)
-        gate.offer(otherLink)
-        #expect(gate.continueToSignIn(link) == nil)
-        guard case .pairing(let offer) = gate.continueToSignIn(otherLink) else {
-            Issue.record("Continuing the offered pairing link hands it over")
-            return
-        }
-        #expect(offer.code == "pair-code-2")
-
-        // Confirming the server a discovery link names lets no code through.
-        gate.offer(discovery)
-        #expect(gate.continueToSignIn(link) == nil)
-        #expect(gate.pendingLink == discovery)
-    }
-
     @Test("Both organisation links refuse the same server, and read the same server alike (INV-2662)")
     func bothKindsReadTheServerAlike() throws {
         let refused = [
@@ -209,7 +81,7 @@ struct OrganisationDiscoveryOfferTests {
         #expect(OrganisationInstallation.identity(of: asDiscovery.serverOrigin) == OrganisationInstallation.identity(of: asPairing.serverOrigin))
     }
 
-    @Test("App deep-link routing separates organisation links, which wait for confirmation, from personal Mac pairing (INV-2615, INV-2662)")
+    @Test("App deep-link routing separates organisation links from personal Mac pairing (INV-2615, INV-2662)")
     func installationLinkRouting() throws {
         // 1. Credential-free organisation discovery QR routes to .organisation(.discovery) regardless of personal Mac state.
         let discoveryURI = "lumenbox://org#server=https%3A%2F%2FOrg.Example:8443%2F"
@@ -239,5 +111,16 @@ struct OrganisationDiscoveryOfferTests {
         let macURI = "lumenbox://pair#hostPub=\(hostPub)&relay=wss%3A%2F%2Frelay.example.com&route=host_1&pairSecret=\(secret)&exp=4102444800"
         #expect(InstallationLinkRoute.parse(macURI, hasPersonalMac: false) == .personalMac(macURI))
         #expect(InstallationLinkRoute.parse(macURI, hasPersonalMac: true) == .personalMac(macURI))
+    }
+
+    @Test("A link the app is opened with is a code's by what it is for, whole or not")
+    func scannedLinks() throws {
+        for code in ["lumenbox://pair#server=https%3A%2F%2Forg.example&code=c", "lumenbox://org#server=nonsense", "lumenbox://pair"] {
+            #expect(InstallationLinkRoute.isScanned(try #require(URL(string: code))), "\(code)")
+        }
+        // The sign-in browser's way back, and anything else, is not.
+        for other in ["lumenbox://oauth/callback?code=c", "https://pair.example/#server=x"] {
+            #expect(!InstallationLinkRoute.isScanned(try #require(URL(string: other))), "\(other)")
+        }
     }
 }
