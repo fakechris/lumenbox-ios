@@ -4,7 +4,8 @@ import LumenBoxContract
 /// What a person was writing in a conversation, and what they had attached to it, kept while they
 /// are elsewhere and brought back when they return (`INV-2666`). By installation and conversation,
 /// so one is never shown in another. Kept in memory only: words not sent are not written down, and
-/// an upload is the server's, which lets it go after a day.
+/// an upload is the server's, which lets it go after a day. The questions being written for side chats
+/// are kept with the conversation they start from.
 ///
 /// An installation gone from the phone takes its drafts with it, whatever way it went — signed
 /// out of, forgotten, removed from the Mac, its access removed — and nothing is kept for it
@@ -31,7 +32,17 @@ public final class ConversationDrafts {
         let conversation: String
     }
 
+    /// What was written for side chats in one conversation: by the message each starts from, and a
+    /// question whose message is gone, until another is chosen for it.
+    private struct Side {
+        var questions: [String: SidechatDrafts] = [:]
+        var recovered = ""
+
+        var count: Int { questions.values.reduce(SidechatDraft(text: recovered).isEmpty ? 0 : 1) { $0 + $1.count } }
+    }
+
     private var kept: [Place: Draft] = [:]
+    private var side: [Place: Side] = [:]
     /// Installations that were let go of, and for which nothing is kept until they stand again.
     private var forgotten: Set<String> = []
     /// The installations that stood, as the list last had them: whoever is gone from it at the next
@@ -40,11 +51,12 @@ public final class ConversationDrafts {
 
     public init() {}
 
-    public var count: Int { kept.count }
+    public var count: Int { kept.count + side.values.reduce(0) { $0 + $1.count } }
 
-    /// How many conversations of one installation have a draft.
+    /// How much was written for one installation: each conversation's draft, and each question for a side chat.
     public func count(installation: String) -> Int {
         kept.keys.filter { $0.installation == installation }.count
+            + side.reduce(0) { $0 + ($1.key.installation == installation ? $1.value.count : 0) }
     }
 
     /// What is kept for a conversation of an installation: nothing, when nothing is — or when the
@@ -73,6 +85,32 @@ public final class ConversationDrafts {
         kept[place] = draft
     }
 
+    /// The questions written for a side chat at one message of a conversation.
+    public func sidechat(installation: String, conversation: String, message: String) -> SidechatDrafts {
+        side[Place(installation: installation, conversation: conversation)]?.questions[message] ?? SidechatDrafts()
+    }
+
+    public func keep(_ questions: SidechatDrafts, installation: String, conversation: String, message: String) {
+        change(installation: installation, conversation: conversation) { $0.questions[message] = questions.count == 0 ? nil : questions }
+    }
+
+    /// A side-chat question whose message is gone, waiting for the person to choose another.
+    public func recoveredQuestion(installation: String, conversation: String) -> String {
+        side[Place(installation: installation, conversation: conversation)]?.recovered ?? ""
+    }
+
+    public func keepRecovered(_ question: String, installation: String, conversation: String) {
+        change(installation: installation, conversation: conversation) { $0.recovered = question }
+    }
+
+    private func change(installation: String, conversation: String, _ make: (inout Side) -> Void) {
+        guard !forgotten.contains(installation) else { return }
+        let place = Place(installation: installation, conversation: conversation)
+        var now = side[place] ?? Side()
+        make(&now)
+        side[place] = now.count == 0 ? nil : now
+    }
+
     /// Lets go of every conversation's draft of an installation — for when it is signed out of or
     /// forgotten — and says how many there were.
     @discardableResult
@@ -83,7 +121,7 @@ public final class ConversationDrafts {
 
     /// Keeps only the drafts of installations that stand, as the list of them has it: whoever is
     /// gone from it is let go of, drafts or no drafts, whatever way it went — and one back in it
-    /// is kept for again. Says how many conversations' drafts went.
+    /// is kept for again. Says how many drafts went.
     @discardableResult
     public func keepOnly(_ installations: [String]) -> Int {
         let now = Set(installations)
@@ -92,15 +130,16 @@ public final class ConversationDrafts {
         }
         standing = now
         forgotten.subtract(now)
-        let gone = Set(kept.keys.map(\.installation)).subtracting(now)
+        let gone = Set((Array(kept.keys) + Array(side.keys)).map(\.installation)).subtracting(now)
         forgotten.formUnion(gone)
         return gone.reduce(0) { $0 + drop(installation: $1) }
     }
 
     private func drop(installation: String) -> Int {
-        let places = kept.keys.filter { $0.installation == installation }
-        for place in places { kept[place] = nil }
-        return places.count
+        let gone = count(installation: installation)
+        kept = kept.filter { $0.key.installation != installation }
+        side = side.filter { $0.key.installation != installation }
+        return gone
     }
 }
 

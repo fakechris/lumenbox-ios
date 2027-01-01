@@ -132,4 +132,31 @@ struct ConversationDraftsTests {
         drafts.attach(upload("up-3"), installation: "org-acme", conversation: "c-2")
         #expect(drafts.draft(installation: "org-acme", conversation: "c-2").attachments.map(\.id) == ["up-3"])
     }
+
+    @Test("Questions for side chats are kept by message, outlive the screen, and go with the installation")
+    func sideChatQuestions() {
+        let drafts = ConversationDrafts()
+        var at = SidechatDrafts()
+        at.current.text = "How long?"
+        let asked = at.current.request(at: "point")
+        drafts.keep(at, installation: "org-acme", conversation: "c-1", message: "m-1")
+        drafts.keepRecovered("Where?", installation: "org-acme", conversation: "c-1")
+
+        var back = drafts.sidechat(installation: "org-acme", conversation: "c-1", message: "m-1")
+        #expect(back.current.text == "How long?")
+        #expect(back.current.request(at: "point") == asked, "sent again, it is the same request")
+        #expect(drafts.recoveredQuestion(installation: "org-acme", conversation: "c-1") == "Where?")
+        #expect(drafts.sidechat(installation: "org-acme", conversation: "c-1", message: "m-2").count == 0)
+        #expect(drafts.sidechat(installation: "org-globex", conversation: "c-1", message: "m-1").count == 0)
+
+        back.current.text = "  "
+        drafts.keep(back, installation: "org-acme", conversation: "c-1", message: "m-1")
+        #expect(drafts.count == 1, "only whitespace is nothing")
+
+        _ = drafts.keepOnly(["org-acme"])
+        #expect(drafts.keepOnly([]) == 1)
+        #expect(drafts.count == 0)
+        drafts.keep(at, installation: "org-acme", conversation: "c-1", message: "m-1")
+        #expect(drafts.count == 0, "nothing is kept for one that is gone")
+    }
 }

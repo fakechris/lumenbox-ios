@@ -75,6 +75,29 @@ struct UnsentWordsTests {
         #expect(count(world, "org-globex") == 1)
     }
 
+    @Test("A question for a side chat is counted until it is sent, and so is one whose message is gone")
+    func sideChats() throws {
+        let world = try makeWorld()
+        defer { try? FileManager.default.removeItem(at: world.root) }
+        var at = SidechatDrafts()
+        at.current.text = "How long?"
+        world.drafts.keep(at, installation: "org-acme", conversation: "c-1", message: "m-1")
+        #expect(count(world) == 1)
+        at.recover("And how much?")
+        world.drafts.keep(at, installation: "org-acme", conversation: "c-1", message: "m-1")
+        #expect(count(world) == 2, "the one set aside is still held")
+        world.drafts.keepRecovered("Where?", installation: "org-acme", conversation: "c-1")
+        #expect(count(world) == 3)
+        world.drafts.keep(.init(text: "Main"), installation: "org-acme", conversation: "c-1")
+        #expect(count(world) == 4)
+        #expect(count(world, "org-globex") == 0)
+
+        at.advance()
+        world.drafts.keep(at, installation: "org-acme", conversation: "c-1", message: "m-1")
+        world.drafts.keepRecovered("", installation: "org-acme", conversation: "c-1")
+        #expect(count(world) == 2, "sent, and placed at another message")
+    }
+
     @Test("With its store gone, what is in memory is still counted")
     func storeGone() throws {
         let world = try makeWorld()
