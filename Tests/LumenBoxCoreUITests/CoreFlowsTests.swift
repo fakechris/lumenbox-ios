@@ -9,9 +9,14 @@ final class CoreFlowsTests: XCTestCase {
         continueAfterFailure = false
     }
 
-    private func dismissSheet(in app: XCUIApplication) {
-        let start = app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.135))
-        start.press(forDuration: 0.1, thenDragTo: app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.9)))
+    /// Swipes a sheet away, and once more if it is still there: on a slow simulator a swipe that
+    /// takes long to play can leave the sheet where it was.
+    private func dismissSheet(in app: XCUIApplication, showing element: XCUIElement) {
+        for _ in 0..<2 {
+            let start = app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.135))
+            start.press(forDuration: 0.1, thenDragTo: app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.9)))
+            if element.waitForNonExistence(timeout: 3) { return }
+        }
     }
 
     func testApprovalFromAnotherMac() {
@@ -155,7 +160,7 @@ final class CoreFlowsTests: XCTestCase {
         XCTAssertTrue(share.waitForExistence(timeout: 10))
         XCTAssertTrue(app.staticTexts["截图.png"].waitForExistence(timeout: 5))
         capture("received-image")
-        dismissSheet(in: app)
+        dismissSheet(in: app, showing: share)
         XCTAssertTrue(share.waitForNonExistence(timeout: 5))
         element("下载《Noop 与 Noob 对比研究》", in: app).tap()
         XCTAssertTrue(app.staticTexts["示例报告"].waitForExistence(timeout: 10))
@@ -216,7 +221,7 @@ final class CoreFlowsTests: XCTestCase {
         app.navigationBars["准备周报"].buttons.firstMatch.tap()
         XCTAssertTrue(app.navigationBars["未结束的任务"].waitForExistence(timeout: 5))
         XCTAssertFalse(app.buttons.containing(NSPredicate(format: "label CONTAINS %@", "等待回答")).firstMatch.exists)
-        dismissSheet(in: app)
+        dismissSheet(in: app, showing: app.navigationBars["未结束的任务"])
         XCTAssertTrue(app.navigationBars["未结束的任务"].waitForNonExistence(timeout: 5))
         XCTAssertTrue(bar.waitForExistence(timeout: 5))
         XCTAssertTrue(bar.label.contains("受阻 1"))

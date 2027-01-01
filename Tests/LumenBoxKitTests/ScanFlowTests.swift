@@ -469,8 +469,10 @@ struct ScanFlowTests {
         #expect(mac.world.store.connection(byId: "personal-mac") == nil)
     }
 
-    @Test("A second Mac's code read on the heels of the first is the one that stands")
-    func twoCodesAtOnce() async throws {
+    /// `steps` is how far the first code gets before the second is read: not begun, being read, or
+    /// with the Mac being asked about it.
+    @Test("A second Mac's code read on the heels of the first is the one that stands", arguments: 0...6)
+    func twoCodesAtOnce(steps: Int) async throws {
         let mac = try await macWorld()
         defer { Task { await self.tearDown(mac) } }
         await mac.host.describeCodes(seconds: 90)
@@ -480,6 +482,7 @@ struct ScanFlowTests {
         )
         let flow = scan(mac)
         flow.open(other)
+        for _ in 0..<steps { await Task.yield() }
         flow.open(mac.link)
         try await waitUntil { self.confirmation(flow) != nil }
         await flow.confirm()
