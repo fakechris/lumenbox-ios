@@ -480,6 +480,7 @@ struct MeScreen: View {
 private struct LeavingQuestion: ViewModifier {
     @Binding var leaving: InstallationConnection?
     let pushDelegate: PushNotificationDelegate
+    let confirmed: () -> Void
     @Environment(AppModel.self) private var model
 
     func body(content: Content) -> some View {
@@ -489,6 +490,7 @@ private struct LeavingQuestion: ViewModifier {
             presenting: leaving
         ) { installation in
             Button(LeavingCopy.action(installation.kind), role: .destructive) {
+                confirmed()
                 Task {
                     await pushDelegate.prepareForRemoval(installation)
                     model.signOut(installation)
@@ -502,9 +504,12 @@ private struct LeavingQuestion: ViewModifier {
 }
 
 extension View {
-    /// The question before leaving an account, while one is asked to be left (`LeavingQuestion`).
-    func asksToLeave(_ leaving: Binding<InstallationConnection?>, pushDelegate: PushNotificationDelegate) -> some View {
-        modifier(LeavingQuestion(leaving: leaving, pushDelegate: pushDelegate))
+    /// The question before leaving an account, while one is asked to be left (`LeavingQuestion`);
+    /// `confirmed` is told of the yes, before anything is taken away.
+    func asksToLeave(
+        _ leaving: Binding<InstallationConnection?>, pushDelegate: PushNotificationDelegate, confirmed: @escaping () -> Void = {}
+    ) -> some View {
+        modifier(LeavingQuestion(leaving: leaving, pushDelegate: pushDelegate, confirmed: confirmed))
     }
 }
 

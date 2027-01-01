@@ -123,6 +123,7 @@ final class CoreFlowsTests: XCTestCase {
         XCTAssertTrue(app.alerts["Disconnect Office Mac?"].waitForExistence(timeout: 5))
         capture("disconnect-mac")
         app.alerts.buttons["Disconnect"].tap()
+        closePushWarning(in: app)
         // It is gone, its page with it, and the first of those left is the one shown.
         let first = element("me.account.core-ui-fixture", in: app)
         XCTAssertTrue(first.waitForExistence(timeout: 10), app.debugDescription)
@@ -182,6 +183,7 @@ final class CoreFlowsTests: XCTestCase {
         capture("sign-out-unsent")
         alert.buttons["Sign out"].tap()
         XCTAssertTrue(alert.waitForNonExistence(timeout: 5))
+        closePushWarning(in: app)
         // The first of those left is the one shown, on the same page.
         let next = element("me.account.org-team", in: app)
         for _ in 0..<8 where !(next.exists && next.isHittable) { app.swipeDown() }
@@ -1262,6 +1264,14 @@ final class CoreFlowsTests: XCTestCase {
         let allow = springboard.alerts.buttons["Allow"]
         if allow.waitForExistence(timeout: 2) { allow.tap() }
         return app
+    }
+
+    /// No server answers here, so leaving an account says that it could not be told to stop waking this phone.
+    private func closePushWarning(in app: XCUIApplication) {
+        let warning = app.alerts["Push removal could not be confirmed"]
+        XCTAssertTrue(warning.waitForExistence(timeout: 15), app.debugDescription)
+        warning.buttons["OK"].tap()
+        XCTAssertTrue(warning.waitForNonExistence(timeout: 5))
     }
 
     private func element(_ identifier: String, in app: XCUIApplication) -> XCUIElement {

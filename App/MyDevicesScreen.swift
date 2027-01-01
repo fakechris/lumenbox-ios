@@ -60,7 +60,9 @@ struct InstallationScreen: View {
             if !installations.contains(where: { $0.id == installation.id }) { dismiss() }
         }
         // Asked first here as it is in 我: leaving deletes what this phone holds.
-        .asksToLeave($leaving, pushDelegate: pushDelegate)
+        // The page closes with the yes: once the account is gone, a warning that its server could not
+        // be told may stand over the page and hold it open.
+        .asksToLeave($leaving, pushDelegate: pushDelegate) { dismiss() }
     }
 
     /// The personal Mac's banner (`docs/110 §3.3`): asleep since it was last seen, reaching it
