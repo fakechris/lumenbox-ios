@@ -124,7 +124,7 @@ final class CoreFlowsTests: XCTestCase {
         capture("disconnect-mac")
         app.alerts.buttons["Disconnect"].tap()
         // It is gone, its page with it, and the next account is the one shown.
-        XCTAssertTrue(home.waitForExistence(timeout: 10))
+        XCTAssertTrue(home.waitForExistence(timeout: 10), app.debugDescription)
         XCTAssertTrue(home.wait(for: \.isSelected, toEqual: true, timeout: 5))
         app.tabBars.buttons.firstMatch.tap()
         menu.tap()
@@ -156,7 +156,12 @@ final class CoreFlowsTests: XCTestCase {
 
     /// At the foot of 我, for the account shown: asked once, with what was written and not sent counted.
     func testSignOutCountsUnsentWords() {
-        let app = launch()
+        let app = launch("switch")
+        let menu = element("roster.installation", in: app)
+        XCTAssertTrue(menu.waitForExistence(timeout: 10))
+        menu.tap()
+        app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "Studio Fixture")).firstMatch.tap()
+        XCTAssertTrue(menu.wait(for: \.label, toEqual: "Studio Fixture", timeout: 5))
         element("roster.agent.studio-agent", in: app).tap()
         let input = element("conversation.input", in: app)
         XCTAssertTrue(input.waitForExistence(timeout: 10))
@@ -175,7 +180,11 @@ final class CoreFlowsTests: XCTestCase {
         capture("sign-out-unsent")
         alert.buttons["Sign out"].tap()
         XCTAssertTrue(alert.waitForNonExistence(timeout: 5))
-        XCTAssertTrue(signOut.waitForNonExistence(timeout: 15))
+        // The next account is the one shown, on the same page, and what leaves it is named after it.
+        let next = element("me.account.personal-mac", in: app)
+        for _ in 0..<8 where !(next.exists && next.isHittable) { app.swipeDown() }
+        XCTAssertTrue(next.wait(for: \.isSelected, toEqual: true, timeout: 15), app.debugDescription)
+        XCTAssertFalse(element("me.account.core-ui-fixture", in: app).exists)
         capture("signed-out")
     }
 

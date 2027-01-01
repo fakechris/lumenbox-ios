@@ -76,7 +76,9 @@ struct MeScreen: View {
         .navigationTitle("Me")
         .navigationBarTitleDisplayMode(.inline)
         .task { await refresh() }
-        .onChange(of: model.installations) { _, _ in
+        .onChange(of: model.installations) { _, installations in
+            // The page of an account that went goes with it.
+            if let page = opened, !installations.contains(where: { $0.id == page.id }) { opened = nil }
             Task { await refresh() }
         }
         // A level changed on an installation's own page does not touch `installations`: the one
