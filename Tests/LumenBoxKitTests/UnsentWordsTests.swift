@@ -8,6 +8,7 @@ import Testing
 @Suite("Words not sent", .timeLimit(.minutes(1)))
 @MainActor
 struct UnsentWordsTests {
+    @MainActor
     private struct World {
         let root: URL
         let store: InstallationStore
