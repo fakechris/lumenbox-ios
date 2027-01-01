@@ -29,4 +29,17 @@ jobs:
         run: |
           device="$(xcrun simctl list devices available --json | jq -r '[.devices[][] | select(.name | startswith("iPhone"))] | last | .udid // empty')"
           test -n "$device"
-          xcodebuild -project LumenBox.xcodeproj -scheme LumenBox -destination "id=$device" -parallel-testing-enabled NO test
+          xcodebuild -project LumenBox.xcodeproj -scheme LumenBox -destination "id=$device" -parallel-testing-enabled NO -resultBundlePath "$RUNNER_TEMP/CoreUI.xcresult" test
+      # What the UI tests photographed, to look at in review.
+      - name: Collect the UI tests' pictures
+        if: always()
+        run: |
+          xcrun xcresulttool export attachments --path "$RUNNER_TEMP/CoreUI.xcresult" --output-path "$RUNNER_TEMP/attachments"
+          python3 Scripts/collect-ui-pictures.py "$RUNNER_TEMP/attachments" "$RUNNER_TEMP/pictures"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: ui-pictures
+          path: ${{ runner.temp }}/pictures
+          if-no-files-found: ignore
+          retention-days: 14

@@ -9,9 +9,14 @@ final class CoreFlowsTests: XCTestCase {
         continueAfterFailure = false
     }
 
-    private func dismissSheet(in app: XCUIApplication) {
-        let start = app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.135))
-        start.press(forDuration: 0.1, thenDragTo: app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.9)))
+    /// Swipes a sheet away, and once more if it is still there: on a slow simulator a swipe that
+    /// takes long to play can leave the sheet where it was.
+    private func dismissSheet(in app: XCUIApplication, showing element: XCUIElement) {
+        for _ in 0..<2 {
+            let start = app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.135))
+            start.press(forDuration: 0.1, thenDragTo: app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.9)))
+            if element.waitForNonExistence(timeout: 3) { return }
+        }
     }
 
     func testApprovalFromAnotherMac() {
@@ -111,8 +116,8 @@ final class CoreFlowsTests: XCTestCase {
         menu.tap()
         XCTAssertTrue(app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "Home Mac")).firstMatch.waitForExistence(timeout: 5))
         XCTAssertFalse(app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "Office Mac")).firstMatch.exists)
-        XCTAssertTrue(app.buttons["Pair a personal Mac"].exists)
-        XCTAssertTrue(app.buttons["Sign in to an organisation"].exists)
+        XCTAssertTrue(app.buttons["Scan a QR code"].exists)
+        XCTAssertTrue(app.buttons["Use an organisation's address"].exists)
         capture("remaining-connections")
     }
 
@@ -155,7 +160,7 @@ final class CoreFlowsTests: XCTestCase {
         XCTAssertTrue(share.waitForExistence(timeout: 10))
         XCTAssertTrue(app.staticTexts["截图.png"].waitForExistence(timeout: 5))
         capture("received-image")
-        dismissSheet(in: app)
+        dismissSheet(in: app, showing: share)
         XCTAssertTrue(share.waitForNonExistence(timeout: 5))
         element("下载《Noop 与 Noob 对比研究》", in: app).tap()
         XCTAssertTrue(app.staticTexts["示例报告"].waitForExistence(timeout: 10))
@@ -216,7 +221,7 @@ final class CoreFlowsTests: XCTestCase {
         app.navigationBars["准备周报"].buttons.firstMatch.tap()
         XCTAssertTrue(app.navigationBars["未结束的任务"].waitForExistence(timeout: 5))
         XCTAssertFalse(app.buttons.containing(NSPredicate(format: "label CONTAINS %@", "等待回答")).firstMatch.exists)
-        dismissSheet(in: app)
+        dismissSheet(in: app, showing: app.navigationBars["未结束的任务"])
         XCTAssertTrue(app.navigationBars["未结束的任务"].waitForNonExistence(timeout: 5))
         XCTAssertTrue(bar.waitForExistence(timeout: 5))
         XCTAssertTrue(bar.label.contains("受阻 1"))
@@ -520,7 +525,7 @@ final class CoreFlowsTests: XCTestCase {
 
     func testColdLaunchRecovery() {
         let app = launch("sign-in")
-        let signIn = app.buttons["Sign in to an organisation"]
+        let signIn = app.buttons["first.scan"]
         XCTAssertTrue(signIn.waitForExistence(timeout: 10))
         capture("normal-launch")
         app.launchArguments.append("--simulate-storage-failure")
@@ -545,15 +550,146 @@ final class CoreFlowsTests: XCTestCase {
         capture("recovered-launch")
     }
 
-    func testOrganisationSignInEntry() {
+    func testFirstOpenOffersOneWayIn() {
+        let chinese = launch("sign-in", chinese: true)
+        XCTAssertTrue(chinese.buttons["first.scan"].waitForExistence(timeout: 10))
+        capture("scan-first-open-zh")
+        chinese.terminate()
+
         let app = launch("sign-in")
-        let signIn = app.buttons["Sign in to an organisation"]
-        XCTAssertTrue(signIn.waitForExistence(timeout: 10))
-        signIn.tap()
+        XCTAssertTrue(app.buttons["first.scan"].waitForExistence(timeout: 10))
+        capture("scan-first-open")
+        app.buttons["Use an organisation's address"].tap()
 
         XCTAssertTrue(app.textFields["box.example.com"].waitForExistence(timeout: 10))
         XCTAssertFalse(app.buttons["Continue"].isEnabled)
         capture("01-sign-in")
+        app.buttons["Cancel"].tap()
+        XCTAssertTrue(app.buttons["first.scan"].waitForExistence(timeout: 10))
+        app.buttons["first.scan"].tap()
+        // A simulator has no camera: the scanner says so, and the ways around it stay.
+        XCTAssertTrue(app.staticTexts["No camera"].waitForExistence(timeout: 10), app.debugDescription)
+        XCTAssertTrue(app.buttons["scan.enter"].isHittable)
+        app.buttons["scan.close"].tap()
+        XCTAssertTrue(app.buttons["first.scan"].waitForExistence(timeout: 10))
+    }
+
+    /// Opens the scanner from the home screen and enters a code's link, as a phone with no camera does.
+    private func scan(_ code: String, in app: XCUIApplication) {
+        let text = element("scan.text", in: app)
+        XCTAssertTrue(app.buttons["scan.enter"].waitForExistence(timeout: 10))
+        app.buttons["scan.enter"].tap()
+        XCTAssertTrue(text.waitForExistence(timeout: 10))
+        text.tap()
+        text.typeText("lumenbox://pair#server=https%3A%2F%2Fstudio.example.test&code=\(code)")
+        app.buttons["scan.continue"].tap()
+    }
+
+    /// A page after the scanner: its title whole and above its buttons, which run the page's width at
+    /// the bottom, within reach.
+    private func assertPage(title: XCUIElement, primary: String, in app: XCUIApplication) {
+        let window = app.windows.firstMatch.frame
+        let button = app.buttons[primary]
+        let cancel = app.buttons["scan.cancel"]
+        XCTAssertTrue(title.isHittable)
+        XCTAssertTrue(button.isHittable && cancel.isHittable)
+        XCTAssertGreaterThan(button.frame.width, window.width * 0.8)
+        XCTAssertGreaterThan(button.frame.minY, window.height * 0.6)
+        XCTAssertLessThanOrEqual(title.frame.maxY, button.frame.minY)
+        XCTAssertLessThanOrEqual(button.frame.maxY, cancel.frame.minY + 1)
+        XCTAssertLessThanOrEqual(cancel.frame.maxY, window.maxY)
+    }
+
+    func testScanSignsInWithOneConfirmation() {
+        let app = launch("scan")
+        let home = element("roster.installation", in: app)
+        XCTAssertTrue(home.waitForExistence(timeout: 10))
+        XCTAssertEqual(home.label, "Studio Fixture")
+        XCTAssertTrue(app.buttons["roster.scan"].isHittable)
+        capture("scan-home")
+        app.buttons["roster.scan"].tap()
+        XCTAssertTrue(app.buttons["scan.enter"].waitForExistence(timeout: 10))
+        capture("scan-scanner-without-camera")
+
+        // A code that was used says so, and the scanner is one tap away.
+        scan("used", in: app)
+        XCTAssertTrue(app.staticTexts["This code was already used"].waitForExistence(timeout: 10), app.debugDescription)
+        assertPage(title: element("scan.problem", in: app), primary: "scan.again", in: app)
+        capture("scan-used")
+        app.buttons["scan.again"].tap()
+
+        scan("working", in: app)
+        XCTAssertTrue(app.staticTexts["Sign in to Acme Studio"].waitForExistence(timeout: 10), app.debugDescription)
+        XCTAssertEqual(element("scan.account", in: app).label, "Lin Xia")
+        XCTAssertEqual(element("scan.server", in: app).label, "studio.example.test")
+        assertPage(title: element("scan.title", in: app), primary: "scan.confirm", in: app)
+        capture("scan-confirm")
+        app.buttons["scan.confirm"].tap()
+
+        // Straight home, at the organisation that was scanned.
+        XCTAssertTrue(home.wait(for: \.label, toEqual: "Acme Studio", timeout: 15), app.debugDescription)
+        XCTAssertTrue(app.buttons["roster.scan"].isHittable)
+        capture("scan-signed-in")
+    }
+
+    func testScannedNamesGoWhenTheCodeExpires() {
+        let app = launch("scan", chinese: true)
+        XCTAssertTrue(app.buttons["roster.scan"].waitForExistence(timeout: 10))
+        capture("scan-home-zh")
+        app.buttons["roster.scan"].tap()
+        scan("short", in: app)
+        let account = element("scan.account", in: app)
+        XCTAssertTrue(account.waitForExistence(timeout: 7), app.debugDescription)
+        capture("scan-confirm-zh")
+        XCTAssertTrue(element("scan.problem", in: app).waitForExistence(timeout: 15), app.debugDescription)
+        for name in ["Acme", "Lin Xia", "studio.example.test"] {
+            let shown = app.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS %@", name))
+            XCTAssertEqual(shown.count, 0, "\(name) is still on screen")
+        }
+        XCTAssertFalse(app.buttons["scan.confirm"].exists)
+        capture("scan-expired-zh")
+        app.buttons["scan.again"].tap()
+        XCTAssertTrue(app.buttons["scan.enter"].waitForExistence(timeout: 10))
+        capture("scan-scanner-without-camera-zh")
+        app.buttons["scan.close"].tap()
+        XCTAssertTrue(app.buttons["roster.scan"].waitForExistence(timeout: 10))
+    }
+
+    func testCodeReadByTheSystemCameraOpensTheSamePage() throws {
+        let app = launch("scan")
+        XCTAssertTrue(app.buttons["roster.scan"].waitForExistence(timeout: 10))
+        // What the system's camera does with a code of ours: it opens the link.
+        let link = try XCTUnwrap(URL(string: "lumenbox://pair#server=https%3A%2F%2Fstudio.example.test&code=working"))
+        XCUIDevice.shared.system.open(link)
+        let open = springboard.alerts.buttons["Open"]
+        if open.waitForExistence(timeout: 3) { open.tap() }
+        XCTAssertTrue(app.staticTexts["Sign in to Acme Studio"].waitForExistence(timeout: 15), app.debugDescription)
+        app.buttons["scan.cancel"].tap()
+        XCTAssertTrue(app.buttons["roster.scan"].waitForExistence(timeout: 10))
+        XCTAssertEqual(element("roster.installation", in: app).label, "Studio Fixture")
+
+        // Read with a conversation open, and confirmed: the home screen, not that conversation.
+        element("roster.agent.studio-agent", in: app).tap()
+        XCTAssertTrue(app.buttons["roster.scan"].waitForNonExistence(timeout: 10))
+        XCUIDevice.shared.system.open(link)
+        if open.waitForExistence(timeout: 3) { open.tap() }
+        XCTAssertTrue(app.buttons["scan.confirm"].waitForExistence(timeout: 15), app.debugDescription)
+        app.buttons["scan.confirm"].tap()
+        XCTAssertTrue(app.buttons["roster.scan"].waitForExistence(timeout: 15), app.debugDescription)
+        XCTAssertEqual(element("roster.installation", in: app).label, "Acme Studio")
+    }
+
+    func testPersonalMacConfirmationNamesTheMac() {
+        let app = launch("scan-mac", chinese: true)
+        XCTAssertTrue(app.buttons["roster.scan"].waitForExistence(timeout: 10))
+        app.buttons["roster.scan"].tap()
+        XCTAssertTrue(app.staticTexts["Studio Mac"].waitForExistence(timeout: 10), app.debugDescription)
+        // The fingerprint is there for who looks for it, and not in the way.
+        XCTAssertEqual(app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH %@", "AE216C2E")).count, 0)
+        assertPage(title: element("scan.title", in: app), primary: "scan.confirm", in: app)
+        capture("scan-mac-zh")
+        app.buttons["scan.cancel"].tap()
+        XCTAssertTrue(app.buttons["roster.scan"].waitForExistence(timeout: 10))
     }
 
     func testEmptyRosterStartsConversationAndOpensAttachmentByID() {

@@ -410,6 +410,16 @@ actor LoopbackRelayHost {
     }
 
     private(set) var pairAttempts = 0
+    /// How often a phone asked what a code is, and was answered.
+    private(set) var describes = 0
+    /// How long the host says its code still has. Nil is a Mac from before codes were described: it
+    /// refuses to be asked, as it refuses any pairing with no key of the phone's.
+    private var codeSeconds: Int?
+
+    func describeCodes(seconds: Int?) {
+        codeSeconds = seconds
+    }
+
     private(set) var relayConnections = 0
     private var pairHold: (reached: Gate, release: Gate)?
     private var sessionHold: (reached: Gate, release: Gate)?
@@ -566,6 +576,20 @@ actor LoopbackRelayHost {
         }
         do {
             let (message2, _) = try LoopbackNoiseResponder.respondNK(host: hostKeypair, message1: message1) { payload in
+                if let request = Self.json(String(decoding: payload, as: UTF8.self)), request["describe"] as? Bool == true,
+                    request["deviceStaticPub"] == nil, let codeSeconds {
+                    describes += 1
+                    pairAttempts -= 1
+                    guard (request["pairSecret"] as? String).flatMap({ Data(base64URLEncoded: $0) }) == pairSecret else {
+                        return Data(#"{"status":"unknown"}"#.utf8)
+                    }
+                    if offerConsumed { return Data(#"{"status":"used"}"#.utf8) }
+                    if codeSeconds <= 0 { return Data(#"{"status":"expired"}"#.utf8) }
+                    return try JSONSerialization.data(withJSONObject: [
+                        "status": "ready", "installation": ["mode": "single-machine", "id": "key_1", "name": "Studio Mac"],
+                        "account": ["name": "Dee"], "expiresInSeconds": codeSeconds, "expiresAt": "2027-01-01T00:02:00Z",
+                    ] as [String: Any])
+                }
                 guard let request = Self.json(String(decoding: payload, as: UTF8.self)),
                     let secret = (request["pairSecret"] as? String).flatMap({ Data(base64URLEncoded: $0) }),
                     let publicKey = (request["deviceStaticPub"] as? String).flatMap({ Data(base64URLEncoded: $0) }),

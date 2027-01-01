@@ -12,8 +12,11 @@ import SwiftUI
 /// Where there is room for both — an iPad in its regular width — the roster stands on the left and
 /// the conversation opened on the right (`INV-2688`); on a phone it is pushed on the roster's stack.
 struct RosterScreen: View {
-    let pairMac: () -> Void
+    /// The scanner: an organisation's code or a personal Mac's, whichever it reads.
+    let scan: () -> Void
     let signIn: () -> Void
+    /// Changed when a scan or a sign-in went through: whatever was open here makes way for the list.
+    let homecoming: Int
     /// A conversation opened from outside the roster — one a tapped banner named (`INV-2687`):
     /// shown here, and let go.
     @Binding var opening: ConversationRoute?
@@ -79,6 +82,12 @@ struct RosterScreen: View {
             guard let route else { return }
             show(route)
             opening = nil
+        }
+        .onChange(of: homecoming) { _, _ in
+            path = []
+            startingAgentId = nil
+            selection.unask()
+            selection.clear()
         }
         // The width changed under the person — an iPad's window made narrower or wider: the
         // conversation they were in is the one they stay in.
@@ -159,6 +168,10 @@ struct RosterScreen: View {
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
             ToolbarItem(placement: .principal) { switcher }
+            ToolbarItem(placement: .topBarTrailing) {
+                Button(action: scan) { Label("Scan a QR code", systemImage: "qrcode.viewfinder") }
+                    .accessibilityIdentifier("roster.scan")
+            }
         }
         .task(id: ScreenReading(installation: installation?.id, installations: model.installations.map(\.id))) {
             await model.refreshFirstScreen()
@@ -433,8 +446,8 @@ struct RosterScreen: View {
                 }
             }
             Divider()
-            Button(action: pairMac) { Label("Pair a personal Mac", systemImage: "desktopcomputer") }
-            Button(action: signIn) { Label("Sign in to an organisation", systemImage: "building") }
+            Button(action: scan) { Label("Scan a QR code", systemImage: "qrcode.viewfinder") }
+            Button(action: signIn) { Label("Use an organisation's address", systemImage: "building") }
         } label: {
             HStack(spacing: 6) {
                 Circle()

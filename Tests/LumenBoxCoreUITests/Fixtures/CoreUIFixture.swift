@@ -1,6 +1,7 @@
 #if DEBUG && targetEnvironment(simulator)
 import CryptoKit
 import Foundation
+import LumenBoxAuth
 import LumenBoxContract
 import LumenBoxPush
 import LumenBoxStorage
@@ -69,7 +70,29 @@ enum CoreUIFixture {
         for row in model.store.topLevelNeedsYouProjection() {
             model.coreUITransports[row.installationId] = CoreUITransport()
         }
+        if mode == "scan" {
+            model.coreUISignIn = CoreUISignInServer()
+            model.coreUITransports[OrganisationInstallation.identity(of: CoreUISignInServer.origin)] = CoreUITransport()
+        }
         return model
+    }
+
+    /// The page for a personal Mac's code, which takes a Mac to reach any other way.
+    @MainActor
+    static func scan(
+        makeSignIn: @escaping () -> OrganisationSignInFlow, makePairing: @escaping () -> PersonalMacFlow
+    ) -> ScanFlow? {
+        guard mode == "scan-mac" else { return nil }
+        return ScanFlow(
+            showing: .confirming(.init(
+                target: .personalMac(
+                    relay: "relay.example.net",
+                    fingerprint: "AE216C2E F5247A37 82C135EF A279A3E4 CDC61094 270F5D2B E58C6204 B7A612C9"
+                ),
+                name: "Studio Mac"
+            )),
+            makeSignIn: makeSignIn, makePairing: makePairing
+        )
     }
 
     static func scheduleNotification() async throws {
@@ -83,6 +106,36 @@ enum CoreUIFixture {
             identifier: "core-ui-completed-task", content: content,
             trigger: UNTimeIntervalNotificationTrigger(timeInterval: 3, repeats: false)
         ))
+    }
+}
+
+/// An organisation's server as a phone meets it before signing in: what it is, what its code is, and
+/// the sign-in with that code. A code named `short` works for eight seconds.
+struct CoreUISignInServer: APITransport {
+    static let origin = URL(string: "https://studio.example.test")!
+    private static let installation = #"{"mode":"organisation","id":"studio","name":"Acme Studio"}"#
+
+    func send(_ request: TransportRequest) async throws -> TransportResponse {
+        let body = request.body.map { String(decoding: $0, as: UTF8.self) } ?? ""
+        switch (request.method, request.path) {
+        case ("GET", "/api/v1/meta"):
+            return answer(#"{"api":"1.36","server":"1.0.0","installation":\#(Self.installation),"capabilities":["describePairingCode"],"preview":[]}"#)
+        case ("GET", "/api/v1/auth/providers"):
+            return answer(#"{"items":[{"id":"dt","type":"dingtalk","displayName":"Acme DingTalk"}]}"#)
+        case ("POST", "/api/v1/auth/pair/describe") where body.contains("used"):
+            return answer(#"{"status":"used"}"#)
+        case ("POST", "/api/v1/auth/pair/describe"):
+            let seconds = body.contains("short") ? 8 : 110
+            return answer(#"{"status":"ready","installation":\#(Self.installation),"account":{"name":"Lin Xia"},"expiresInSeconds":\#(seconds),"expiresAt":"2027-01-01T00:02:00Z"}"#)
+        case ("POST", "/api/v1/auth/pair"):
+            return answer(#"{"status":"authenticated","tokens":{"deviceId":"studio-device","tokenType":"Bearer","accessToken":"fixture-access","expiresInSeconds":900,"accessTokenExpiresAt":"2099-01-01T00:00:00Z","refreshToken":"fixture-refresh","refreshTokenExpiresAt":"2099-01-31T00:00:00Z","scopes":["chat:read"]},"me":{"id":"p_lin","name":"Lin Xia","role":"driver","credential":{"id":"c","kind":"device","label":"iPhone","scopes":["chat:read"],"createdAt":"2027-01-01T00:00:00Z","expiresAt":"2099-01-01T00:00:00Z"}}}"#)
+        default:
+            return TransportResponse(statusCode: 404, headers: [:], body: Data(#"{"code":"api-not-found","error":"Not found.","requestId":"r"}"#.utf8))
+        }
+    }
+
+    private func answer(_ json: String) -> TransportResponse {
+        TransportResponse(statusCode: 200, headers: ["content-type": "application/json"], body: Data(json.utf8))
     }
 }
 

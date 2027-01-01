@@ -8,10 +8,6 @@ import SwiftUI
 
 @main
 struct LumenBoxApp: App {
-#if DEBUG
-    private static let organizationQrFixtureArgument = "--org-qr-confirmation-fixture"
-#endif
-
     @UIApplicationDelegateAdaptor(PushNotificationDelegate.self) private var pushDelegate
     @State private var model: AppModel?
     /// The app's own lock (`INV-2701`).
@@ -38,8 +34,7 @@ struct LumenBoxApp: App {
     private static func openModel() -> AppModel? {
         #if DEBUG
         let arguments = ProcessInfo.processInfo.arguments
-        let isFixture = arguments.contains(Self.organizationQrFixtureArgument)
-            || arguments.contains(PushNotificationFixture.launchArgument)
+        let isFixture = arguments.contains(PushNotificationFixture.launchArgument)
         #if targetEnvironment(simulator)
         if arguments.contains("--simulate-storage-failure") { return nil }
         if let mode = CoreUIFixture.mode { return try? CoreUIFixture.model(for: mode) }
@@ -54,8 +49,6 @@ struct LumenBoxApp: App {
             #if DEBUG
             if ProcessInfo.processInfo.arguments.contains(PushNotificationFixture.launchArgument) {
                 PushNotificationFixture(pushDelegate: pushDelegate)
-            } else if ProcessInfo.processInfo.arguments.contains(Self.organizationQrFixtureArgument) {
-                OrganisationQrConfirmationFixture()
             } else {
                 root
             }
@@ -163,14 +156,14 @@ struct MainTabsView: View {
     /// one lands; where the app ends up is the latest tap's to say.
     @State private var latestTap = 0
     @State private var signInSheet: SignInSheet?
-    @State private var pairingMac = false
+    /// The scanner, and whatever a code leads to (`ScanFlow`).
+    @State private var scanning: ScanSheet?
+    /// A link the app was opened with while a sign-in was on screen: scanned once that has gone.
+    @State private var linkToScan: String?
+    /// How often a scan or a sign-in went through: each time the first screen shows its list.
+    @State private var homecoming = 0
     /// A sign-in's callback arrived with no sign-in under way (`INV-2666`).
     @State private var staleSignIn = false
-    @State private var linkGate = OrganisationLinkConfirmationGate()
-    @State private var confirmingLink: LinkSheet?
-    @State private var pairingJourney: UUID?
-    /// The link the person continued: sign-in opens with it once the confirmation sheet has gone.
-    @State private var handedOff: OrganisationLink?
 
     enum Tab: Hashable {
         case conversations
@@ -178,79 +171,8 @@ struct MainTabsView: View {
         case me
     }
 
-    private struct LinkSheet: Identifiable {
-        let id = UUID()
-        let link: OrganisationLink
-    }
-
     var body: some View {
-        Group {
-            if model.installations.isEmpty {
-                ContentUnavailableView {
-                    Label("Connect an Installation", systemImage: "qrcode.viewfinder")
-                } description: {
-                    Text("Sign in to an organisation's server, or scan a personal Mac's pairing QR code.")
-                } actions: {
-                    Button {
-                        pairingMac = true
-                    } label: {
-                        Label("Pair a personal Mac", systemImage: "desktopcomputer")
-                    }
-                    Button(action: signIn) {
-                        Label("Sign in to an organisation", systemImage: "building")
-                    }
-                    HealthButton()
-                }
-            } else {
-                tabs
-            }
-        }
-        .sheet(isPresented: $pairingMac, onDismiss: model.finishPairing) {
-            NavigationStack {
-                PersonalMacPairingScreen(flow: model.pairingFlow)
-            }
-        }
-        .sheet(item: $signInSheet) { sheet in
-            NavigationStack {
-                OrganisationSignInScreen(flow: sheet.flow, pairing: sheet.pairing, journey: sheet.journey) {
-                    model.reload()
-                    if case .signedIn(let id, _) = sheet.flow.phase { model.selectInstallation(id) }
-                }
-            }
-            // A sheet's own: an alert of the view under a sheet is not shown while it is up,
-            // and a stale callback can arrive while the sign-in is still on its address step.
-            .staleSignInAlert($staleSignIn)
-        }
-        .sheet(item: $confirmingLink, onDismiss: {
-            if let link = handedOff {
-                handedOff = nil
-                signInSheet = opening(link)
-            } else {
-                Journeys.shared.finish(pairingJourney, .cancelled)
-            }
-            pairingJourney = nil
-        }) { sheet in
-            NavigationStack {
-                OrganisationLinkConfirmSheet(
-                    link: sheet.link,
-                    onCancel: {
-                        linkGate.cancel(sheet.link)
-                        confirmingLink = nil
-                    },
-                    onContinue: {
-                        if let confirmed = linkGate.continueToSignIn(sheet.link) {
-                            handedOff = confirmed
-                        }
-                        confirmingLink = nil
-                    }
-                )
-                .onDisappear {
-                    if handedOff == nil {
-                        linkGate.cancel(sheet.link)
-                    }
-                }
-            }
-        }
+        presenting
         .onAppear {
             model.reload()
             pushDelegate.openNotification = { tap in await openPush(tap) }
@@ -284,36 +206,10 @@ struct MainTabsView: View {
         }
         // With no sign-in sheet up, it is said from here.
         .staleSignInAlert(Binding(
-            get: { staleSignIn && signInSheet == nil },
+            get: { staleSignIn && signInSheet == nil && scanning == nil },
             set: { if !$0 { staleSignIn = false } }
         ))
-        .onOpenURL { url in
-            // `lumenbox://pair#server=…&code=…` and `lumenbox://org#server=…` are confirmed
-            // once before sign-in opens with that server; `lumenbox://pair#hostPub=…` opens
-            // personal Mac pairing, which asks on its own.
-            // The sign-in's own address while no sign-in waits for its browser is what is left
-            // of one that was given up: said, not ignored (`INV-2666`). While one waits, it is the
-            // sign-in's own to take — and a sheet still open on the address step, or after a
-            // failure, is not one waiting.
-            let waiting = signInSheet?.flow.phase.waitsForCallback == true
-            if SignInCallbackParser.arrival(of: url, signingIn: waiting) == .stale {
-                staleSignIn = true
-            }
-            switch model.open(url) {
-            case .organisation(let link):
-                handedOff = nil
-                Journeys.shared.finish(pairingJourney, .abandoned)
-                pairingJourney = nil
-                if case .pairing = link { pairingJourney = Journeys.shared.begin(.login) }
-                linkGate.offer(link)
-                confirmingLink = LinkSheet(link: link)
-            case .personalMac(let link):
-                pairingMac = true
-                Task { await model.pairingFlow.scan(link) }
-            case nil:
-                break
-            }
-        }
+        .onOpenURL(perform: opened)
         // Which sign-in each installation is in is noted first, before anything is awaited: a
         // banner delivered under the one before must not open under a new one (`INV-2687`).
         .task(id: model.installations.map { PushConnectionSyncIdentity($0) }) {
@@ -381,11 +277,66 @@ struct MainTabsView: View {
         }
     }
 
+    /// The first page or the tabs, with what is presented over either: the scanner, and signing in at
+    /// an address.
+    private var presenting: some View {
+        Group {
+            if model.installations.isEmpty {
+                firstOpen
+            } else {
+                tabs
+            }
+        }
+        .fullScreenCover(item: $scanning, onDismiss: model.finishPairing) { sheet in
+            ScanScreen(flow: sheet.flow) { closeScan(sheet) }
+                .onChange(of: sheet.flow.phase) { _, phase in
+                    guard case .arrived(let arrival) = phase else { return }
+                    arrived(arrival)
+                }
+                .staleSignInAlert($staleSignIn)
+        }
+        .sheet(item: $signInSheet, onDismiss: {
+            guard let link = linkToScan else { return }
+            linkToScan = nil
+            scan(link)
+        }) { sheet in
+            NavigationStack {
+                OrganisationSignInScreen(flow: sheet.flow, cancel: { signInSheet = nil }) {
+                    if case .signedIn(let id, _) = sheet.flow.phase { arrived(.organisation(installationId: id)) }
+                }
+            }
+            // A sheet's own: an alert of the view under a sheet is not shown while it is up,
+            // and a stale callback can arrive while the sign-in is still on its address step.
+            .staleSignInAlert($staleSignIn)
+        }
+    }
+
+    /// Nothing on this phone yet: one way in, which takes whatever code there is to scan.
+    private var firstOpen: some View {
+        ContentUnavailableView {
+            Label("LumenBox", systemImage: "qrcode.viewfinder")
+        } description: {
+            Text("Open LumenBox on your computer, choose the QR code icon, then scan the code it shows.")
+        } actions: {
+            Button { scan() } label: {
+                Label("Scan to sign in", systemImage: "qrcode.viewfinder")
+                    .frame(maxWidth: 280)
+            }
+            .buttonStyle(.borderedProminent)
+            .controlSize(.large)
+            .accessibilityIdentifier("first.scan")
+            Button(action: signIn) { Text("Use an organisation's address") }
+                .padding(.vertical, 8)
+            HealthButton()
+                .font(.footnote)
+        }
+    }
+
     private var tabs: some View {
         TabView(selection: $tab) {
             // The stack is the roster's own: it opens a conversation from the box, in place — and
             // one a tapped banner named.
-            RosterScreen(pairMac: { pairingMac = true }, signIn: signIn, opening: $conversationOpening) { entry in
+            RosterScreen(scan: { scan() }, signIn: signIn, homecoming: homecoming, opening: $conversationOpening) { entry in
                 openMatters(on: entry)
             }
             .tabItem {
@@ -414,7 +365,7 @@ struct MainTabsView: View {
             NavigationStack {
                 MeScreen(
                     pushDelegate: pushDelegate,
-                    pairingMac: $pairingMac,
+                    scan: { scan() },
                     signIn: signIn,
                     signInAgain: signInAgain
                 )
@@ -605,60 +556,57 @@ struct MainTabsView: View {
         await pushDelegate.updateConnections(model.installations, store: model.store, transports: transports)
     }
 
-    /// Sign-in as a confirmed link opens it: the server pre-filled, and the code to redeem if the
-    /// link carries one. Nothing is contacted until the sign-in screen runs with it.
-    private func opening(_ link: OrganisationLink) -> SignInSheet {
-        var sheet = SignInSheet(flow: model.makeFlow(initialAddress: link.serverOrigin.absoluteString))
-        if case .pairing(let offer) = link {
-            sheet.pairing = offer
-            sheet.journey = pairingJourney
+    private func opened(_ url: URL) {
+        // The system's camera read one of LumenBox's codes: it goes where the app's own scanner
+        // would send it, to the one page that confirms it.
+        // The sign-in's own address while no sign-in waits for its browser is what is left
+        // of one that was given up: said, not ignored (`INV-2666`). While one waits, it is the
+        // sign-in's own to take — and a sheet still open on the address step, or after a
+        // failure, is not one waiting.
+        let waiting = signInSheet?.flow.phase.waitsForCallback == true
+            || scanning?.flow.signIn?.phase.waitsForCallback == true
+        if SignInCallbackParser.arrival(of: url, signingIn: waiting) == .stale {
+            staleSignIn = true
         }
-        return sheet
-    }
-}
-
-/// One-shot confirmation for an organisation link the app was opened with (`INV-2615`,
-/// `INV-2662`): the server it names, and that continuing opens organisation sign-in there — with
-/// the address pre-filled, or with the code the link carries. Nothing is contacted before that.
-private struct OrganisationLinkConfirmSheet: View {
-    let link: OrganisationLink
-    let onCancel: () -> Void
-    let onContinue: () -> Void
-
-    var body: some View {
-        Form {
-            Section {
-                Text(link.serverOrigin.absoluteString)
-                    .font(.body.monospaced())
-                    .textSelection(.enabled)
-                explanation
-                    .font(.footnote)
-                    .foregroundStyle(.secondary)
-            } header: {
-                Text("Organisation's server")
-            }
-            Section {
-                Button("Continue to sign in", action: onContinue)
-                Button("Cancel", role: .cancel, action: onCancel)
-            }
-        }
-        .navigationTitle("Confirm organisation server")
-        .navigationBarTitleDisplayMode(.inline)
-        .toolbar {
-            ToolbarItem(placement: .cancellationAction) {
-                Button("Cancel", action: onCancel)
-            }
-        }
+        if InstallationLinkRoute.isScanned(url) { scan(url.absoluteString) }
     }
 
-    @ViewBuilder
-    private var explanation: some View {
-        switch link {
-        case .discovery:
-            Text("This QR code carries only a server address and grants no access on its own. Continue to open organisation sign-in with this address pre-filled.")
-        case .pairing:
-            Text("This QR code carries a server address and a pairing code. Continue to open organisation sign-in at this server and sign in with the code. It grants no membership on its own.")
+    /// Opens the scanner, or what a link names as if it had been scanned.
+    private func scan(_ link: String? = nil) {
+        if let sheet = scanning {
+            if let link { sheet.flow.open(link) }
+            return
         }
+        if let sheet = signInSheet {
+            // One thing is presented at a time. A sign-in under way is not cut off by a link.
+            guard !sheet.flow.isBusy else { return }
+            linkToScan = link
+            signInSheet = nil
+            return
+        }
+        let sheet = ScanSheet(flow: model.makeScan())
+        if let link { sheet.flow.open(link) }
+        scanning = sheet
+    }
+
+    private func closeScan(_ sheet: ScanSheet) {
+        sheet.flow.close()
+        if scanning?.id == sheet.id { scanning = nil }
+    }
+
+    /// Signed in, or paired: straight to the home screen, at what was added.
+    private func arrived(_ arrival: ScanFlow.Arrival) {
+        switch arrival {
+        case .organisation(let id):
+            model.reload()
+            model.selectInstallation(id)
+        case .personalMac:
+            model.finishPairing()
+        }
+        homecoming += 1
+        tab = .conversations
+        scanning = nil
+        signInSheet = nil
     }
 }
 

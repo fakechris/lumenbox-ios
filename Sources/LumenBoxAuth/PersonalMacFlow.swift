@@ -66,7 +66,7 @@ public final class PersonalMacFlow {
 
     /// What was wrong with the last code. What each one says to the person is the app's to say, in
     /// the person's language (`App/Localization.swift`).
-    public enum Problem: Equatable, Sendable {
+    public enum Problem: Error, Equatable, Sendable {
         /// What the camera read is not a Mac's pairing link.
         case notAPairingCode
         /// The link carried its pairing secret in the query string, where it would reach logs.
@@ -233,6 +233,22 @@ public final class PersonalMacFlow {
         failure = nil
         pendingPairingLink = link
         phase = .confirming(PairingConfirmation(offer: offer))
+    }
+
+    /// What the code that stands to be confirmed is, as the Mac says it: nothing is spent, and
+    /// `phase` stays as it was. Throws a `Problem`.
+    public func describe() async throws -> PairingCodeAnswer {
+        guard case .confirming = phase, let link = pendingPairingLink else { throw Problem.unexpected }
+        return try await describe(link)
+    }
+
+    /// The same of a link that no longer stands: why a pairing with it was refused.
+    public func describe(_ link: String) async throws -> PairingCodeAnswer {
+        do {
+            return try await session.describe(offerURI: link)
+        } catch {
+            throw Self.problem(from: error)
+        }
     }
 
     /// Pairs with the code that stands confirmed. The code is spent on this pairing; one the Mac

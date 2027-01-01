@@ -40,6 +40,8 @@ final class FakeOrganisationServer: APITransport, @unchecked Sendable {
     private var starts: [String: Start] = [:]
     private var codes: [String: String] = [:]
     private var pairingCodes: Set<String> = ["pair-code-1"]
+    private var usedPairingCodes: Set<String> = []
+    private var expiredPairingCodes: Set<String> = []
     private var refreshTokens: [String: RefreshRecord] = [:]
     private var accessTokens: [String: Date] = [:]
     private var devices: [String: DeviceRecord] = [:]
@@ -47,6 +49,13 @@ final class FakeOrganisationServer: APITransport, @unchecked Sendable {
     private var counter = 0
 
     var installationMode = "organisation"
+    var installationName: String?
+    /// API 1.36: the server says what a code is (`describePairingCode`). Off is a server from before.
+    var describesCodes = false
+    /// How long the server says a working code still has.
+    var pairingCodeSeconds = 110
+    /// Codes this server never showed count as sign-in tries; too many are refused.
+    var tooManyTries = false
     /// Who the credential is issued to.
     var personId = "p_dee"
     /// `authenticated`, or `asked_to_join` for a person the organisation has not let in yet.
@@ -119,8 +128,9 @@ final class FakeOrganisationServer: APITransport, @unchecked Sendable {
         case ("GET", "/api/v1/meta"):
             return ok([
                 "api": "1.3", "server": "0.4.13",
-                "installation": ["mode": installationMode],
-                "capabilities": ["getMeta", "listAuthProviders", "startOAuth", "exchangeOAuthCode", "refreshDeviceToken", "listDevices"],
+                "installation": installationJSON,
+                "capabilities": ["getMeta", "listAuthProviders", "startOAuth", "exchangeOAuthCode", "refreshDeviceToken", "listDevices"]
+                    + (describesCodes ? ["describePairingCode"] : []),
                 "preview": [],
             ])
         case ("GET", "/api/v1/auth/providers"):
@@ -134,6 +144,8 @@ final class FakeOrganisationServer: APITransport, @unchecked Sendable {
             return exchange(request)
         case ("POST", "/api/v1/auth/pair"):
             return pair(request)
+        case ("POST", "/api/v1/auth/pair/describe") where describesCodes:
+            return describe(request)
         case ("POST", "/api/v1/auth/refresh"):
             return try refresh(request)
         default:
@@ -268,7 +280,44 @@ final class FakeOrganisationServer: APITransport, @unchecked Sendable {
         guard let body = request.body.flatMap(jsonObject), let code = body["code"] as? String, pairingCodes.remove(code) != nil else {
             return refused(400, code: "pairing-code-invalid")
         }
+        usedPairingCodes.insert(code)
         return signIn(body)
+    }
+
+    private var installationJSON: [String: Any] {
+        var installation: [String: Any] = ["mode": installationMode]
+        if let installationName { installation["name"] = installationName }
+        return installation
+    }
+
+    /// `pairingCodeOf` in `src/web/client-api/pairing-code.ts`: only a code that works names anything.
+    private func describe(_ request: TransportRequest) -> TransportResponse {
+        guard let code = request.body.flatMap(jsonObject)?["code"] as? String else { return refused(400, code: "api-param-invalid") }
+        if pairingCodes.contains(code) {
+            return ok([
+                "status": "ready", "installation": installationJSON, "account": ["name": "Dee"],
+                "expiresInSeconds": pairingCodeSeconds, "expiresAt": time(Date().addingTimeInterval(TimeInterval(pairingCodeSeconds))),
+            ])
+        }
+        if usedPairingCodes.contains(code) { return ok(["status": "used"]) }
+        if expiredPairingCodes.contains(code) { return ok(["status": "expired"]) }
+        return tooManyTries ? refused(429, code: "sign-in-limited") : ok(["status": "unknown"])
+    }
+
+    /// The code's two minutes are over.
+    func expirePairingCodes() {
+        lock.withLock {
+            expiredPairingCodes.formUnion(pairingCodes)
+            pairingCodes.removeAll()
+        }
+    }
+
+    /// The code was spent by another phone.
+    func spendPairingCodes() {
+        lock.withLock {
+            usedPairingCodes.formUnion(pairingCodes)
+            pairingCodes.removeAll()
+        }
     }
 
     /// `Me.credential` is required by the contract; the tests read the person back as

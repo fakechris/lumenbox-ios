@@ -65,6 +65,24 @@ public enum OrganisationSignIn {
         return OrganisationServer(origin: serverOrigin, meta: meta, providers: providers.items)
     }
 
+    /// The operation a server names in its `capabilities` when it can say what its codes are.
+    static let describesCodes = "describePairingCode"
+
+    /// `POST /api/v1/auth/pair/describe`: what a code this server showed is, without spending it. A
+    /// server from before API 1.36 is not asked, and its code is confirmed without the account's name.
+    static func describe(
+        code: String, by server: OrganisationServer, transport: any APITransport
+    ) async throws -> PairingCodeAnswer {
+        let unsaid = PairingCodeAnswer.works(installation: server.meta.installation.name, account: nil, seconds: nil)
+        guard server.meta.capabilities.contains(describesCodes) else { return unsaid }
+        let response = try await transport.send(TransportRequest(
+            method: "POST", path: "/api/v1/auth/pair/describe",
+            headers: ["accept": "application/json", "content-type": "application/json"],
+            body: try JSONEncoder().encode(PairingCodeDescriptionRequest(code: code))
+        ))
+        return PairingCodeAnswer(try decode(PairingCodeDescription.self, from: response))
+    }
+
     private static func decode<T: Decodable>(_ type: T.Type, from response: TransportResponse) throws -> T {
         guard response.statusCode == 200 else {
             let refusal = try? JSONDecoder().decode(ApiErrorEnvelope.self, from: response.body)

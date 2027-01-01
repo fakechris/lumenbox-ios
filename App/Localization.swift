@@ -148,14 +148,69 @@ extension DeviceSessionError {
     }
 }
 
+extension ScanFlow.Problem {
+    var title: LocalizedStringKey {
+        switch self {
+        case .notOurs:
+            "This isn't a LumenBox code"
+        case .nothingInPicture:
+            "There's no QR code in this photo"
+        case .expired:
+            "This code has expired"
+        case .used:
+            "This code was already used"
+        case .unknown:
+            "This code doesn't work"
+        case .waitingForAdmins:
+            "Waiting for the Admins"
+        case .organisation:
+            "Could not sign in"
+        case .personalMac(.alreadyPaired):
+            "This Mac is already connected"
+        case .personalMac:
+            "Could not connect to the Mac"
+        }
+    }
+
+    /// One sentence on what to do. Nothing here names what the code was for.
+    var message: Text {
+        switch self {
+        case .notOurs, .nothingInPicture:
+            Text("Open LumenBox on your computer, choose the QR code icon, then scan the code it shows.")
+        case .expired:
+            Text("The code changes every two minutes. Scan the one showing now.")
+        case .used:
+            Text("Each code works once. Show a new one and scan that.")
+        case .unknown:
+            Text("It may have been replaced. Scan the one showing now.")
+        case .waitingForAdmins(let message):
+            Text(verbatim: message)
+        case .organisation(let problem):
+            problem.message
+        case .personalMac(let problem):
+            Text(problem.message)
+        }
+    }
+
+    var image: String {
+        switch self {
+        case .expired: "clock"
+        case .notOurs, .nothingInPicture, .used, .unknown: "qrcode"
+        case .waitingForAdmins: "person.crop.circle.badge.clock"
+        case .organisation: "exclamationmark.bubble"
+        case .personalMac: "desktopcomputer.trianglebadge.exclamationmark"
+        }
+    }
+}
+
 extension PairingCamera.Event.Unavailable {
     /// A sentence for the person, with what to do instead.
     var message: LocalizedStringKey {
         switch self {
         case .none:
-            "This device has no camera the app can use. Enter the link below."
+            "This device has no camera the app can use. Choose another way below."
         case .cannotRead:
-            "This device's camera cannot read QR codes. Enter the link below."
+            "This device's camera cannot read QR codes. Choose another way below."
         }
     }
 }

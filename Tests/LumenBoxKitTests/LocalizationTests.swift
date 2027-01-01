@@ -152,24 +152,29 @@ struct LocalizationTests {
         #expect(stale.isEmpty, "in the catalog but nowhere in the app: \(stale)")
     }
 
-    @Test("The organisation link confirmation says what it opens and that it grants nothing, in both languages (INV-2662)")
-    func organisationLinkConfirmation() throws {
+    @Test("The scanner's pages say what to do, in both languages, and no page for a code that led nowhere names what it was for")
+    func scannerPages() throws {
         let catalog = try Self.catalog()
         let sources = try Self.sources()
-        let code = try #require(sources.first { $0.file == "LumenBoxApp.swift" }?.code)
-        // One sentence per kind of organisation link: the discovery QR, and the pairing QR.
-        let sentences = try Self.matches("Text\\(\\s*\"(This QR code carries[^\"]*)\"", in: code)
-        #expect(sentences.count == 2)
+        let pages = try #require(sources.first { $0.file == "ScanScreen.swift" }?.code)
+        let copy = try #require(sources.first { $0.file == "Localization.swift" }?.code)
 
-        for sentence in sentences {
-            #expect(sentence.contains("server address"), "\(sentence)")
-            #expect(sentence.contains("organisation sign-in"), "\(sentence)")
-            #expect(sentence.contains("grants no"), "\(sentence)")
-            let chinese = try #require(catalog.chinese[sentence], "not in the catalog: \(sentence)")
-            #expect(chinese.contains("服务器地址"), "\(chinese)")
-            #expect(chinese.contains("组织登录"), "\(chinese)")
-            #expect(chinese.contains("不授予"), "\(chinese)")
+        // Both confirmations warn of a code someone else sent, in place of anything to check by eye.
+        let warning = "Continue only if you opened this code yourself."
+        #expect(pages.components(separatedBy: warning).count == 3, "once for an organisation, once for a Mac")
+        #expect(catalog.chinese[warning]?.contains("你自己打开的") == true)
+        // The account is named on the button that signs in to it.
+        #expect(catalog.chinese["Sign in as %@"]?.contains("%@") == true)
+        // Expired, used and not known are told apart, and each ends in the same way on.
+        for (sentence, word) in [
+            "This code has expired": "过期", "This code was already used": "用过", "This code doesn't work": "用不了",
+            "This isn't a LumenBox code": "不是 LumenBox", "Keep scanning": "继续扫码",
+        ] {
+            #expect(catalog.chinese[sentence]?.contains(word) == true, "\(sentence)")
         }
+        let start = try #require(copy.range(of: "extension ScanFlow.Problem {"))
+        let end = try #require(copy.range(of: "extension PairingCamera.Event.Unavailable"))
+        #expect(!copy[start.upperBound..<end.lowerBound].contains("%@"), "no name is put into these sentences")
     }
 
     @Test("The small fixes say what they mean in both languages: what removing deletes, the upload limits by kind, a stale sign-in (INV-2666)")
