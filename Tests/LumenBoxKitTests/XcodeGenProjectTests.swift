@@ -83,8 +83,8 @@ struct XcodeGenProjectTests {
 
         #expect(app.contains(".swipeActions(edge: .leading, allowsFullSwipe: false)"))
         #expect(app.contains(".swipeActions(edge: .trailing, allowsFullSwipe: false)"))
-        #expect(app.contains("removing = installation"))
-        #expect(app.contains(".onDelete { offsets in"))
+        #expect(app.contains("Button(LeavingCopy.action(installation.kind), role: .destructive) {"))
+        #expect(app.contains("leaving = installation"), "a swipe asks; it does not leave by itself")
     }
 
     @Test func pushPreferencesLoadCurrentRedactionAndSaveExplicitUserEdits() throws {
