@@ -23,7 +23,7 @@ struct ScanFlowTests {
         }
     }
 
-    private func scan(_ world: World, transport: (any APITransport)? = nil, unsaidLifetime: Duration = .seconds(120)) -> ScanFlow {
+    private func scan(_ world: World, transport: (any APITransport)? = nil) -> ScanFlow {
         let browser = browser()
         return ScanFlow(
             makeSignIn: {
@@ -43,8 +43,7 @@ struct ScanFlowTests {
                     session: PersonalRelaySession(store: world.store, keychain: world.keychain, lockFileURL: world.lockURL),
                     store: world.store, deviceName: "Dee's iPhone", stepUp: nil
                 )
-            },
-            unsaidLifetime: unsaidLifetime
+            }
         )
     }
 
@@ -106,17 +105,31 @@ struct ScanFlowTests {
         defer { world.cleanup() }
         world.server.describesCodes = true
         world.server.installationName = "Acme"
-        world.server.pairingCodeSeconds = 1
         let flow = scan(world)
 
         await flow.read(Self.code)
-        #expect(confirmation(flow)?.account == "Dee")
-        try await waitUntil { flow.phase == .problem(.expired) }
+        flow.ahead = .seconds(100)
+        flow.checkTime()
+        #expect(confirmation(flow)?.account == "Dee", "ten seconds are left")
+        flow.ahead = .seconds(110)
+        flow.checkTime()
+        #expect(flow.phase == .problem(.expired))
         // Nothing the flow still holds names the organisation or the account.
         let left = String(describing: flow.phase)
         #expect(!left.contains("Acme") && !left.contains("Dee") && !left.contains("org.example.test"))
         await flow.confirm()
         #expect(world.server.calls("POST", "/api/v1/auth/pair").isEmpty)
+    }
+
+    @Test("The time runs out by itself, with no one touching the phone")
+    func timer() async throws {
+        let world = try World.make()
+        defer { world.cleanup() }
+        world.server.describesCodes = true
+        world.server.pairingCodeSeconds = 1
+        let flow = scan(world)
+        await flow.read(Self.code)
+        try await waitUntil { flow.phase == .problem(.expired) }
     }
 
     @Test("A code with no time left is over before it is shown")
@@ -198,10 +211,14 @@ struct ScanFlowTests {
         let world = try World.make()
         defer { world.cleanup() }
         world.server.installationName = "Acme"
-        let flow = scan(world, unsaidLifetime: .milliseconds(200))
+        let flow = scan(world)
         await flow.read(Self.code)
         #expect(confirmation(flow)?.name == "Acme")
-        try await waitUntil { flow.phase == .problem(.expired) }
+        flow.ahead = .seconds(120)
+        // Confirmed late is not confirmed: the time is looked at first.
+        await flow.confirm()
+        #expect(flow.phase == .problem(.expired))
+        #expect(world.server.calls("POST", "/api/v1/auth/pair").isEmpty)
     }
 
     @Test("A server that cannot be reached, or is no organisation's, is said so")
@@ -456,11 +473,13 @@ struct ScanFlowTests {
     func macNameGoes() async throws {
         let mac = try await macWorld()
         defer { Task { await self.tearDown(mac) } }
-        await mac.host.describeCodes(seconds: 1)
+        await mac.host.describeCodes(seconds: 90)
         let flow = scan(mac)
         await flow.read(mac.link)
         #expect(confirmation(flow)?.name == "Studio Mac")
-        try await waitUntil { flow.phase == .problem(.expired) }
+        flow.ahead = .seconds(90)
+        flow.checkTime()
+        #expect(flow.phase == .problem(.expired))
         #expect(mac.flow.phase == .scanning(problem: nil), "the code is let go below as well")
         await flow.confirm()
         #expect(await mac.host.pairAttempts == 0)

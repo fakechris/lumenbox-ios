@@ -170,51 +170,7 @@ struct MainTabsView: View {
     }
 
     var body: some View {
-        Group {
-            if model.installations.isEmpty {
-                ContentUnavailableView {
-                    Label("LumenBox", systemImage: "qrcode.viewfinder")
-                } description: {
-                    Text("Open LumenBox on your computer, choose the QR code icon, then scan the code it shows.")
-                } actions: {
-                    Button { scan() } label: {
-                        Label("Scan to sign in", systemImage: "qrcode.viewfinder")
-                            .frame(maxWidth: 280)
-                    }
-                    .buttonStyle(.borderedProminent)
-                    .controlSize(.large)
-                    .accessibilityIdentifier("first.scan")
-                    Button(action: signIn) { Text("Use an organisation's address") }
-                        .padding(.vertical, 8)
-                    HealthButton()
-                        .font(.footnote)
-                }
-            } else {
-                tabs
-            }
-        }
-        .fullScreenCover(item: $scanning, onDismiss: model.finishPairing) { sheet in
-            ScanScreen(flow: sheet.flow) { closeScan(sheet) }
-                .onChange(of: sheet.flow.phase) { _, phase in
-                    guard case .arrived(let arrival) = phase else { return }
-                    arrived(arrival)
-                }
-                .staleSignInAlert($staleSignIn)
-        }
-        .sheet(item: $signInSheet, onDismiss: {
-            guard let link = linkToScan else { return }
-            linkToScan = nil
-            scan(link)
-        }) { sheet in
-            NavigationStack {
-                OrganisationSignInScreen(flow: sheet.flow, cancel: { signInSheet = nil }) {
-                    if case .signedIn(let id, _) = sheet.flow.phase { arrived(.organisation(installationId: id)) }
-                }
-            }
-            // A sheet's own: an alert of the view under a sheet is not shown while it is up,
-            // and a stale callback can arrive while the sign-in is still on its address step.
-            .staleSignInAlert($staleSignIn)
-        }
+        presenting
         .onAppear {
             model.reload()
             pushDelegate.openNotification = { tap in await openPush(tap) }
@@ -251,20 +207,7 @@ struct MainTabsView: View {
             get: { staleSignIn && signInSheet == nil && scanning == nil },
             set: { if !$0 { staleSignIn = false } }
         ))
-        .onOpenURL { url in
-            // The system's camera read one of LumenBox's codes: it goes where the app's own scanner
-            // would send it, to the one page that confirms it.
-            // The sign-in's own address while no sign-in waits for its browser is what is left
-            // of one that was given up: said, not ignored (`INV-2666`). While one waits, it is the
-            // sign-in's own to take — and a sheet still open on the address step, or after a
-            // failure, is not one waiting.
-            let waiting = signInSheet?.flow.phase.waitsForCallback == true
-                || scanning?.flow.signIn?.phase.waitsForCallback == true
-            if SignInCallbackParser.arrival(of: url, signingIn: waiting) == .stale {
-                staleSignIn = true
-            }
-            if InstallationLinkRoute.isScanned(url) { scan(url.absoluteString) }
-        }
+        .onOpenURL(perform: opened)
         // Which sign-in each installation is in is noted first, before anything is awaited: a
         // banner delivered under the one before must not open under a new one (`INV-2687`).
         .task(id: model.installations.map { PushConnectionSyncIdentity($0) }) {
@@ -329,6 +272,61 @@ struct MainTabsView: View {
             Button("OK", role: .cancel) {}
         } message: {
             Text(model.sharesCame.map(ShareReportCopy.message) ?? "")
+        }
+    }
+
+    /// The first page or the tabs, with what is presented over either: the scanner, and signing in at
+    /// an address.
+    private var presenting: some View {
+        Group {
+            if model.installations.isEmpty {
+                firstOpen
+            } else {
+                tabs
+            }
+        }
+        .fullScreenCover(item: $scanning, onDismiss: model.finishPairing) { sheet in
+            ScanScreen(flow: sheet.flow) { closeScan(sheet) }
+                .onChange(of: sheet.flow.phase) { _, phase in
+                    guard case .arrived(let arrival) = phase else { return }
+                    arrived(arrival)
+                }
+                .staleSignInAlert($staleSignIn)
+        }
+        .sheet(item: $signInSheet, onDismiss: {
+            guard let link = linkToScan else { return }
+            linkToScan = nil
+            scan(link)
+        }) { sheet in
+            NavigationStack {
+                OrganisationSignInScreen(flow: sheet.flow, cancel: { signInSheet = nil }) {
+                    if case .signedIn(let id, _) = sheet.flow.phase { arrived(.organisation(installationId: id)) }
+                }
+            }
+            // A sheet's own: an alert of the view under a sheet is not shown while it is up,
+            // and a stale callback can arrive while the sign-in is still on its address step.
+            .staleSignInAlert($staleSignIn)
+        }
+    }
+
+    /// Nothing on this phone yet: one way in, which takes whatever code there is to scan.
+    private var firstOpen: some View {
+        ContentUnavailableView {
+            Label("LumenBox", systemImage: "qrcode.viewfinder")
+        } description: {
+            Text("Open LumenBox on your computer, choose the QR code icon, then scan the code it shows.")
+        } actions: {
+            Button { scan() } label: {
+                Label("Scan to sign in", systemImage: "qrcode.viewfinder")
+                    .frame(maxWidth: 280)
+            }
+            .buttonStyle(.borderedProminent)
+            .controlSize(.large)
+            .accessibilityIdentifier("first.scan")
+            Button(action: signIn) { Text("Use an organisation's address") }
+                .padding(.vertical, 8)
+            HealthButton()
+                .font(.footnote)
         }
     }
 
@@ -554,6 +552,21 @@ struct MainTabsView: View {
             }
         }
         await pushDelegate.updateConnections(model.installations, store: model.store, transports: transports)
+    }
+
+    private func opened(_ url: URL) {
+        // The system's camera read one of LumenBox's codes: it goes where the app's own scanner
+        // would send it, to the one page that confirms it.
+        // The sign-in's own address while no sign-in waits for its browser is what is left
+        // of one that was given up: said, not ignored (`INV-2666`). While one waits, it is the
+        // sign-in's own to take — and a sheet still open on the address step, or after a
+        // failure, is not one waiting.
+        let waiting = signInSheet?.flow.phase.waitsForCallback == true
+            || scanning?.flow.signIn?.phase.waitsForCallback == true
+        if SignInCallbackParser.arrival(of: url, signingIn: waiting) == .stale {
+            staleSignIn = true
+        }
+        if InstallationLinkRoute.isScanned(url) { scan(url.absoluteString) }
     }
 
     /// Opens the scanner, or what a link names as if it had been scanned.

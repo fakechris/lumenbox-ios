@@ -97,22 +97,23 @@ public final class ScanFlow {
     @ObservationIgnored var journeys = Journeys.shared
     private let makeSignIn: () -> OrganisationSignInFlow
     private let makePairing: () -> PersonalMacFlow
-    private let unsaidLifetime: Duration
+    /// How long a code is taken to work where nothing said so. Codes have always lasted two minutes,
+    /// so no name from one is shown for longer than that.
+    private static let unsaidLifetime = Duration.seconds(120)
     private let clock = ContinuousClock()
+    /// For a test to let time pass: how far ahead of the clock this flow is.
+    @ObservationIgnored var ahead: Duration = .zero
+    private var now: ContinuousClock.Instant { clock.now.advanced(by: ahead) }
 
     /// - Parameters:
     ///   - makeSignIn: a sign-in to one more organisation.
     ///   - makePairing: the personal Mac being added; the same one until it is paired.
-    ///   - unsaidLifetime: how long a code is taken to work where nothing said so. Codes have always
-    ///     lasted two minutes, so no name from one is shown for longer than that.
     public init(
         makeSignIn: @escaping () -> OrganisationSignInFlow,
-        makePairing: @escaping () -> PersonalMacFlow,
-        unsaidLifetime: Duration = .seconds(120)
+        makePairing: @escaping () -> PersonalMacFlow
     ) {
         self.makeSignIn = makeSignIn
         self.makePairing = makePairing
-        self.unsaidLifetime = unsaidLifetime
         phase = .scanning
     }
 
@@ -121,7 +122,6 @@ public final class ScanFlow {
     public init(showing phase: Phase, makeSignIn: @escaping () -> OrganisationSignInFlow, makePairing: @escaping () -> PersonalMacFlow) {
         self.makeSignIn = makeSignIn
         self.makePairing = makePairing
-        unsaidLifetime = .seconds(120)
         self.phase = phase
     }
     #endif
@@ -140,7 +140,7 @@ public final class ScanFlow {
     /// From the camera, which reads the same code many times a second: only while it is looking.
     public func seen(_ text: String) {
         guard case .scanning = phase else { return }
-        if let lastRead, lastRead.text == text, clock.now < lastRead.until { return }
+        if let lastRead, lastRead.text == text, now < lastRead.until { return }
         open(text)
     }
 
@@ -177,7 +177,7 @@ public final class ScanFlow {
         guard !isBusy else { return }
         letGo(.cancelled)
         signIn = nil
-        if let lastText { lastRead = (lastText, clock.now.advanced(by: .milliseconds(1500))) }
+        if let lastText { lastRead = (lastText, now.advanced(by: .milliseconds(1500))) }
         phase = .scanning
     }
 
@@ -225,7 +225,7 @@ public final class ScanFlow {
         let flow = makeSignIn()
         journey = journeys.begin(.login)
         // Counted from before the question, so the names go no later than the code does.
-        let asked = clock.now
+        let asked = now
         do {
             let answer = try await flow.describe(offer)
             guard mine == turn else { return }
@@ -247,7 +247,7 @@ public final class ScanFlow {
         let flow = makePairing()
         flow.cancelPairing()
         flow.retry()
-        let asked = clock.now
+        let asked = now
         await flow.scan(link)
         guard mine == turn else { return }
         guard case .confirming(let standing) = flow.phase else {
@@ -274,9 +274,9 @@ public final class ScanFlow {
     ) {
         switch answer {
         case .works(let installation, let account, let seconds):
-            let deadline = asked.advanced(by: seconds.map { Duration.seconds($0) } ?? unsaidLifetime)
+            let deadline = asked.advanced(by: seconds.map { Duration.seconds($0) } ?? Self.unsaidLifetime)
             self.deadline = deadline
-            guard clock.now < deadline else { return fail(.expired) }
+            guard now < deadline else { return fail(.expired) }
             phase = .confirming(confirmation(installation, account))
             let mine = turn
             timer = Task { [weak self, clock] in
@@ -296,7 +296,7 @@ public final class ScanFlow {
     /// Drops the names of a code whose time is over. The timer calls it; so does the app as it comes
     /// back to the front, where a timer that could not run is late.
     public func checkTime() {
-        guard case .confirming = phase, let deadline, clock.now >= deadline else { return }
+        guard case .confirming = phase, let deadline, now >= deadline else { return }
         fail(.expired)
     }
 
