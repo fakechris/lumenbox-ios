@@ -90,6 +90,10 @@ public final class ScanFlow {
     private var timer: Task<Void, Never>?
     /// Changed by every code, cancel and confirmation: an answer to an earlier one changes nothing.
     private var turn = 0
+    /// The scanner was closed: a photo still being read then leads nowhere.
+    private var closed = false
+    /// A Mac's code being read by `PersonalMacFlow`, which reads one at a time: the next one waits.
+    @ObservationIgnored private var reading: Task<Void, Never>?
     /// The camera still points at the code that just failed for a moment after "Keep scanning".
     private var lastRead: (text: String, until: ContinuousClock.Instant)?
     @ObservationIgnored private var lastText: String?
@@ -181,14 +185,15 @@ public final class ScanFlow {
         phase = .scanning
     }
 
-    /// The scanner was closed.
+    /// The scanner was closed, for good.
     public func close() {
+        closed = true
         letGo(.cancelled)
         signIn = nil
     }
 
     private func start() -> Int? {
-        guard !isBusy else { return nil }
+        guard !closed, !isBusy else { return nil }
         letGo(.abandoned)
         signIn = nil
         phase = .checking
@@ -245,10 +250,19 @@ public final class ScanFlow {
 
     private func ask(_ link: String, _ mine: Int) async {
         let flow = makePairing()
-        flow.cancelPairing()
-        flow.retry()
         let asked = now
-        await flow.scan(link)
+        let before = reading
+        let reading = Task {
+            await before?.value
+            guard mine == turn else { return }
+            flow.cancelPairing()
+            flow.retry()
+            await flow.scan(link)
+            // Another code was read meanwhile: this one does not stay behind in its place.
+            if mine != turn { flow.cancelPairing() }
+        }
+        self.reading = reading
+        await reading.value
         guard mine == turn else { return }
         guard case .confirming(let standing) = flow.phase else {
             return fail(Self.problem(flow.scanProblem ?? .unexpected))

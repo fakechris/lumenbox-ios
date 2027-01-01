@@ -662,6 +662,16 @@ final class CoreFlowsTests: XCTestCase {
         app.buttons["scan.cancel"].tap()
         XCTAssertTrue(app.buttons["roster.scan"].waitForExistence(timeout: 10))
         XCTAssertEqual(element("roster.installation", in: app).label, "Studio Fixture")
+
+        // Read with a conversation open, and confirmed: the home screen, not that conversation.
+        element("roster.agent.studio-agent", in: app).tap()
+        XCTAssertTrue(app.buttons["roster.scan"].waitForNonExistence(timeout: 10))
+        XCUIDevice.shared.system.open(link)
+        if open.waitForExistence(timeout: 3) { open.tap() }
+        XCTAssertTrue(app.buttons["scan.confirm"].waitForExistence(timeout: 15), app.debugDescription)
+        app.buttons["scan.confirm"].tap()
+        XCTAssertTrue(app.buttons["roster.scan"].waitForExistence(timeout: 15), app.debugDescription)
+        XCTAssertEqual(element("roster.installation", in: app).label, "Acme Studio")
     }
 
     func testPersonalMacConfirmationNamesTheMac() {

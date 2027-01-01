@@ -469,6 +469,40 @@ struct ScanFlowTests {
         #expect(mac.world.store.connection(byId: "personal-mac") == nil)
     }
 
+    @Test("A second Mac's code read on the heels of the first is the one that stands")
+    func twoCodesAtOnce() async throws {
+        let mac = try await macWorld()
+        defer { Task { await self.tearDown(mac) } }
+        await mac.host.describeCodes(seconds: 90)
+        let other = mac.link.replacingOccurrences(
+            of: mac.secret.base64URLEncodedString(),
+            with: (Data("offer_other:".utf8) + Data(repeating: 9, count: 32)).base64URLEncodedString()
+        )
+        let flow = scan(mac)
+        flow.open(other)
+        flow.open(mac.link)
+        try await waitUntil { self.confirmation(flow) != nil }
+        await flow.confirm()
+        #expect(flow.phase == .arrived(.personalMac))
+        #expect(await mac.host.registeredDevices().count == 1)
+    }
+
+    @Test("A closed scanner takes nothing more: a photo read late cannot take the place of the next scanner's code")
+    func closedScanner() async throws {
+        let mac = try await macWorld()
+        defer { Task { await self.tearDown(mac) } }
+        await mac.host.describeCodes(seconds: 90)
+        let closed = scan(mac)
+        closed.close()
+        let next = scan(mac)
+        await next.read(mac.link)
+        #expect(confirmation(next) != nil)
+        await closed.read(mac.link.replacingOccurrences(of: "host_loopback", with: "host_other"))
+        #expect(closed.phase == .scanning)
+        await next.confirm()
+        #expect(next.phase == .arrived(.personalMac))
+    }
+
     @Test("The Mac's name goes with its code's time, and nothing is paired after")
     func macNameGoes() async throws {
         let mac = try await macWorld()

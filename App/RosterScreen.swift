@@ -15,6 +15,8 @@ struct RosterScreen: View {
     /// The scanner: an organisation's code or a personal Mac's, whichever it reads.
     let scan: () -> Void
     let signIn: () -> Void
+    /// Changed when a scan or a sign-in went through: whatever was open here makes way for the list.
+    let homecoming: Int
     /// A conversation opened from outside the roster — one a tapped banner named (`INV-2687`):
     /// shown here, and let go.
     @Binding var opening: ConversationRoute?
@@ -80,6 +82,12 @@ struct RosterScreen: View {
             guard let route else { return }
             show(route)
             opening = nil
+        }
+        .onChange(of: homecoming) { _, _ in
+            path = []
+            startingAgentId = nil
+            selection.unask()
+            selection.clear()
         }
         // The width changed under the person — an iPad's window made narrower or wider: the
         // conversation they were in is the one they stay in.

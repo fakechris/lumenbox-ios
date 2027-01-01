@@ -444,6 +444,7 @@ private struct ScanConfirmView: View {
                 TextField("Mac name (optional)", text: $nickname)
                     .textFieldStyle(.roundedBorder)
                     .multilineTextAlignment(.leading)
+                    .opacity(scenePhase == .active ? 1 : 0)
             }
             Text("Once connected, this phone can see and control LumenBox on this Mac. You can disconnect from either one at any time.")
                 .font(.callout)

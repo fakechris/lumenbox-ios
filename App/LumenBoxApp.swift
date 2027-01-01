@@ -160,6 +160,8 @@ struct MainTabsView: View {
     @State private var scanning: ScanSheet?
     /// A link the app was opened with while a sign-in was on screen: scanned once that has gone.
     @State private var linkToScan: String?
+    /// How often a scan or a sign-in went through: each time the first screen shows its list.
+    @State private var homecoming = 0
     /// A sign-in's callback arrived with no sign-in under way (`INV-2666`).
     @State private var staleSignIn = false
 
@@ -334,7 +336,7 @@ struct MainTabsView: View {
         TabView(selection: $tab) {
             // The stack is the roster's own: it opens a conversation from the box, in place — and
             // one a tapped banner named.
-            RosterScreen(scan: { scan() }, signIn: signIn, opening: $conversationOpening) { entry in
+            RosterScreen(scan: { scan() }, signIn: signIn, homecoming: homecoming, opening: $conversationOpening) { entry in
                 openMatters(on: entry)
             }
             .tabItem {
@@ -601,6 +603,7 @@ struct MainTabsView: View {
         case .personalMac:
             model.finishPairing()
         }
+        homecoming += 1
         tab = .conversations
         scanning = nil
         signInSheet = nil
