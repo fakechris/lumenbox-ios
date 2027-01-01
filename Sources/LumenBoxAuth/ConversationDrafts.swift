@@ -1,5 +1,6 @@
 import Foundation
 import LumenBoxContract
+import Observation
 
 /// What a person was writing in a conversation, and what they had attached to it, kept while they
 /// are elsewhere and brought back when they return (`INV-2666`). By installation and conversation,
@@ -10,7 +11,10 @@ import LumenBoxContract
 /// An installation gone from the phone takes its drafts with it, whatever way it went — signed
 /// out of, forgotten, removed from the Mac, its access removed — and nothing is kept for it
 /// afterwards: an upload that lands late writes nothing for an installation that no longer stands.
+/// A screen shows the side-chat questions straight from here, so two screens of one conversation never
+/// hold two versions; a message draft is the screen's own while it is open.
 @MainActor
+@Observable
 public final class ConversationDrafts {
     public struct Draft: Equatable, Sendable {
         public var text = ""
@@ -41,13 +45,13 @@ public final class ConversationDrafts {
         var count: Int { questions.values.reduce(SidechatDraft(text: recovered).isEmpty ? 0 : 1) { $0 + $1.count } }
     }
 
-    private var kept: [Place: Draft] = [:]
+    @ObservationIgnored private var kept: [Place: Draft] = [:]
     private var side: [Place: Side] = [:]
     /// Installations that were let go of, and for which nothing is kept until they stand again.
-    private var forgotten: Set<String> = []
+    @ObservationIgnored private var forgotten: Set<String> = []
     /// The installations that stood, as the list last had them: whoever is gone from it at the next
     /// reading is let go of, with drafts or without — a late upload must not make one.
-    private var standing: Set<String>?
+    @ObservationIgnored private var standing: Set<String>?
 
     public init() {}
 

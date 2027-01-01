@@ -114,9 +114,6 @@ struct ConversationScreen: View {
     @Environment(\.signInAgain) private var signInAgain
     let isSidechat: Bool
     @State private var sidechat: SidechatRoute?
-    /// What is shown of them here; every change is kept in `model.drafts`, where it outlives this screen.
-    @State private var sidechatDrafts: [String: SidechatDrafts] = [:]
-    @State private var recoveredQuestion: String?
     @State private var sidechatSupported = false
     @State private var drafting = ""
     @State private var attachments: [Upload] = []
@@ -249,20 +246,19 @@ struct ConversationScreen: View {
         model.installations.first { $0.id == flow.connectionId }
     }
 
+    /// Questions for side chats live in `model.drafts` alone, where they outlive this screen.
     private func sidechatDraft(for id: String) -> Binding<SidechatDrafts> {
         Binding(get: {
-            sidechatDrafts[id] ?? model.drafts.sidechat(installation: flow.connectionId, conversation: flow.conversationId, message: id)
+            model.drafts.sidechat(installation: flow.connectionId, conversation: flow.conversationId, message: id)
         }, set: {
-            sidechatDrafts[id] = $0
             model.drafts.keep($0, installation: flow.connectionId, conversation: flow.conversationId, message: id)
         })
     }
 
     private var recovered: Binding<String> {
         Binding(get: {
-            recoveredQuestion ?? model.drafts.recoveredQuestion(installation: flow.connectionId, conversation: flow.conversationId)
+            model.drafts.recoveredQuestion(installation: flow.connectionId, conversation: flow.conversationId)
         }, set: {
-            recoveredQuestion = $0
             model.drafts.keepRecovered($0, installation: flow.connectionId, conversation: flow.conversationId)
         })
     }
