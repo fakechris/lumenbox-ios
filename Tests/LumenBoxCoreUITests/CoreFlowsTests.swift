@@ -731,6 +731,54 @@ final class CoreFlowsTests: XCTestCase {
         XCTAssertEqual(element("roster.installation", in: app).label, "Acme Studio")
     }
 
+    func testWaitingPhoneSignsInOnceApproved() {
+        let app = launch("join")
+        XCTAssertTrue(element("join.waiting", in: app).waitForExistence(timeout: 10), app.debugDescription)
+        XCTAssertFalse(app.buttons["Close"].exists, "nothing is behind it on a phone with no account")
+        capture("join-waiting")
+        // Nobody touches it: an Admin approves, and the home screen is there.
+        let home = element("roster.installation", in: app)
+        XCTAssertTrue(home.waitForExistence(timeout: 30), app.debugDescription)
+        XCTAssertEqual(home.label, "Acme Studio")
+        capture("join-signed-in")
+    }
+
+    func testWaitThatIsOverSaysSo() {
+        let app = launch("join-over", chinese: true)
+        XCTAssertTrue(element("join.waiting", in: app).waitForExistence(timeout: 10), app.debugDescription)
+        capture("join-waiting-zh")
+        XCTAssertTrue(element("join.over", in: app).waitForExistence(timeout: 30), app.debugDescription)
+        capture("join-over-zh")
+        app.buttons["取消"].tap()
+        XCTAssertTrue(app.buttons["first.scan"].waitForExistence(timeout: 10))
+    }
+
+    func testWaitBesideAnotherAccount() {
+        // Still waiting: a row under Accounts, and its page from there; giving it up takes the row away.
+        let app = launch("join-beside")
+        app.tabBars.buttons["Me"].tap()
+        let row = element("me.joining", in: app)
+        XCTAssertTrue(row.waitForExistence(timeout: 10), app.debugDescription)
+        capture("join-row")
+        row.tap()
+        XCTAssertTrue(app.buttons["join.stop"].waitForExistence(timeout: 10))
+        app.buttons["join.stop"].tap()
+        XCTAssertTrue(row.waitForNonExistence(timeout: 10))
+        app.terminate()
+
+        // Approved meanwhile: asked before the account in use is left.
+        let approved = launch("join-approved")
+        let asks = approved.alerts["You can use Acme Studio now"]
+        XCTAssertTrue(asks.waitForExistence(timeout: 20), approved.debugDescription)
+        XCTAssertEqual(element("roster.installation", in: approved).label, "Studio Fixture")
+        capture("join-approved")
+        asks.buttons["Switch to it"].tap()
+        XCTAssertTrue(
+            element("roster.installation", in: approved).wait(for: \.label, toEqual: "Acme Studio", timeout: 15),
+            approved.debugDescription
+        )
+    }
+
     func testPersonalMacConfirmationNamesTheMac() {
         let app = launch("scan-mac", chinese: true)
         XCTAssertTrue(app.buttons["roster.scan"].waitForExistence(timeout: 10))
@@ -1268,7 +1316,7 @@ final class CoreFlowsTests: XCTestCase {
 
     /// No server answers here, so leaving an account says that it could not be told to stop waking this phone.
     private func closePushWarning(in app: XCUIApplication) {
-        let warning = app.alerts["Push removal could not be confirmed"]
+        let warning = app.alerts["Notifications may still arrive"]
         XCTAssertTrue(warning.waitForExistence(timeout: 15), app.debugDescription)
         warning.buttons["OK"].tap()
         XCTAssertTrue(warning.waitForNonExistence(timeout: 5))

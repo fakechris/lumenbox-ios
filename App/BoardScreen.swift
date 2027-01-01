@@ -1041,7 +1041,7 @@ struct HistoryRow: View {
         return switch change.byKind {
         case .known(.person): String(localized: "Someone")
         case .known(.agent): String(localized: "An agent")
-        case .known(.system), .other: String(localized: "The installation")
+        case .known(.system), .other: String(localized: "LumenBox")
         }
     }
 

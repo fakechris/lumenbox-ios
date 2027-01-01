@@ -57,8 +57,8 @@
     },
     "pref_redact_detail" : {
       "localizations" : {
-        "en" : { "stringUnit" : { "state" : "translated", "value" : "Show only the connection name and a generic message." } },
-        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "锁屏仅显示安装名称与通用提示。" } }
+        "en" : { "stringUnit" : { "state" : "translated", "value" : "Show only the account's name and a generic message." } },
+        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "锁屏只显示账号名称和一句通用提示。" } }
       }
     },
     "pref_saved" : {
@@ -99,14 +99,14 @@
     },
     "push_cleanup_message" : {
       "localizations" : {
-        "en" : { "stringUnit" : { "state" : "translated", "value" : "The server could not confirm push removal. If this connection is removed, stale wakes may still arrive; removed connections show only a generic fallback." } },
-        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "服务器未能确认推送注销。如果移除此安装，残留的唤醒通知仍可能到达；已移除的安装只会显示通用提示。" } }
+        "en" : { "stringUnit" : { "state" : "translated", "value" : "LumenBox could not be reached to turn them off on this phone. If one still arrives, it shows nothing from the account." } },
+        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "没能联系上 LumenBox 来关掉这台手机的通知。如果还有通知到达，也不会显示这个账号的任何内容。" } }
       }
     },
     "push_cleanup_title" : {
       "localizations" : {
-        "en" : { "stringUnit" : { "state" : "translated", "value" : "Push removal could not be confirmed" } },
-        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "无法确认推送已注销" } }
+        "en" : { "stringUnit" : { "state" : "translated", "value" : "Notifications may still arrive" } },
+        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "可能还会收到通知" } }
       }
     },
     "push_fixture_description" : {

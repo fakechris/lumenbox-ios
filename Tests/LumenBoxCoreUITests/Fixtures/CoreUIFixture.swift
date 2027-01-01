@@ -45,10 +45,14 @@ enum CoreUIFixture {
         if mode != "switch-restored", FileManager.default.fileExists(atPath: directory.path) {
             try FileManager.default.removeItem(at: directory)
         }
-        let model = try AppModel(
-            container: directory,
-            keychain: SystemKeychainStore(servicePrefix: "com.lumenopen.lumenbox.core-ui-fixture")
-        )
+        let keychain = SystemKeychainStore(servicePrefix: "com.lumenopen.lumenbox.core-ui-fixture")
+        let waits = JoinWaitStore(keychain: keychain)
+        if mode.hasPrefix("join") {
+            waits.save(JoinWait(origin: CoreUISignInServer.origin, name: "Acme Studio", message: "", token: mode, seconds: 2))
+        } else if let left = waits.load() {
+            waits.clear(left)
+        }
+        let model = try AppModel(container: directory, keychain: keychain)
         if mode == "switch" {
             try model.store.addConnection(.init(
                 id: "personal-mac", connId: "home", kind: .personalMac,
@@ -64,13 +68,13 @@ enum CoreUIFixture {
                 id: "org-team", connId: "team", kind: .organisation,
                 displayName: "Team", serverOriginOrRelayURL: "https://team.invalid"
             ))
-        } else if mode != "sign-in", mode != "switch-restored" {
+        } else if !["sign-in", "switch-restored", "join", "join-over"].contains(mode) {
             try model.store.addConnection(connection)
         }
         for row in model.store.topLevelNeedsYouProjection() {
             model.coreUITransports[row.installationId] = CoreUITransport()
         }
-        if mode == "scan" {
+        if mode == "scan" || mode.hasPrefix("join") {
             model.coreUISignIn = CoreUISignInServer()
             model.coreUITransports[OrganisationInstallation.identity(of: CoreUISignInServer.origin)] = CoreUITransport()
         }
@@ -114,6 +118,7 @@ enum CoreUIFixture {
 struct CoreUISignInServer: APITransport {
     static let origin = URL(string: "https://studio.example.test")!
     private static let installation = #"{"mode":"organisation","id":"studio","name":"Acme Studio"}"#
+    private static let opened = Date.now
 
     func send(_ request: TransportRequest) async throws -> TransportResponse {
         let body = request.body.map { String(decoding: $0, as: UTF8.self) } ?? ""
@@ -127,7 +132,12 @@ struct CoreUISignInServer: APITransport {
         case ("POST", "/api/v1/auth/pair/describe"):
             let seconds = body.contains("short") ? 8 : 110
             return answer(#"{"status":"ready","installation":\#(Self.installation),"account":{"name":"Lin Xia"},"expiresInSeconds":\#(seconds),"expiresAt":"2027-01-01T00:02:00Z"}"#)
-        case ("POST", "/api/v1/auth/pair"):
+        // Lets the person in, or turns them down, a few seconds after the app opened.
+        case ("POST", "/api/v1/auth/join/check") where body.contains("join-beside") || (!body.contains("join-approved") && Date.now.timeIntervalSince(Self.opened) < 9):
+            return answer(#"{"status":"asked_to_join","message":"Asked.","wait":{"token":"w","checkAgainInSeconds":2}}"#)
+        case ("POST", "/api/v1/auth/join/check") where body.contains("join-over"):
+            return TransportResponse(statusCode: 400, headers: [:], body: Data(#"{"code":"join-wait-over","error":"Over.","requestId":"r"}"#.utf8))
+        case ("POST", "/api/v1/auth/pair"), ("POST", "/api/v1/auth/join/check"):
             return answer(#"{"status":"authenticated","tokens":{"deviceId":"studio-device","tokenType":"Bearer","accessToken":"fixture-access","expiresInSeconds":900,"accessTokenExpiresAt":"2099-01-01T00:00:00Z","refreshToken":"fixture-refresh","refreshTokenExpiresAt":"2099-01-31T00:00:00Z","scopes":["chat:read"]},"me":{"id":"p_lin","name":"Lin Xia","role":"driver","credential":{"id":"c","kind":"device","label":"iPhone","scopes":["chat:read"],"createdAt":"2027-01-01T00:00:00Z","expiresAt":"2099-01-01T00:00:00Z"}}}"#)
         default:
             return TransportResponse(statusCode: 404, headers: [:], body: Data(#"{"code":"api-not-found","error":"Not found.","requestId":"r"}"#.utf8))

@@ -57,13 +57,16 @@ struct OrganisationSignInFlowTests {
     private func makeFlow(
         world: World,
         webAuth: ScriptedWebAuth,
-        transport: ((URL) -> any APITransport)? = nil
+        transport: ((URL) -> any APITransport)? = nil,
+        resuming: JoinWait? = nil
     ) -> OrganisationSignInFlow {
         OrganisationSignInFlow(
             transport: transport ?? { _ in world.server },
             webAuth: webAuth,
             deviceName: "Dee's iPhone",
             stepUp: nil,
+            waits: JoinWaitStore(keychain: world.keychain),
+            resuming: resuming,
             makeSession: { server in
                 DeviceSession(
                     connectionId: OrganisationInstallation.identity(of: server.origin),
@@ -169,6 +172,110 @@ struct OrganisationSignInFlowTests {
         #expect(installation.connId == connectionId)
     }
 
+    /// Signed in through DingTalk, and asked to join: the phone waits.
+    private func waiting(in world: World) async -> OrganisationSignInFlow {
+        world.server.signInStatus = "asked_to_join"
+        world.server.offersWait = true
+        world.server.installationName = "Acme"
+        let flow = makeFlow(world: world, webAuth: agreeingBrowser(world))
+        flow.address = "org.example.test"
+        await flow.submitAddress()
+        await flow.signIn(through: World.dingtalk)
+        return flow
+    }
+
+    private static let waitPath = "/api/v1/auth/join/check"
+
+    @Test("The waiting page signs in by itself once an Admin lets the person in")
+    func waitsForAdmins() async throws {
+        let world = try World.make()
+        defer { world.cleanup() }
+        let fixture = JourneyFixture(world.root)
+        let flow = await waiting(in: world)
+        flow.journeys = fixture.store
+        #expect(flow.wait?.name == "Acme")
+        #expect(flow.phase == .askedToJoin(message: "Your request is with the Admins."))
+
+        await flow.checkWithAdmins()
+        #expect(flow.phase == .askedToJoin(message: "Your request is with the Admins."), "still with them")
+        let page = Task { await flow.waitForAdmins() }
+        world.server.signInStatus = "authenticated"
+        await page.value
+        #expect(flow.signedInTo == OrganisationInstallation.identity(of: URL(string: FakeOrganisationServer.origin)!))
+        #expect(world.store.topLevelNeedsYouProjection().count == 1)
+        #expect(flow.wait == nil)
+        #expect(JoinWaitStore(keychain: world.keychain).load() == nil, "nothing is asked with again")
+        #expect(fixture.next?.result == .success)
+        let asked = world.server.calls("POST", Self.waitPath)
+        #expect(asked.count >= 2)
+        #expect(Set(asked.map { $0.headers["Idempotency-Key"] }).count == asked.count, "each question under its own key")
+        #expect(asked.allSatisfy { $0.headers["Authorization"] == nil })
+    }
+
+    @Test("A wait outlives the app, and goes on where it was")
+    func waitsOverALaunch() async throws {
+        let world = try World.make()
+        defer { world.cleanup() }
+        _ = await waiting(in: world)
+
+        let kept = try #require(JoinWaitStore(keychain: world.keychain).load())
+        #expect(kept.name == "Acme")
+        #expect(kept.installationId == OrganisationInstallation.identity(of: URL(string: FakeOrganisationServer.origin)!))
+        let later = makeFlow(world: world, webAuth: agreeingBrowser(world), resuming: kept)
+        #expect(later.phase == .askedToJoin(message: "Your request is with the Admins."))
+        world.server.signInStatus = "authenticated"
+        await later.checkWithAdmins()
+        #expect(later.signedInTo == kept.installationId)
+        #expect(JoinWaitStore(keychain: world.keychain).load() == nil)
+    }
+
+    @Test("Turned down, or given up: the wait is over, and the person may sign in again")
+    func waitOver() async throws {
+        let world = try World.make()
+        defer { world.cleanup() }
+        let flow = await waiting(in: world)
+        world.server.requestDismissed = true
+        await flow.waitForAdmins()
+        #expect(flow.phase == .failed(.joinWaitOver))
+        #expect(flow.wait == nil)
+        #expect(JoinWaitStore(keychain: world.keychain).load() == nil)
+        flow.retry()
+        #expect(flow.phase == .chooseProvider)
+
+        world.server.requestDismissed = false
+        await flow.signIn(through: World.dingtalk)
+        #expect(flow.wait != nil, "asked again")
+        flow.stopWaiting()
+        #expect(flow.phase == .address(problem: nil))
+        #expect(JoinWaitStore(keychain: world.keychain).load() == nil)
+        let asked = world.server.calls("POST", Self.waitPath).count
+        await flow.checkWithAdmins()
+        #expect(world.server.calls("POST", Self.waitPath).count == asked, "nothing is asked any more")
+    }
+
+    @Test("No answer ends no wait: the question goes again under the same key, and the person is told it is being tried")
+    func waitsOffTheNetwork() async throws {
+        let world = try World.make()
+        defer { world.cleanup() }
+        let flow = await waiting(in: world)
+        world.server.lostJoinChecks = 1
+        await flow.checkWithAdmins()
+        #expect(flow.waitsUnreached)
+        // A page of someone else's in between is no word of the server's.
+        world.server.joinCheckStatus = 404
+        await flow.checkWithAdmins()
+        world.server.joinCheckStatus = 503
+        await flow.checkWithAdmins()
+        #expect(flow.phase == .askedToJoin(message: "Your request is with the Admins."))
+        #expect(flow.waitsUnreached)
+        world.server.joinCheckStatus = nil
+        await flow.checkWithAdmins()
+        #expect(!flow.waitsUnreached)
+        let keys = world.server.calls("POST", Self.waitPath).map { $0.headers["Idempotency-Key"] }
+        #expect(keys.count == 4 && Set(keys).count == 1, "one question, asked until it was answered")
+        #expect(flow.wait != nil)
+    }
+
     @Test("A person not let in yet gets the waiting page, and nothing is kept")
     func askedToJoinPage() async throws {
         let world = try World.make()
@@ -186,6 +293,9 @@ struct OrganisationSignInFlowTests {
         #expect(flow.phase == .askedToJoin(message: "Your request is with the Admins."))
         #expect(browser.openings.count == 1)
         #expect(world.store.topLevelNeedsYouProjection().isEmpty)
+        #expect(flow.wait == nil, "a server from before the wait gives nothing to ask with")
+        await flow.waitForAdmins()
+        #expect(world.server.calls("POST", Self.waitPath).isEmpty)
         let waiting = try #require(fixture.next)
         #expect(waiting.event == .login)
         #expect(waiting.result == .auth)

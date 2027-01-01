@@ -61,6 +61,15 @@ final class FakeOrganisationServer: APITransport, @unchecked Sendable {
     /// `authenticated`, or `asked_to_join` for a person the organisation has not let in yet.
     var signInStatus = "authenticated"
     var askedToJoinMessage = "Your request is with the Admins."
+    /// API 1.37: `asked_to_join` carries a wait, and `POST /auth/join/check` takes it. Off is a server from before.
+    var offersWait = false
+    /// The request is no longer waiting: every wait for it is over.
+    var requestDismissed = false
+    /// How many questions about a wait get no answer, as on a phone off the network.
+    var lostJoinChecks = 0
+    /// What stands between the phone and the server answers instead, when set.
+    var joinCheckStatus: Int?
+    private var waitSpent = false
     var accessTokenLifetime: TimeInterval = 15 * 60
     var refreshTokenLifetime: TimeInterval = 30 * 24 * 3600
     /// The server's overlap window on a just-rotated token (`docs/110 §4.4`).
@@ -142,6 +151,8 @@ final class FakeOrganisationServer: APITransport, @unchecked Sendable {
             return startOAuth(request)
         case ("POST", "/api/v1/auth/oauth/exchange"):
             return exchange(request)
+        case ("POST", "/api/v1/auth/join/check") where offersWait:
+            return try checkJoin(request)
         case ("POST", "/api/v1/auth/pair"):
             return pair(request)
         case ("POST", "/api/v1/auth/pair/describe") where describesCodes:
@@ -343,10 +354,30 @@ final class FakeOrganisationServer: APITransport, @unchecked Sendable {
             registeredStepUpKey = (keyId, publicKey)
         }
         guard signInStatus == "authenticated" else {
-            return ok(["status": "asked_to_join", "message": askedToJoinMessage])
+            return ok(
+                ["status": "asked_to_join", "message": askedToJoinMessage]
+                    .merging(offersWait ? ["wait": ["token": "lbxw_wait", "checkAgainInSeconds": 1]] : [:]) { old, _ in old } as [String: Any]
+            )
         }
         let pair = issuePair()
         return ok(["status": "authenticated", "tokens": pair.pairJSON, "me": meJSON])
+    }
+
+    /// The server's rule: asked again while the request waits, a sign-in once when the person is let in.
+    private func checkJoin(_ request: TransportRequest) throws -> TransportResponse {
+        if lostJoinChecks > 0 {
+            lostJoinChecks -= 1
+            throw URLError(.notConnectedToInternet)
+        }
+        if let joinCheckStatus {
+            return TransportResponse(statusCode: joinCheckStatus, headers: ["content-type": "text/html"], body: Data("<html>".utf8))
+        }
+        let body = request.body.flatMap(jsonObject) ?? [:]
+        guard body["waitToken"] as? String == "lbxw_wait", !waitSpent, !requestDismissed else {
+            return refused(400, code: "join-wait-over")
+        }
+        if signInStatus == "authenticated" { waitSpent = true }
+        return signIn(body)
     }
 
     // MARK: - Tokens

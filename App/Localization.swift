@@ -89,19 +89,19 @@ extension PersonalMacFlow.Problem {
     var message: LocalizedStringKey {
         switch self {
         case .notAPairingCode:
-            "That is not a Mac's pairing QR code. Show it on the Mac and try again."
+            "That isn't a code from your Mac. Show the code on the Mac and try again."
         case .leakedInQuery:
-            "That link carries its pairing secret where it does not belong. Use the Mac's QR code."
+            "This link can't be used. Scan the code on the Mac instead."
         case .expiredCode:
-            "This pairing code is over. The Mac shows a new one."
+            "This code has expired. Scan the one showing on the Mac now."
         case .alreadyPaired:
-            "This Mac is already paired. Choose it in Conversations."
+            "This Mac is already connected. Choose it in Conversations."
         case .macRefused:
-            "The Mac refused this code: it was used, or its two minutes are over. Show a new QR code."
+            "This code no longer works. Show a new one on the Mac."
         case .couldNotReach:
-            "The Mac could not be reached. Check that it is awake, on its network or that its relay is set up."
+            "The Mac could not be reached. Check that it is awake and on the same Wi-Fi as this phone."
         case .unexpected:
-            "The pairing could not be finished. Try again."
+            "Could not connect. Try again."
         }
     }
 }
@@ -110,7 +110,7 @@ extension OrganisationSignInFlow.AddressProblem {
     var message: LocalizedStringKey {
         switch self {
         case .notAnAddress:
-            "Enter the organisation's server address, like box.example.com."
+            "Enter your organisation's address, like box.example.com."
         }
     }
 }
@@ -119,14 +119,14 @@ extension OrganisationSignInFlow.Problem {
     /// A sentence for the person. A refusal's own message is the server's, in the person's language.
     var message: Text {
         switch self {
-        case .notAnOrganisation(let mode):
-            Text(L10n.format("This server is a personal installation (\"%@\"), not an organisation's. Pair with its Mac by scanning the Mac's QR code.", mode))
+        case .notAnOrganisation:
+            Text("This is someone's personal LumenBox, not an organisation. To connect to a Mac, scan the code it shows.")
         case .noSignInChannel:
-            Text("This organisation has no sign-in channel set up for phones yet. Ask its Admins.")
+            Text("This organisation hasn't turned on sign-in for phones yet. Ask its admins.")
         case .accessRemoved:
             Text("This device no longer has access to the organisation.")
         case .pairingCodeForAnotherServer:
-            Text("This pairing code is for another organisation's server.")
+            Text("This code is for another organisation.")
         case .refused(let code, let message):
             if message.isEmpty {
                 Text(L10n.format("The organisation refused the sign-in (%@).", code))
@@ -134,7 +134,9 @@ extension OrganisationSignInFlow.Problem {
                 Text(verbatim: message)
             }
         case .couldNotReach:
-            Text("The organisation's server could not be reached. Check the address and the connection.")
+            Text("The organisation could not be reached. Check the address and your connection.")
+        case .joinWaitOver:
+            Text("Sign in again. If you were approved you go straight in, and if not your request is sent again.")
         case .unexpected:
             Text("The sign-in could not be finished. Try again.")
         }
@@ -150,11 +152,11 @@ extension DeviceSessionError {
         case .accessRemoved:
             String(localized: "This device no longer has access to the organisation.")
         case .pairingOfferForAnotherServer:
-            String(localized: "This pairing code is for another organisation's server.")
+            String(localized: "This code is for another organisation.")
         case .refused(let code, let message), .temporarilyUnavailable(_, let code, let message):
             message.isEmpty ? L10n.format("The organisation refused the request (%@).", code) : message
         case .unexpectedResponse:
-            String(localized: "The organisation's server answered in a way this app does not understand. Update the app.")
+            String(localized: "The organisation answered in a way this app does not understand. Update the app.")
         }
     }
 }
@@ -275,7 +277,7 @@ extension ReadOnlyDesktopAgentsFlow.Problem {
         case .accessRemoved:
             Text("This device no longer has access to the organisation.")
         case .notSignedIn:
-            Text("Sign in again to load desktops from this installation.")
+            Text("Sign in again to see the desktops here.")
         case .disconnected:
             Text("The Mac is not connected right now. Wait for it to reconnect, then try again.")
         case .refused(let code, let message):
@@ -368,7 +370,7 @@ extension DesktopClipboardCopy {
             copyButton: String(localized: "Copy from desktop"),
             working: String(localized: "Using the desktop clipboard…"),
             needsDriveRole: String(localized: "Using the desktop clipboard takes a driver or an Admin."),
-            needsScope: String(localized: "This sign-in does not include the desktop clipboard. Ask your admin to update the server, then sign in or pair again."),
+            needsScope: String(localized: "This sign-in does not include the desktop clipboard. Ask your admin to update LumenBox, then sign in again."),
             outcome: { outcome in
                 switch outcome {
                 case .pasted:
@@ -386,7 +388,7 @@ extension DesktopClipboardCopy {
                 case .emptyClipboard:
                     String(localized: "The phone's clipboard is empty. Copy text first.")
                 case .scopeNeeded:
-                    String(localized: "This sign-in does not include the desktop clipboard. Ask your admin to update the server, then sign in or pair again.")
+                    String(localized: "This sign-in does not include the desktop clipboard. Ask your admin to update LumenBox, then sign in again.")
                 case .driveRoleRequired:
                     String(localized: "Using the desktop clipboard takes a driver or an Admin.")
                 case .desktopUnavailable:

@@ -505,7 +505,7 @@ struct NeedsYouScreen: View {
     private var asleep: some View {
         ForEach(sources.filter(\.readOnly)) { _ in
             Section {
-                Text("What was waiting when the Mac was last seen, from this phone's own encrypted copy.")
+                Text("What was waiting when the Mac was last seen, as saved on this phone.")
                     .font(.footnote)
                     .foregroundStyle(.secondary)
             }

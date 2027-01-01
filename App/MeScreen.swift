@@ -20,6 +20,8 @@ struct MeScreen: View {
     let signIn: () -> Void
     /// Sign-in to an organisation already on this phone whose sign-in ran out: opened with its address.
     let signInAgain: (String) -> Void
+    /// The sign-in that waits for an Admin, opened from its row.
+    let openWait: (OrganisationSignInFlow) -> Void
 
     @Environment(AppModel.self) private var model
     @Environment(AppLock.self) private var appLock
@@ -153,6 +155,7 @@ struct MeScreen: View {
                         }
                     }
             }
+            if let joining = model.joining, joining.signedInTo == nil { waiting(joining) }
         } header: {
             Text("Accounts")
         } footer: {
@@ -168,6 +171,20 @@ struct MeScreen: View {
         } footer: {
             Text("Scan to add an organisation or a personal Mac.")
         }
+    }
+
+    /// An account asked for and not approved yet, with the way to its page.
+    private func waiting(_ joining: OrganisationSignInFlow) -> some View {
+        Button { openWait(joining) } label: {
+            VStack(alignment: .leading, spacing: 3) {
+                Text(joining.wait?.name ?? joining.address)
+                    .foregroundStyle(.primary)
+                Text(joining.wait == nil ? "This wait is over" : "Waiting for an admin to approve")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+        }
+        .accessibilityIdentifier("me.joining")
     }
 
     /// An installation as the list shows it (`docs/95 §4`, `docs/110 §0.2`): its name, how it is
@@ -300,7 +317,7 @@ struct MeScreen: View {
         } header: {
             Text("Notifications")
         } footer: {
-            Text("The switch is every installation at once. Under it each keeps its own level, quiet hours and what the lock screen shows.")
+            Text("The switch is every account at once. Under it each keeps its own level, quiet hours and what the lock screen shows.")
         }
     }
 
@@ -442,7 +459,7 @@ struct MeScreen: View {
         } footer: {
             // Where the lock asks again is said plainly: a coming back from the background, not
             // Control Center over the app (`MainTabsView`).
-            Text("The app is covered when it is opened and each time it comes back from the background, until the device is unlocked. Control Center pulled down over the app covers it only while it is down. Credentials are kept in the system keychain, one space per installation, and the access token only in memory. What is cached here is encrypted under a key of its own for each installation. An organisation is reached over HTTPS; a personal Mac over a Noise-encrypted session, on its network or through the relay, which no one in between can read. High-risk approvals are signed with a key that never leaves the Secure Enclave.")
+            Text("The app is covered when it is opened and each time it comes back from the background, until the device is unlocked. Control Center pulled down over the app covers it only while it is down. Your sign-ins are kept in the system keychain, apart for each account, and what is stored on this phone is encrypted. Connections to your organisations and your Mac are encrypted too, and no one in between can read them. High-risk approvals are signed with a key that never leaves this phone.")
         }
     }
 
@@ -578,8 +595,8 @@ private struct StandingLine: View {
 private enum StandingCopy {
     static func sentence(_ standing: InstallationStanding, macName: String) -> String {
         switch standing {
-        case .connected(.ownNetwork): String(localized: "Connection: Direct")
-        case .connected(.relay): String(localized: "Connection: Relay")
+        case .connected(.ownNetwork): String(localized: "Connection: Same Wi-Fi")
+        case .connected(.relay): String(localized: "Connection: Away from your Wi-Fi")
         case .connected(.server): String(localized: "Connected")
         case .reconnecting: String(localized: "Not connected · Reconnecting…")
         case .asleep: L10n.format("Not connected · %@ is asleep", macName)

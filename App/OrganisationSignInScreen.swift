@@ -6,6 +6,8 @@ import SwiftUI
 /// the system's sign-in browser, and what came back. Everything it shows is `flow.phase`.
 struct OrganisationSignInScreen: View {
     @Bindable var flow: OrganisationSignInFlow
+    /// There is something behind this page to go back to while a wait goes on.
+    var closes = true
     let cancel: () -> Void
     /// Signed in: whoever presented this takes it away, and the app is at the organisation.
     let onSignedIn: () -> Void
@@ -23,11 +25,18 @@ struct OrganisationSignInScreen: View {
                 ProgressView {
                     switch method {
                     case .oauth(let provider): Text(L10n.format("Signing in with %@…", provider.displayName))
-                    case .pairingCode: Text("Signing in with the pairing code…")
+                    case .pairingCode: Text("Signing in with the code…")
                     }
                 }
             case .askedToJoin(let message):
-                AskedToJoinView(message: message, tryAgain: flow.tryAgain, back: flow.backToAddress)
+                if let wait = flow.wait {
+                    JoinWaitView(flow: flow, wait: wait) {
+                        flow.stopWaiting()
+                        cancel()
+                    }
+                } else {
+                    AskedToJoinView(message: message, tryAgain: flow.tryAgain, back: flow.backToAddress)
+                }
             case .signedIn:
                 ProgressView()
             case .failed(let problem):
@@ -38,7 +47,12 @@ struct OrganisationSignInScreen: View {
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
             ToolbarItem(placement: .cancellationAction) {
-                Button("Cancel", action: cancel)
+                // Closing the page does not end a wait.
+                if flow.wait == nil {
+                    Button("Cancel", action: cancel)
+                } else if closes {
+                    Button("Close", action: cancel)
+                }
             }
         }
         .onChange(of: flow.phase) { _, phase in
@@ -59,7 +73,7 @@ struct OrganisationSignInScreen: View {
                     .submitLabel(.go)
                     .onSubmit { Task { await flow.submitAddress() } }
             } header: {
-                Text("Organisation's server")
+                Text("Organisation's address")
             } footer: {
                 Text(problem?.message ?? "The address your organisation gave you.")
             }
@@ -106,8 +120,37 @@ struct OrganisationSignInScreen: View {
     }
 }
 
-/// `asked_to_join` (`docs/110 §4.1`): the person asked to join, an Admin has to let them in, and
-/// nothing was kept on the phone.
+/// The person asked to join, and this page goes on by itself once an Admin approves: it asks the
+/// server while it is open and in front, and at once when the app is opened again.
+struct JoinWaitView: View {
+    let flow: OrganisationSignInFlow
+    let wait: JoinWait
+    let stop: () -> Void
+
+    @Environment(\.scenePhase) private var scenePhase
+
+    var body: some View {
+        ContentUnavailableView {
+            Label("Waiting for an admin to approve", systemImage: "person.crop.circle.badge.clock")
+                .accessibilityIdentifier("join.waiting")
+        } description: {
+            Text(L10n.format("Your request to join %@ was sent. You'll be signed in here once it's approved, even if you close the app and come back.", wait.name))
+            if flow.waitsUnreached {
+                Text("Can't reach the organisation right now. Trying again…")
+                    .accessibilityIdentifier("join.unreached")
+            }
+        } actions: {
+            Button("Stop waiting", action: stop)
+                .accessibilityIdentifier("join.stop")
+        }
+        .task(id: scenePhase == .active) {
+            if scenePhase == .active { await flow.waitForAdmins() }
+        }
+    }
+}
+
+/// `asked_to_join` (`docs/110 §4.1`) from a server that gives nothing to wait with: an Admin has to
+/// let the person in, and then they sign in again.
 struct AskedToJoinView: View {
     let message: String
     let tryAgain: () -> Void
@@ -133,11 +176,16 @@ struct FailureView: View {
 
     var body: some View {
         ContentUnavailableView {
-            Label("Could not sign in", systemImage: "exclamationmark.bubble")
+            if problem == .joinWaitOver {
+                Label("This wait is over", systemImage: "clock.badge.exclamationmark")
+                    .accessibilityIdentifier("join.over")
+            } else {
+                Label("Could not sign in", systemImage: "exclamationmark.bubble")
+            }
         } description: {
             problem.message
         } actions: {
-            Button("Try again", action: retry)
+            Button(problem == .joinWaitOver ? "Sign in again" : "Try again", action: retry)
                 .buttonStyle(.borderedProminent)
             Button("Change the address", action: back)
         }

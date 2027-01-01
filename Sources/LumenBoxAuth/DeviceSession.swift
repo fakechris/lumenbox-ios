@@ -257,6 +257,19 @@ public actor DeviceSession {
         )
     }
 
+    /// `POST /api/v1/auth/join/check`: whether an Admin let the person in since. If so the sign-in is
+    /// finished as any other; if not it is `asked_to_join` again. A question whose answer was lost is
+    /// asked again with the same `key` and answered the same.
+    public func checkJoin(
+        token: String, key: String, deviceName: String, stepUp: StepUpKeyRegistration?
+    ) async throws -> DeviceSignIn {
+        try await exchange(
+            "/api/v1/auth/join/check",
+            JoinCheckRequest(waitToken: token, deviceName: deviceName, stepUp: stepUp),
+            idempotencyKey: key
+        )
+    }
+
     // MARK: - Tokens
 
     /// A working access token, refreshing first when the one held is about to stop.
@@ -473,10 +486,12 @@ public actor DeviceSession {
         }
     }
 
-    private func exchange<Body: Encodable>(_ path: String, _ body: Body) async throws -> DeviceSignIn {
+    private func exchange<Body: Encodable>(
+        _ path: String, _ body: Body, idempotencyKey: String? = nil
+    ) async throws -> DeviceSignIn {
         try ensureLive()
         let startingInstallation = try store.currentConnection(byId: connectionId)
-        let response = try await post(path, body)
+        let response = try await post(path, body, idempotencyKey: idempotencyKey)
         let signIn = try decode(DeviceSignIn.self, from: response)
         try ensureLive()
         if let authenticated = signIn.authenticated {
@@ -615,13 +630,16 @@ public actor DeviceSession {
         return response
     }
 
-    private func post<Body: Encodable>(_ path: String, _ body: Body) async throws -> TransportResponse {
+    private func post<Body: Encodable>(
+        _ path: String, _ body: Body, idempotencyKey: String? = nil
+    ) async throws -> TransportResponse {
         try await send(
             TransportRequest(
                 method: "POST",
                 path: path,
                 headers: ["content-type": "application/json", "accept": "application/json"],
-                body: JSONEncoder().encode(body)
+                body: JSONEncoder().encode(body),
+                idempotencyKey: idempotencyKey
             )
         )
     }

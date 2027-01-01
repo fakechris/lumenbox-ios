@@ -458,7 +458,7 @@ private struct ScanConfirmView: View {
             DisclosureGroup("Connection details") {
                 VStack(alignment: .leading, spacing: 6) {
                     Text(L10n.format("Through %@", relay))
-                    Text("Public key fingerprint (SHA-256)")
+                    Text("Security code")
                         .foregroundStyle(.secondary)
                     Text(fingerprint)
                         .monospaced()

@@ -79,8 +79,8 @@ struct MeTabTests {
         let chinese = try Self.catalog()
         let me = try Self.source("MeScreen.swift")
         let sentences = [
-            "Connection: Direct",
-            "Connection: Relay",
+            "Connection: Same Wi-Fi",
+            "Connection: Away from your Wi-Fi",
             "Connected",
             "Not connected",
             "Not connected · Reconnecting…",
@@ -92,10 +92,10 @@ struct MeTabTests {
             #expect(chinese[sentence]?.isEmpty == false, "\(sentence) is in the catalog, in Chinese")
             #expect(me.contains("\"\(sentence)\""), "\(sentence) is said")
         }
-        let network = try #require(chinese["Connection: Direct"])
-        #expect(network == "连接方式：直连")
-        let relay = try #require(chinese["Connection: Relay"])
-        #expect(relay == "连接方式：中继")
+        let network = try #require(chinese["Connection: Same Wi-Fi"])
+        #expect(network == "连接方式：同一 Wi-Fi")
+        let relay = try #require(chinese["Connection: Away from your Wi-Fi"])
+        #expect(relay == "连接方式：不在同一 Wi-Fi")
         let expired = try #require(chinese["Your sign-in has expired. Sign in again."])
         #expect(expired.contains("重新登录"), "it says what to do")
         let away = try #require(chinese["The server cannot be reached. Check the network."])
@@ -247,7 +247,7 @@ struct MeTabTests {
         #expect(!screen.contains("case .neverWoken:"))
         let chinese = try Self.catalog()
         #expect(chinese["No push for this installation has reached this phone."] == nil)
-        let said = try #require(chinese["No wake of this installation is kept: this phone keeps thirty days, five hundred at most. Whether one came before that, this app cannot say."])
+        let said = try #require(chinese["No notification for this account is on record: this phone keeps thirty days, five hundred at most. Whether one came before that, this app cannot say."])
         #expect(said.contains("只保留最近三十天"))
         #expect(!chinese.values.contains { $0.contains("还没有到达过") })
     }

@@ -93,7 +93,7 @@ struct InstallationScreen: View {
         case .online(let path):
             Label {
                 LabeledContent("Connected") {
-                    Text(path == .direct ? "on its network" : "through the relay")
+                    Text(path == .direct ? "on the same Wi-Fi" : "away from its Wi-Fi")
                 }
             } icon: {
                 Image(systemName: "checkmark.circle")
@@ -102,12 +102,12 @@ struct InstallationScreen: View {
             if flow.displayName != nil {
                 Label("Not connected", systemImage: "wifi.slash")
             } else {
-                Label(problem?.message ?? "Not paired", systemImage: "questionmark.circle")
+                Label(problem?.message ?? "Not connected", systemImage: "questionmark.circle")
             }
         case .confirming:
-            Label("Not paired", systemImage: "questionmark.circle")
+            Label("Not connected", systemImage: "questionmark.circle")
         case .pairing:
-            Label("Pairing…", systemImage: "person.crop.rectangle.badge.plus")
+            Label("Connecting…", systemImage: "person.crop.rectangle.badge.plus")
         }
     }
 
@@ -187,7 +187,7 @@ struct MyDevicesScreen: View {
             Button("Cancel", role: .cancel) { revoking = nil }
         } message: {
             Text(revoking?.current == true
-                ? "This is this device. It signs out here and this installation's data is deleted."
+                ? "This is the device you're using. It signs out, and this account's data is deleted from it."
                 : "The device has to sign in again to see anything.")
         }
     }

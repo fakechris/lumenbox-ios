@@ -273,7 +273,7 @@ public struct DesktopClipboardCopy: Sendable {
         copyButton: "Copy from desktop",
         working: "Using the desktop clipboard…",
         needsDriveRole: "Using the desktop clipboard takes a driver or an Admin.",
-        needsScope: "This sign-in does not include the desktop clipboard. Ask your admin to update the server, then sign in or pair again.",
+        needsScope: "This sign-in does not include the desktop clipboard. Ask your admin to update LumenBox, then sign in again.",
         outcome: Self.outcome,
         problem: Self.problem
     )

@@ -91,7 +91,7 @@ struct ShareSheetView: View {
     private var anotherInstallation: some View {
         if model.installations.count > 1 {
             Section {
-                Picker("Installation", selection: $model.chosen) {
+                Picker("Account", selection: $model.chosen) {
                     ForEach(model.installations, id: \.id) { installation in
                         Text(installation.displayName).tag(Optional(installation.id))
                     }
