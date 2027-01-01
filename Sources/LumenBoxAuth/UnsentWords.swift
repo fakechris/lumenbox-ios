@@ -8,9 +8,10 @@ public enum UnsentWords {
     public static func count(connectionId: String, store: InstallationStore, drafts: ConversationDrafts) -> Int {
         let written = drafts.count(installation: connectionId)
         guard let offline = try? store.offlineStore(forConnectionId: connectionId) else { return written }
-        // A message waiting to be sent is kept twice, under one id: in the queue, and with its files' names.
+        // A message waiting to be sent is in the queue, and one refused for good is only kept. One that is
+        // kept, not refused and not in the queue was sent, and is let go of when its conversation opens.
         let messages = Set((try? offline.pendingOutboundActions().map(\.clientMessageId)) ?? [])
-            .union(KeptMessages.all(in: offline).map(\.id))
+            .union(KeptMessages.all(in: offline).filter { $0.message.refusal != nil }.map(\.id))
         let shares = ((try? ShareQueue(store: offline).pending()) ?? []).filter { $0.sentAt == nil }
         return written + messages.count + shares.count
     }

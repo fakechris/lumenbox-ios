@@ -123,9 +123,11 @@ final class CoreFlowsTests: XCTestCase {
         XCTAssertTrue(app.alerts["Disconnect Office Mac?"].waitForExistence(timeout: 5))
         capture("disconnect-mac")
         app.alerts.buttons["Disconnect"].tap()
-        // It is gone, its page with it, and the next account is the one shown.
-        XCTAssertTrue(home.waitForExistence(timeout: 10), app.debugDescription)
-        XCTAssertTrue(home.wait(for: \.isSelected, toEqual: true, timeout: 5))
+        // It is gone, its page with it, and the first of those left is the one shown.
+        let first = element("me.account.core-ui-fixture", in: app)
+        XCTAssertTrue(first.waitForExistence(timeout: 10), app.debugDescription)
+        XCTAssertTrue(first.wait(for: \.isSelected, toEqual: true, timeout: 5))
+        XCTAssertFalse(home.isSelected)
         app.tabBars.buttons.firstMatch.tap()
         menu.tap()
         XCTAssertTrue(app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "Home Mac")).firstMatch.waitForExistence(timeout: 5))
@@ -180,8 +182,8 @@ final class CoreFlowsTests: XCTestCase {
         capture("sign-out-unsent")
         alert.buttons["Sign out"].tap()
         XCTAssertTrue(alert.waitForNonExistence(timeout: 5))
-        // The next account is the one shown, on the same page, and what leaves it is named after it.
-        let next = element("me.account.personal-mac", in: app)
+        // The first of those left is the one shown, on the same page.
+        let next = element("me.account.org-team", in: app)
         for _ in 0..<8 where !(next.exists && next.isHittable) { app.swipeDown() }
         XCTAssertTrue(next.wait(for: \.isSelected, toEqual: true, timeout: 15), app.debugDescription)
         XCTAssertFalse(element("me.account.core-ui-fixture", in: app).exists)

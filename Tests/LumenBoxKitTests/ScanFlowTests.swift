@@ -481,9 +481,10 @@ struct ScanFlowTests {
             with: (Data("offer_other:".utf8) + Data(repeating: 9, count: 32)).base64URLEncodedString()
         )
         let flow = scan(mac), reached = Gate(), release = Gate()
+        defer { release.open() }
         if asked { await mac.host.holdNextPairing(reached: reached, release: release) }
         flow.open(other)
-        if asked { await reached.wait() }
+        if asked { try await waitUntil { reached.isOpen } }
         flow.open(mac.link)
         release.open()
         try await waitUntil { self.confirmation(flow) != nil }

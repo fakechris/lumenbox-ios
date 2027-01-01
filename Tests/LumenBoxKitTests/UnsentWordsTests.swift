@@ -57,6 +57,8 @@ struct UnsentWordsTests {
         #expect(count(world) == 2, "a waiting message and its files' names are one")
         try KeptMessages.keep(message("Refused", refused: true), clientMessageId: "m-2", in: offline)
         #expect(count(world) == 3)
+        try KeptMessages.keep(message("Sent, and the app closed before letting go of it"), clientMessageId: "m-3", in: offline)
+        #expect(count(world) == 3)
 
         let shares = ShareQueue(store: offline)
         for (id, sent) in [("s-1", nil), ("s-2", Date())] as [(String, Date?)] {
