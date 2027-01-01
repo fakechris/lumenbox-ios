@@ -11,13 +11,10 @@ struct InstallationScreen: View {
     let pushDelegate: PushNotificationDelegate
     @Environment(AppModel.self) private var model
     @Environment(\.dismiss) private var dismiss
-    @State private var confirmingForget = false
-    @State private var confirmingSignOut = false
+    @State private var leaving: InstallationConnection?
 
     private var isPersonalMac: Bool { installation.kind == .personalMac }
     private var flow: PersonalMacFlow { model.personal(installation.id) }
-    /// The Mac's name as it is shown, when it is paired; the app's words otherwise.
-    private var macName: String { flow.displayName ?? String(localized: "Personal Mac") }
 
     var body: some View {
         List {
@@ -48,20 +45,10 @@ struct InstallationScreen: View {
                 }
             }
             Section {
-                if isPersonalMac {
-                    Button("Forget this Mac", role: .destructive) {
-                        confirmingForget = true
-                    }
-                } else {
-                    Button("Sign out", role: .destructive) {
-                        confirmingSignOut = true
-                    }
-                    .accessibilityIdentifier("installation.sign-out")
+                Button(LeavingCopy.button(installation), role: .destructive) {
+                    leaving = installation
                 }
-            } footer: {
-                Text(isPersonalMac
-                    ? "The Mac stays as it is; this phone pairs again to reach it."
-                    : "Signing out removes this installation and its data from this phone.")
+                .accessibilityIdentifier("installation.sign-out")
             }
         }
         .navigationTitle(installation.displayName)
@@ -72,37 +59,10 @@ struct InstallationScreen: View {
             // `401 access-removed`, the device removed, signed out, the Mac forgotten: back out.
             if !installations.contains(where: { $0.id == installation.id }) { dismiss() }
         }
-        // Asked first here as it is in 我: signing out deletes what this phone holds.
-        .alert(
-            L10n.format("Sign out of %@?", installation.displayName),
-            isPresented: $confirmingSignOut
-        ) {
-            Button("Sign out", role: .destructive) {
-                Task {
-                    await pushDelegate.prepareForRemoval(installation)
-                    model.signOut(installation)
-                }
-            }
-            Button("Cancel", role: .cancel) {}
-        } message: {
-            Text(RemovalCopy.message(for: installation))
-        }
-        // Names the Mac, and says what goes (`INV-2666`).
-        .confirmationDialog(
-            L10n.format("Forget %@?", macName),
-            isPresented: Binding(get: { confirmingForget }, set: { if !$0 { confirmingForget = false } }),
-            titleVisibility: .visible
-        ) {
-            Button("Forget", role: .destructive) {
-                Task {
-                    await pushDelegate.prepareForRemoval(installation)
-                    await model.forgetPersonalMac(installation)
-                }
-            }
-            Button("Cancel", role: .cancel) { confirmingForget = false }
-        } message: {
-            Text(RemovalCopy.personalMac(named: macName))
-        }
+        // Asked first here as it is in 我: leaving deletes what this phone holds.
+        // The page closes with the yes: once the account is gone, a warning that its server could not
+        // be told may stand over the page and hold it open.
+        .asksToLeave($leaving, pushDelegate: pushDelegate) { dismiss() }
     }
 
     /// The personal Mac's banner (`docs/110 §3.3`): asleep since it was last seen, reaching it

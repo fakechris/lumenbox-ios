@@ -469,10 +469,10 @@ struct ScanFlowTests {
         #expect(mac.world.store.connection(byId: "personal-mac") == nil)
     }
 
-    /// `steps` is how far the first code gets before the second is read: not begun, being read, or
-    /// with the Mac being asked about it.
-    @Test("A second Mac's code read on the heels of the first is the one that stands", arguments: 0...6)
-    func twoCodesAtOnce(steps: Int) async throws {
+    /// `asked` is how far the first code got before the second is read: not begun, or with the Mac
+    /// being asked about it, whose answer then comes after the second was read.
+    @Test("A second Mac's code read on the heels of the first is the one that stands", arguments: [false, true])
+    func twoCodesAtOnce(asked: Bool) async throws {
         let mac = try await macWorld()
         defer { Task { await self.tearDown(mac) } }
         await mac.host.describeCodes(seconds: 90)
@@ -480,10 +480,13 @@ struct ScanFlowTests {
             of: mac.secret.base64URLEncodedString(),
             with: (Data("offer_other:".utf8) + Data(repeating: 9, count: 32)).base64URLEncodedString()
         )
-        let flow = scan(mac)
+        let flow = scan(mac), reached = Gate(), release = Gate()
+        defer { release.open() }
+        if asked { await mac.host.holdNextPairing(reached: reached, release: release) }
         flow.open(other)
-        for _ in 0..<steps { await Task.yield() }
+        if asked { try await waitUntil { reached.isOpen } }
         flow.open(mac.link)
+        release.open()
         try await waitUntil { self.confirmation(flow) != nil }
         await flow.confirm()
         #expect(flow.phase == .arrived(.personalMac))

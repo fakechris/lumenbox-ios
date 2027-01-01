@@ -5,10 +5,11 @@ import LumenBoxStorage
 import SwiftUI
 import UserNotifications
 
-/// The 我 tab (`INV-2697`, `INV-2701`), in seven parts: the installations on this phone
-/// (`docs/95 §4`, `docs/110 §0.2`) with how each stands; their notifications, and why a banner may
+/// The 我 tab (`INV-2697`, `INV-2701`), in seven parts: the accounts on this phone — the
+/// installations it reaches (`docs/95 §4`, `docs/110 §0.2`), a tap on one shows it — with how each
+/// stands; their notifications, and why a banner may
 /// not have arrived; what troubleshooting keeps, and the diagnostics bundle; appearance; the app's
-/// own lock; the devices; and leaving an installation. Only what can be done on a phone is here —
+/// own lock; the devices; and leaving the account shown. Only what can be done on a phone is here —
 /// the Mac's settings keep the rest for a keyboard and a second window. What waits in an
 /// installation, its conversations and its work are the other tabs' own.
 struct MeScreen: View {
@@ -24,7 +25,9 @@ struct MeScreen: View {
     @Environment(AppLock.self) private var appLock
     @Environment(\.openURL) private var openURL
     @State private var pushPreferencesFor: InstallationConnection?
-    @State private var removing: InstallationConnection?
+    /// The account asked to be left, and the one whose own page is open.
+    @State private var leaving: InstallationConnection?
+    @State private var opened: InstallationConnection?
     /// Organisation status from the last refresh. Personal status comes directly from the flow.
     @State private var standings: [String: InstallationStanding] = [:]
     @State private var standingsRefresh = 0
@@ -73,7 +76,9 @@ struct MeScreen: View {
         .navigationTitle("Me")
         .navigationBarTitleDisplayMode(.inline)
         .task { await refresh() }
-        .onChange(of: model.installations) { _, _ in
+        .onChange(of: model.installations) { _, installations in
+            // The page of an account that went goes with it.
+            if let page = opened, !installations.contains(where: { $0.id == page.id }) { opened = nil }
             Task { await refresh() }
         }
         // A level changed on an installation's own page does not touch `installations`: the one
@@ -99,24 +104,10 @@ struct MeScreen: View {
         } message: {
             Text("Set a screen lock in the system's settings, then turn this on.")
         }
-        // What goes, named, by what the installation is (`INV-2666`): a Mac is forgotten here and
-        // stays as it is; an organisation is signed out of.
-        .alert(
-            removing.map { L10n.format("Remove %@?", $0.displayName) } ?? "",
-            isPresented: Binding(get: { removing != nil }, set: { if !$0 { removing = nil } })
-        ) {
-            Button("Remove", role: .destructive) {
-                if let installation = removing {
-                    Task {
-                        await pushDelegate.prepareForRemoval(installation)
-                        model.signOut(installation)
-                    }
-                }
-            }
-            Button("Cancel", role: .cancel) { removing = nil }
-        } message: {
-            Text(removing.map(RemovalCopy.message(for:)) ?? "")
+        .navigationDestination(item: $opened) { installation in
+            InstallationScreen(installation: installation, pushDelegate: pushDelegate)
         }
+        .asksToLeave($leaving, pushDelegate: pushDelegate)
     }
 
     /// How each organisation's server answers, and whether any installation is told to wake this
@@ -147,39 +138,25 @@ struct MeScreen: View {
     private var installations: some View {
         Section {
             ForEach(model.installations) { installation in
-                NavigationLink {
-                    InstallationScreen(installation: installation, pushDelegate: pushDelegate)
-                } label: {
-                    if model.currentInstallation?.id == installation.id {
-                        Image(systemName: "checkmark.circle.fill")
-                            .foregroundStyle(.tint)
-                            .accessibilityLabel("Current connection")
+                row(installation)
+                    .swipeActions(edge: .leading, allowsFullSwipe: false) {
+                        Button {
+                            pushPreferencesFor = installation
+                        } label: {
+                            Label(String(localized: "pref_title", table: "PushPreferences"), systemImage: "bell.badge")
+                        }
+                        .tint(.blue)
                     }
-                    row(installation)
-                }
-                .swipeActions(edge: .leading, allowsFullSwipe: false) {
-                    Button {
-                        pushPreferencesFor = installation
-                    } label: {
-                        Label(String(localized: "pref_title", table: "PushPreferences"), systemImage: "bell.badge")
+                    .swipeActions(edge: .trailing, allowsFullSwipe: false) {
+                        Button(LeavingCopy.action(installation.kind), role: .destructive) {
+                            leaving = installation
+                        }
                     }
-                    .tint(.blue)
-                }
-                .swipeActions(edge: .trailing, allowsFullSwipe: false) {
-                    Button(role: .destructive) {
-                        removing = installation
-                    } label: {
-                        Label("Remove", systemImage: "trash")
-                    }
-                }
-            }
-            .onDelete { offsets in
-                removing = offsets.first.map { model.installations[$0] }
             }
         } header: {
-            Text("Installations")
+            Text("Accounts")
         } footer: {
-            Text("The number is what waits on you there; swipe left to remove an installation.")
+            Text("Tap an account to switch to it. The number is what waits on you there.")
         }
         Section {
             Button(action: scan) {
@@ -195,17 +172,38 @@ struct MeScreen: View {
 
     /// An installation as the list shows it (`docs/95 §4`, `docs/110 §0.2`): its name, how it is
     /// reached, how it stands in one sentence that says what to do about it (`StandingLine`), and
-    /// only the number of what waits there — never what.
+    /// only the number of what waits there — never what. A tap on it shows it in every tab; its own
+    /// page is behind the button at its end.
     private func row(_ installation: InstallationConnection) -> some View {
-        HStack(alignment: .top, spacing: 10) {
+        let current = model.currentInstallation?.id == installation.id
+        return HStack(alignment: .top, spacing: 10) {
             VStack(alignment: .leading, spacing: 3) {
-                Text(installation.displayName)
-                Text(reached(installation))
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                if installation.kind == .organisation {
-                    signedInAs(installation)
+                Button {
+                    model.selectInstallation(installation.id)
+                } label: {
+                    HStack(alignment: .top, spacing: 8) {
+                        VStack(alignment: .leading, spacing: 3) {
+                            Text(installation.displayName)
+                            Text(reached(installation))
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                            if installation.kind == .organisation {
+                                signedInAs(installation)
+                            }
+                        }
+                        Spacer(minLength: 0)
+                        if current {
+                            Image(systemName: "checkmark")
+                                .fontWeight(.semibold)
+                                .foregroundStyle(.tint)
+                                .accessibilityHidden(true)
+                        }
+                    }
+                    .contentShape(Rectangle())
                 }
+                .buttonStyle(.plain)
+                .accessibilityAddTraits(current ? .isSelected : [])
+                .accessibilityIdentifier("me.account." + installation.id)
                 if let standing = standing(for: installation) {
                     StandingLine(
                         standing: standing,
@@ -230,6 +228,16 @@ struct MeScreen: View {
                     .background(.fill.tertiary, in: Capsule())
                     .accessibilityLabel(L10n.format("%lld waiting", installation.needsYouCount))
             }
+            Button {
+                opened = installation
+            } label: {
+                Image(systemName: "info.circle")
+                    .frame(minWidth: 32, minHeight: 32)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.borderless)
+            .accessibilityLabel(L10n.format("About %@", installation.displayName))
+            .accessibilityIdentifier("me.account.about." + installation.id)
         }
         .task(id: installation.id) {
             if installation.kind == .organisation {
@@ -451,22 +459,57 @@ struct MeScreen: View {
 
     // MARK: - Account
 
+    /// Leaving the account every tab shows. Another is switched to first, or left from its own row.
+    @ViewBuilder
     private var account: some View {
-        Section {
-            ForEach(model.installations) { installation in
+        if let current = model.currentInstallation {
+            Section {
                 Button(role: .destructive) {
-                    removing = installation
+                    leaving = current
                 } label: {
-                    LabeledContent(installation.displayName) {
-                        Text(installation.kind == .personalMac ? "Forget" : "Sign out")
-                    }
+                    Text(LeavingCopy.button(current))
+                        .frame(maxWidth: .infinity)
+                }
+                .accessibilityIdentifier("me.sign-out")
+            }
+        }
+    }
+}
+
+/// Asks once before an account is left, and leaves it: in 我, and on the account's own page.
+private struct LeavingQuestion: ViewModifier {
+    @Binding var leaving: InstallationConnection?
+    let pushDelegate: PushNotificationDelegate
+    let confirmed: () -> Void
+    @Environment(AppModel.self) private var model
+
+    func body(content: Content) -> some View {
+        content.alert(
+            leaving.map(LeavingCopy.question) ?? "",
+            isPresented: Binding(get: { leaving != nil }, set: { if !$0 { leaving = nil } }),
+            presenting: leaving
+        ) { installation in
+            Button(LeavingCopy.action(installation.kind), role: .destructive) {
+                confirmed()
+                Task {
+                    await pushDelegate.prepareForRemoval(installation)
+                    model.signOut(installation)
                 }
             }
-        } header: {
-            Text("Account")
-        } footer: {
-            Text("A personal Mac is forgotten on this phone and stays as it is. An organisation is signed out of, and nothing is removed from the server.")
+            Button("Cancel", role: .cancel) {}
+        } message: { installation in
+            Text(LeavingCopy.message(for: installation, unsent: model.unsentWords(of: installation)))
         }
+    }
+}
+
+extension View {
+    /// The question before leaving an account, while one is asked to be left (`LeavingQuestion`);
+    /// `confirmed` is told of the yes, before anything is taken away.
+    func asksToLeave(
+        _ leaving: Binding<InstallationConnection?>, pushDelegate: PushNotificationDelegate, confirmed: @escaping () -> Void = {}
+    ) -> some View {
+        modifier(LeavingQuestion(leaving: leaving, pushDelegate: pushDelegate, confirmed: confirmed))
     }
 }
 

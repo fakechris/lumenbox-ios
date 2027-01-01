@@ -19,23 +19,34 @@ enum L10n {
     }
 }
 
-/// What is deleted when an installation is removed from this phone (`INV-2666`): the installation
-/// by name, and what of it this phone holds — the credential, and the encrypted copy. By what the
-/// installation is: a Mac is forgotten here and stays as it is; an organisation is signed out of,
-/// and nothing of it is removed from the server.
-enum RemovalCopy {
-    static func personalMac(named name: String) -> String {
-        L10n.format("This phone forgets %@. Its pairing, credential and the encrypted copy of its conversations, inbox, work and board kept on this phone are deleted. The Mac itself stays as it is.", name)
+/// Leaving an account on this phone, said the same wherever it is asked for (`INV-2666`): an
+/// organisation is signed out of, a Mac is disconnected. The account is named in the question, and what
+/// goes with it is said under it: what this phone kept, and the words written here that were not sent.
+enum LeavingCopy {
+    /// The button that asks, where the account is named beside it, and the one that answers.
+    static func action(_ kind: InstallationConnection.Kind) -> String {
+        kind == .personalMac ? String(localized: "Disconnect") : String(localized: "Sign out")
     }
 
-    static func organisation(named name: String) -> String {
-        L10n.format("This device signs out of %@. Its credential and the encrypted copy of its conversations, inbox, work and board kept on this phone are deleted. Nothing is removed from the server.", name)
-    }
-
-    static func message(for installation: InstallationConnection) -> String {
+    /// The question; the button at the foot of the page says it too, without asking.
+    static func question(_ installation: InstallationConnection) -> String {
         installation.kind == .personalMac
-            ? personalMac(named: installation.displayName)
-            : organisation(named: installation.displayName)
+            ? L10n.format("Disconnect %@?", installation.displayName)
+            : L10n.format("Sign out of %@?", installation.displayName)
+    }
+
+    static func button(_ installation: InstallationConnection) -> String {
+        installation.kind == .personalMac
+            ? L10n.format("Disconnect %@", installation.displayName)
+            : L10n.format("Sign out of %@", installation.displayName)
+    }
+
+    static func message(for installation: InstallationConnection, unsent: Int) -> String {
+        let goes = installation.kind == .personalMac
+            ? String(localized: "This phone no longer reaches it, and what it kept here is deleted. The Mac itself stays as it is.")
+            : String(localized: "This phone no longer gets its messages, and what it kept here is deleted. Nothing in the organisation changes.")
+        guard unsent > 0 else { return goes }
+        return goes + "\n\n" + L10n.format("Unsent messages and drafts you will lose: %lld", unsent)
     }
 }
 

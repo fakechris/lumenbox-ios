@@ -177,34 +177,32 @@ struct LocalizationTests {
         #expect(!copy[start.upperBound..<end.lowerBound].contains("%@"), "no name is put into these sentences")
     }
 
-    @Test("The small fixes say what they mean in both languages: what removing deletes, the upload limits by kind, a stale sign-in (INV-2666)")
+    @Test("The small fixes say what they mean in both languages: what leaving deletes, the upload limits by kind, a stale sign-in (INV-2666)")
     func smallFixes() throws {
         let catalog = try Self.catalog()
         let sources = try Self.sources()
         let app = try #require(sources.first { $0.file == "LumenBoxApp.swift" }?.code)
-        // The list of installations, with what removing one says, is the 我 tab's (`INV-2697`).
+        // The list of accounts, with the question before one is left, is the 我 tab's (`INV-2697`).
         let me = try #require(sources.first { $0.file == "MeScreen.swift" }?.code)
+        let page = try #require(sources.first { $0.file == "MyDevicesScreen.swift" }?.code)
         let copy = try #require(sources.first { $0.file == "Localization.swift" }?.code)
         let screen = try #require(sources.first { $0.file == "ConversationScreen.swift" }?.code)
 
-        // Both confirmations name the installation, and say what goes: the credential, and the
-        // encrypted copy this phone keeps. Both reach their screens: the list's dialog by what
-        // the installation is, and the Mac's page by name.
-        let removals = try Self.matches("\"(This (?:device signs out of|phone forgets) %@\\.[^\"]*)\"", in: copy)
-        #expect(removals.count == 2, "\(removals)")
-        for sentence in removals {
-            #expect(sentence.contains("%@"), "\(sentence)")
-            #expect(sentence.contains("credential") && sentence.contains("encrypted copy"), "\(sentence)")
-            let chinese = try #require(catalog.chinese[sentence], "not in the catalog: \(sentence)")
-            #expect(chinese.contains("%@"), "\(chinese)")
-            #expect(chinese.contains("凭据") && chinese.contains("加密"), "\(chinese)")
+        // One question for both kinds and both places: the account named, what this phone kept said to
+        // go, and what stays said to stay; with words not sent, how many.
+        for (question, word) in [("Sign out of %@?", "退出登录"), ("Disconnect %@?", "断开")] {
+            let chinese = try #require(catalog.chinese[question], "not in the catalog: \(question)")
+            #expect(chinese.contains(word) && chinese.contains("%@"), "\(chinese)")
         }
-        #expect(catalog.chinese["Forget %@?"]?.contains("%@") == true, "the dialog's title names the Mac")
-        #expect(copy.contains("static func message(for installation: InstallationConnection) -> String"), "the list's dialog chooses by what the installation is")
-        #expect(me.contains("Text(removing.map(RemovalCopy.message(for:)) ?? \"\")"), "and says it that way")
-        #expect(removals[0].contains("phone forgets") && removals[1].contains("device signs out"), "a Mac's says the Mac stays; an organisation's that nothing is removed from the server")
-        #expect(catalog.chinese[removals[0]]?.contains("保持不变") == true)
-        #expect(catalog.chinese[removals[1]]?.contains("服务器上的内容不受影响") == true)
+        let goes = try Self.matches("\"(This phone no longer [^\"]*)\"", in: copy)
+        #expect(goes.count == 2, "\(goes)")
+        for sentence in goes {
+            #expect(sentence.contains("what it kept here is deleted"), "\(sentence)")
+            #expect(catalog.chinese[sentence]?.contains("会删除") == true && catalog.chinese[sentence]?.contains("不受影响") == true, "\(sentence)")
+        }
+        #expect(catalog.chinese["Unsent messages and drafts you will lose: %lld"]?.contains("%lld") == true)
+        #expect(me.contains("LeavingCopy.message(for: installation, unsent: model.unsentWords(of: installation))"))
+        #expect(me.contains(".asksToLeave($leaving, pushDelegate: pushDelegate)") && page.contains(".asksToLeave($leaving, pushDelegate: pushDelegate)"), "asked the same way in both places")
 
         // A callback is the sign-in's own only while the sign-in waits for its browser.
         #expect(!copy.contains("waitsForCallback") && app.contains("signInSheet?.flow.phase.waitsForCallback == true"), "by the flow's phase, not by a sheet's being open")

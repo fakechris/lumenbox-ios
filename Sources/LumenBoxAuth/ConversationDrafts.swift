@@ -42,6 +42,11 @@ public final class ConversationDrafts {
 
     public var count: Int { kept.count }
 
+    /// How many conversations of one installation have a draft.
+    public func count(installation: String) -> Int {
+        kept.keys.filter { $0.installation == installation }.count
+    }
+
     /// What is kept for a conversation of an installation: nothing, when nothing is — or when the
     /// installation was let go of.
     public func draft(installation: String, conversation: String) -> Draft {
