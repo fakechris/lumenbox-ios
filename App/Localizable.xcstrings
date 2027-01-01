@@ -9806,7 +9806,7 @@
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "加入%@的申请已经发出。批准后这里会自动登录；先关掉 App，回来时也一样。"
+            "value": "加入「%@」的申请已经发出。批准后这里会自动登录；先关掉 App，回来时也一样。"
           }
         }
       }
@@ -9861,7 +9861,7 @@
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "可以使用%@了"
+            "value": "可以使用「%@」了"
           }
         }
       }
