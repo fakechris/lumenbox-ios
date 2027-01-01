@@ -151,7 +151,9 @@ struct ConversationDraftsTests {
 
         back.current.text = "  "
         drafts.keep(back, installation: "org-acme", conversation: "c-1", message: "m-1")
-        #expect(drafts.count == 1, "only whitespace is nothing")
+        #expect(drafts.count == 1, "only whitespace is nothing to lose")
+        #expect(drafts.sidechat(installation: "org-acme", conversation: "c-1", message: "m-1").current.text == "  ",
+                "and the field still shows what was typed")
 
         _ = drafts.keepOnly(["org-acme"])
         #expect(drafts.keepOnly([]) == 1)

@@ -95,7 +95,10 @@ public final class ConversationDrafts {
     }
 
     public func keep(_ questions: SidechatDrafts, installation: String, conversation: String, message: String) {
-        change(installation: installation, conversation: conversation) { $0.questions[message] = questions.count == 0 ? nil : questions }
+        change(installation: installation, conversation: conversation) {
+            // A space typed first is no question yet, and the field that shows it still needs it back.
+            $0.questions[message] = questions.current.text.isEmpty && questions.count == 0 ? nil : questions
+        }
     }
 
     /// A side-chat question whose message is gone, waiting for the person to choose another.
@@ -112,7 +115,7 @@ public final class ConversationDrafts {
         let place = Place(installation: installation, conversation: conversation)
         var now = side[place] ?? Side()
         make(&now)
-        side[place] = now.count == 0 ? nil : now
+        side[place] = now.questions.isEmpty && now.recovered.isEmpty ? nil : now
     }
 
     /// Lets go of every conversation's draft of an installation — for when it is signed out of or
