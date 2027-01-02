@@ -94,6 +94,8 @@ public final class OrganisationSignInFlow {
         case couldNotReach
         /// The wait for an Admin is over, and the person was not let in by it.
         case joinWaitOver
+        /// An Admin turned the request to join down.
+        case joinDeclined
         case unexpected
     }
 
@@ -339,7 +341,12 @@ public final class OrganisationSignInFlow {
             }
             unansweredKey = nil
             endWait(wait)
-            phase = .failed(.joinWaitOver)
+            // Turned down is told apart from a wait that ended (client API 1.38); the server decides which it was.
+            if case DeviceSessionError.refused(code: "join-declined", _) = error {
+                phase = .failed(.joinDeclined)
+            } else {
+                phase = .failed(.joinWaitOver)
+            }
         }
     }
 

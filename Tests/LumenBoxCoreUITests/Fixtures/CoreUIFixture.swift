@@ -68,7 +68,7 @@ enum CoreUIFixture {
                 id: "org-team", connId: "team", kind: .organisation,
                 displayName: "Team", serverOriginOrRelayURL: "https://team.invalid"
             ))
-        } else if !["sign-in", "switch-restored", "join", "join-over"].contains(mode) {
+        } else if !["sign-in", "switch-restored", "join", "join-over", "join-declined"].contains(mode) {
             try model.store.addConnection(connection)
         }
         for row in model.store.topLevelNeedsYouProjection() {
@@ -137,6 +137,8 @@ struct CoreUISignInServer: APITransport {
             return answer(#"{"status":"asked_to_join","message":"Asked.","wait":{"token":"w","checkAgainInSeconds":2}}"#)
         case ("POST", "/api/v1/auth/join/check") where body.contains("join-over"):
             return TransportResponse(statusCode: 400, headers: [:], body: Data(#"{"code":"join-wait-over","error":"Over.","requestId":"r"}"#.utf8))
+        case ("POST", "/api/v1/auth/join/check") where body.contains("join-declined"):
+            return TransportResponse(statusCode: 400, headers: [:], body: Data(#"{"code":"join-declined","error":"Declined.","requestId":"r"}"#.utf8))
         case ("POST", "/api/v1/auth/pair"), ("POST", "/api/v1/auth/join/check"):
             return answer(#"{"status":"authenticated","tokens":{"deviceId":"studio-device","tokenType":"Bearer","accessToken":"fixture-access","expiresInSeconds":900,"accessTokenExpiresAt":"2099-01-01T00:00:00Z","refreshToken":"fixture-refresh","refreshTokenExpiresAt":"2099-01-31T00:00:00Z","scopes":["chat:read"]},"me":{"id":"p_lin","name":"Lin Xia","role":"driver","credential":{"id":"c","kind":"device","label":"iPhone","scopes":["chat:read"],"createdAt":"2027-01-01T00:00:00Z","expiresAt":"2099-01-01T00:00:00Z"}}}"#)
         default:
