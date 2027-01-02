@@ -869,6 +869,7 @@ final class AppModel {
             stepUp: stepUp,
             waits: joinWaits,
             resuming: resuming,
+            installed: { try store.currentConnection(byId: $0) },
             makeSession: { server in
                 self.session(for: OrganisationInstallation.connection(for: server))
             }

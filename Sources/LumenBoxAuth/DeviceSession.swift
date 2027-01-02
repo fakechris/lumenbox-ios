@@ -261,12 +261,13 @@ public actor DeviceSession {
     /// finished as any other; if not it is `asked_to_join` again. A question whose answer was lost is
     /// asked again with the same `key` and answered the same.
     public func checkJoin(
-        token: String, key: String, deviceName: String, stepUp: StepUpKeyRegistration?
+        token: String, key: String, deviceName: String, stepUp: StepUpKeyRegistration?,
+        since starting: InstallationConnection?
     ) async throws -> DeviceSignIn {
         try await exchange(
             "/api/v1/auth/join/check",
             JoinCheckRequest(waitToken: token, deviceName: deviceName, stepUp: stepUp),
-            idempotencyKey: key
+            idempotencyKey: key, since: .some(starting)
         )
     }
 
@@ -487,10 +488,10 @@ public actor DeviceSession {
     }
 
     private func exchange<Body: Encodable>(
-        _ path: String, _ body: Body, idempotencyKey: String? = nil
+        _ path: String, _ body: Body, idempotencyKey: String? = nil, since starting: InstallationConnection?? = .none
     ) async throws -> DeviceSignIn {
         try ensureLive()
-        let startingInstallation = try store.currentConnection(byId: connectionId)
+        let startingInstallation: InstallationConnection? = try starting ?? store.currentConnection(byId: connectionId)
         let response = try await post(path, body, idempotencyKey: idempotencyKey)
         let signIn = try decode(DeviceSignIn.self, from: response)
         try ensureLive()
@@ -499,6 +500,7 @@ public actor DeviceSession {
         if let authenticated = signIn.authenticated {
             let sessionLock = try await CrossProcessFileLock.lock(at: lockFileURL)
             defer { sessionLock.unlock() }
+            try Task.checkCancellation()
             let currentInstallation = try store.currentConnection(byId: connectionId)
             guard currentInstallation?.installationSessionID == startingInstallation?.installationSessionID,
                   (currentInstallation != nil) == (startingInstallation != nil) else {

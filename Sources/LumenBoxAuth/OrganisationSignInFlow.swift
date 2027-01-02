@@ -114,6 +114,7 @@ public final class OrganisationSignInFlow {
     private let stepUp: StepUpKeyRegistration?
     private let makeSession: (OrganisationServer) -> DeviceSession
     private let waits: JoinWaitStore?
+    private let installed: (String) throws -> InstallationConnection?
     /// The key a question went out with whose answer was not heard.
     @ObservationIgnored private var unansweredKey: String?
     @ObservationIgnored private var question: Task<Void, Never>?
@@ -122,6 +123,7 @@ public final class OrganisationSignInFlow {
     ///   - transport: reaches an organisation's `/api/v1` without a credential.
     ///   - waits: where a wait for an Admin is kept between launches.
     ///   - resuming: a wait kept earlier, to go on with.
+    ///   - installed: an account of this phone as it is now, or nil when it is not on it.
     ///   - makeSession: the device credential of one organisation's installation.
     public init(
         transport: @escaping (URL) -> any APITransport,
@@ -130,6 +132,7 @@ public final class OrganisationSignInFlow {
         stepUp: StepUpKeyRegistration?,
         waits: JoinWaitStore? = nil,
         resuming: JoinWait? = nil,
+        installed: @escaping (String) throws -> InstallationConnection?,
         makeSession: @escaping (OrganisationServer) -> DeviceSession
     ) {
         self.transport = transport
@@ -137,6 +140,7 @@ public final class OrganisationSignInFlow {
         self.deviceName = deviceName
         self.stepUp = stepUp
         self.waits = waits
+        self.installed = installed
         self.makeSession = makeSession
         if let resuming {
             wait = resuming
@@ -300,6 +304,8 @@ public final class OrganisationSignInFlow {
         let key = unansweredKey ?? UUID().uuidString.lowercased()
         unansweredKey = key
         do {
+            // Before the server is looked up: a sign-in made while that takes its time stays, too.
+            let starting = try installed(wait.installationId)
             let server: OrganisationServer
             if let known = self.server {
                 server = known
@@ -309,7 +315,9 @@ public final class OrganisationSignInFlow {
                 self.server = server
             }
             let session = makeSession(server)
-            let signIn = try await session.checkJoin(token: wait.token, key: key, deviceName: deviceName, stepUp: stepUp)
+            let signIn = try await session.checkJoin(
+                token: wait.token, key: key, deviceName: deviceName, stepUp: stepUp, since: starting
+            )
             unansweredKey = nil
             if signIn.authenticated == nil {
                 // Given up meanwhile: nothing of it comes back.

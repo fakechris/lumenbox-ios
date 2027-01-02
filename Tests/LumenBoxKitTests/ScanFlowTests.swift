@@ -29,6 +29,7 @@ struct ScanFlowTests {
             makeSignIn: {
                 OrganisationSignInFlow(
                     transport: { _ in transport ?? world.server }, webAuth: browser, deviceName: "Dee's iPhone", stepUp: nil,
+                    installed: { try world.store.currentConnection(byId: $0) },
                     makeSession: { server in
                         DeviceSession(
                             connectionId: OrganisationInstallation.identity(of: server.origin), transport: world.server,

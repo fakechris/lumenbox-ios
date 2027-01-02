@@ -67,6 +67,7 @@ struct OrganisationSignInFlowTests {
             stepUp: nil,
             waits: JoinWaitStore(keychain: world.keychain),
             resuming: resuming,
+            installed: { try world.store.currentConnection(byId: $0) },
             makeSession: { server in
                 DeviceSession(
                     connectionId: OrganisationInstallation.identity(of: server.origin),
@@ -255,6 +256,63 @@ struct OrganisationSignInFlowTests {
         #expect(JoinWaitStore(keychain: world.keychain).load() == nil)
     }
 
+    /// Reaches the server only once the gate is open.
+    private struct HeldTransport: APITransport {
+        let server: FakeOrganisationServer
+        let gate: ChatGate
+
+        func send(_ request: TransportRequest) async throws -> TransportResponse {
+            await gate.wait()
+            return try await server.send(request)
+        }
+    }
+
+    @Test("Nor when the sign-in was made while a wait kept from before still looked its server up")
+    func lateApprovalAfterALaunch() async throws {
+        let world = try World.make()
+        defer { world.cleanup() }
+        _ = await waiting(in: world)
+        let wait = try #require(JoinWaitStore(keychain: world.keychain).load())
+        world.server.signInStatus = "authenticated"
+        let gate = ChatGate()
+        let held = HeldTransport(server: world.server, gate: gate)
+        let resumed = makeFlow(world: world, webAuth: agreeingBrowser(world), transport: { _ in held }, resuming: wait)
+        let question = Task { await resumed.checkWithAdmins() }
+        try await gate.waitUntilArrived(within: .seconds(10))
+
+        let later = makeFlow(world: world, webAuth: agreeingBrowser(world))
+        later.address = "org.example.test"
+        await later.submitAddress()
+        await later.signIn(through: World.dingtalk)
+        #expect(later.signedInTo == wait.installationId)
+        let kept = try #require(try world.store.readRefreshToken(forConnectionId: wait.installationId))
+
+        await gate.release()
+        await question.value
+        #expect(world.server.calls("POST", Self.waitPath).count == 1, "the old request was approved")
+        #expect(try world.store.readRefreshToken(forConnectionId: wait.installationId) == kept)
+        #expect(resumed.signedInTo == nil)
+    }
+
+    @Test("Given up while an approval waits to be kept: nobody is signed in")
+    func approvalHeldAtTheLock() async throws {
+        let world = try World.make()
+        defer { world.cleanup() }
+        let flow = await waiting(in: world)
+        world.server.signInStatus = "authenticated"
+        let lock = try await CrossProcessFileLock.lock(at: world.lockURL)
+        let question = Task { await flow.checkWithAdmins() }
+        while world.server.calls("POST", Self.waitPath).isEmpty { try await Task.sleep(for: .milliseconds(5)) }
+        // Long enough to have read the answer and to stand at the lock.
+        try await Task.sleep(for: .milliseconds(200))
+
+        flow.stopWaiting()
+        lock.unlock()
+        await question.value
+        #expect(flow.signedInTo == nil)
+        #expect(world.store.topLevelNeedsYouProjection().isEmpty)
+    }
+
     @Test("Given up while an approval is on its way: nobody is signed in")
     func approvalAfterStopping() async throws {
         let world = try World.make()
@@ -422,7 +480,7 @@ struct OrganisationSignInFlowTests {
         let down = UnreachableTransport { throw URLError(.notConnectedToInternet) }
         let flow = OrganisationSignInFlow(
             transport: { _ in down }, webAuth: agreeingBrowser(world), deviceName: "Dee's iPhone", stepUp: nil,
-            makeSession: { _ in world.session() }
+            installed: { _ in nil }, makeSession: { _ in world.session() }
         )
 
         flow.address = "box.example.test"
@@ -431,7 +489,7 @@ struct OrganisationSignInFlowTests {
 
         let cancelled = OrganisationSignInFlow(
             transport: { _ in UnreachableTransport { throw URLError(.cancelled) } }, webAuth: agreeingBrowser(world),
-            deviceName: "Dee's iPhone", stepUp: nil, makeSession: { _ in world.session() }
+            deviceName: "Dee's iPhone", stepUp: nil, installed: { _ in nil }, makeSession: { _ in world.session() }
         )
         cancelled.address = "box.example.test"
         await cancelled.submitAddress()
