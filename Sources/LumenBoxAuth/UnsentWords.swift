@@ -1,7 +1,7 @@
 import LumenBoxStorage
 
-/// What the person wrote for an installation and this phone still holds: drafts, messages waiting to
-/// be sent or refused, answers waiting to be sent, and what the share sheet put in. It goes with the
+/// What the person wrote for an installation and this phone still holds: drafts, questions for
+/// side chats, messages waiting to be sent or refused, answers waiting to be sent, and what the share sheet put in. It goes with the
 /// installation, so leaving one says how many there are. Counted here, as only this phone knows.
 @MainActor
 public enum UnsentWords {
