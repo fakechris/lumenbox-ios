@@ -62,35 +62,6 @@ struct SidechatMenu: ViewModifier {
     }
 }
 
-struct SidechatDraft {
-    var text = ""
-    var attempted: StartSidechat?
-
-    mutating func request(at point: String) -> StartSidechat {
-        let words = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        if let attempted, attempted.sidePoint == point, attempted.text == words { return attempted }
-        let value = StartSidechat(sidePoint: point, text: words)
-        attempted = value
-        return value
-    }
-}
-
-struct SidechatDrafts {
-    var current = SidechatDraft()
-    private(set) var saved: [SidechatDraft] = []
-
-    mutating func recover(_ question: String) {
-        guard !question.isEmpty, current.text != question else { return }
-        if !current.text.isEmpty { saved.insert(current, at: 0) }
-        current = SidechatDraft(text: question)
-    }
-
-    mutating func advance(keepingCurrent: Bool = false) {
-        if keepingCurrent && !current.text.isEmpty { saved.append(current) }
-        current = saved.isEmpty ? SidechatDraft() : saved.removeFirst()
-    }
-}
-
 struct SidechatSheet: View {
     let route: SidechatRoute
     let main: ConversationFlow

@@ -114,8 +114,6 @@ struct ConversationScreen: View {
     @Environment(\.signInAgain) private var signInAgain
     let isSidechat: Bool
     @State private var sidechat: SidechatRoute?
-    @State private var sidechatDrafts: [String: SidechatDrafts] = [:]
-    @State private var recoveredQuestion = ""
     @State private var sidechatSupported = false
     @State private var drafting = ""
     @State private var attachments: [Upload] = []
@@ -248,9 +246,21 @@ struct ConversationScreen: View {
         model.installations.first { $0.id == flow.connectionId }
     }
 
+    /// Questions for side chats live in `model.drafts` alone, where they outlive this screen.
     private func sidechatDraft(for id: String) -> Binding<SidechatDrafts> {
-        Binding(get: { sidechatDrafts[id] ?? SidechatDrafts() },
-                set: { sidechatDrafts[id] = $0 })
+        Binding(get: {
+            model.drafts.sidechat(installation: flow.connectionId, conversation: flow.conversationId, message: id)
+        }, set: {
+            model.drafts.keep($0, installation: flow.connectionId, conversation: flow.conversationId, message: id)
+        })
+    }
+
+    private var recovered: Binding<String> {
+        Binding(get: {
+            model.drafts.recoveredQuestion(installation: flow.connectionId, conversation: flow.conversationId)
+        }, set: {
+            model.drafts.keepRecovered($0, installation: flow.connectionId, conversation: flow.conversationId)
+        })
     }
 
     private var mainChat: Bool {
@@ -384,7 +394,7 @@ struct ConversationScreen: View {
         .sheet(item: $sidechat, onDismiss: { anchor.endPreview(target: nil) }) { route in
             SidechatSheet(route: route, main: flow, list: list,
                           drafts: sidechatDraft(for: route.id),
-                          recoveredQuestion: $recoveredQuestion)
+                          recoveredQuestion: recovered)
         }
         .sheet(isPresented: $exporting) { MessageExportSheet(flow: flow) }
         // Entering a conversation, the tab bar goes: the room is the conversation's (`INV-2698`) —
@@ -664,9 +674,9 @@ struct ConversationScreen: View {
                                                mainId: flow.conversationId) { route in
                             composing = false
                             anchor.beginPreview()
-                            if route.destination == nil, !recoveredQuestion.isEmpty {
-                                sidechatDrafts[route.id, default: SidechatDrafts()].recover(recoveredQuestion)
-                                recoveredQuestion = ""
+                            if route.destination == nil, !recovered.wrappedValue.isEmpty {
+                                sidechatDraft(for: route.id).wrappedValue.recover(recovered.wrappedValue)
+                                recovered.wrappedValue = ""
                             }
                             sidechat = route
                         })

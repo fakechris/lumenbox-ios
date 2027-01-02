@@ -390,6 +390,39 @@ final class CoreFlowsTests: XCTestCase {
         capture("original-on-A")
     }
 
+    /// Left unsent, a side chat's question is still there on the way back, and signing out counts it.
+    func testSidechatQuestionIsCountedAtSignOut() {
+        let app = launch("sidechat")
+        element("roster.agent.studio-agent", in: app).tap()
+        let question = element("sidechat.input", in: app)
+        func open(_ name: String) {
+            let source = app.staticTexts[name]
+            XCTAssertTrue(source.wait(for: \.isHittable, toEqual: true, timeout: 10))
+            source.press(forDuration: 1)
+            element("Start side chat here", in: app).tap()
+            XCTAssertTrue(question.waitForExistence(timeout: 5))
+        }
+        open("Plan A")
+        question.tap()
+        question.typeText("How long?")
+        app.buttons["Back to chat"].tap()
+        XCTAssertTrue(question.waitForNonExistence(timeout: 5))
+        app.navigationBars.buttons.firstMatch.tap()
+        app.tabBars.buttons["Me"].tap()
+        let signOut = element("me.sign-out", in: app)
+        for _ in 0..<8 where !(signOut.exists && signOut.isHittable) { app.swipeUp() }
+        signOut.tap()
+        let alert = app.alerts.firstMatch
+        XCTAssertTrue(alert.waitForExistence(timeout: 5))
+        XCTAssertTrue(alert.staticTexts.containing(NSPredicate(format: "label CONTAINS %@", "you will lose: 1")).firstMatch.exists, app.debugDescription)
+        capture("sign-out-sidechat")
+        alert.buttons["Cancel"].tap()
+        app.tabBars.buttons.firstMatch.tap()
+        element("roster.agent.studio-agent", in: app).tap()
+        open("Plan A")
+        XCTAssertEqual(question.value as? String, "How long?")
+    }
+
     func testSidechatMidHistory() throws {
         let app = launch("sidechat-long")
         element("roster.agent.studio-agent", in: app).tap()
