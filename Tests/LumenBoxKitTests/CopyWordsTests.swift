@@ -50,7 +50,7 @@ struct CopyWordsTests {
         // The word, and every sentence it may be in — each with why it is right.
         let allowed = [
             "成员": [],
-            "批准": ["等你批准", "等待管理员批准"],
+            "批准": ["等你批准", "等待管理员批准", "管理员已批准", "批准后这里会自动登录", "已经批准的话"],
         ]
         for (word, sentences) in allowed {
             let saying = try Self.chinese().filter { $0.words.contains(word) }
@@ -80,7 +80,7 @@ struct CopyWordsTests {
             "Other things to handle": "其他需要处理的",
             "Tasks": "任务",
             "Agent": "智能体",
-            "The installation": "安装",
+            "Account": "账号",
             "pref_needs_you": "仅需要你的",
             "pref_complete": "需要你的 + 任务完成",
         ]

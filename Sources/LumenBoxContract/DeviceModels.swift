@@ -296,12 +296,18 @@ public struct DeviceSignIn: Codable, Sendable, Equatable {
     public let me: Me?
     /// For `asked_to_join`: what to tell the person, in the request's language.
     public let message: String?
+    /// For `asked_to_join`: what this device asks with until an Admin let the person in (client API
+    /// 1.37). Nil from a server that does not offer it.
+    public let wait: JoinWaitOffer?
 
-    public init(status: OpenEnum<Status>, tokens: DeviceTokens? = nil, me: Me? = nil, message: String? = nil) {
+    public init(
+        status: OpenEnum<Status>, tokens: DeviceTokens? = nil, me: Me? = nil, message: String? = nil, wait: JoinWaitOffer? = nil
+    ) {
         self.status = status
         self.tokens = tokens
         self.me = me
         self.message = message
+        self.wait = wait
     }
 
     /// `.authenticated` with both `tokens` and `me`; anything else is not a sign-in this client knows.
@@ -313,6 +319,34 @@ public struct DeviceSignIn: Codable, Sendable, Equatable {
     public var askedToJoin: String? {
         guard status == .known(.askedToJoin) else { return nil }
         return message ?? ""
+    }
+}
+
+/// `JoinWait`: lets a device finish its sign-in once its person is let in, without signing in again.
+public struct JoinWaitOffer: Codable, Sendable, Equatable {
+    public let token: String
+    public let checkAgainInSeconds: Int
+
+    public init(token: String, checkAgainInSeconds: Int) {
+        self.token = token
+        self.checkAgainInSeconds = checkAgainInSeconds
+    }
+}
+
+/// `JoinCheck`, the body of `POST /api/v1/auth/join/check`.
+public struct JoinCheckRequest: Encodable, Sendable, Equatable {
+    public let waitToken: String
+    public let deviceName: String
+    public let platform: String
+    public let stepUpKeyId: String?
+    public let stepUpPublicKey: String?
+
+    public init(waitToken: String, deviceName: String, stepUp: StepUpKeyRegistration?) {
+        self.waitToken = waitToken
+        self.deviceName = String(deviceName.prefix(OAuthExchangeRequest.deviceNameLimit))
+        platform = "ios"
+        stepUpKeyId = stepUp?.stepUpKeyId
+        stepUpPublicKey = stepUp?.stepUpPublicKey
     }
 }
 

@@ -86,10 +86,13 @@ public enum OrganisationSignIn {
     private static func decode<T: Decodable>(_ type: T.Type, from response: TransportResponse) throws -> T {
         guard response.statusCode == 200 else {
             let refusal = try? JSONDecoder().decode(ApiErrorEnvelope.self, from: response.body)
-            throw DeviceSessionError.refused(
-                code: refusal?.code ?? "http-\(response.statusCode)",
-                message: refusal?.error ?? ""
-            )
+            let code = refusal?.code ?? "http-\(response.statusCode)"
+            let message = refusal?.error ?? ""
+            // A server that is busy or in trouble refused nothing: the same question may be answered later.
+            if response.statusCode == 429 || response.statusCode >= 500 {
+                throw DeviceSessionError.temporarilyUnavailable(status: response.statusCode, code: code, message: message)
+            }
+            throw DeviceSessionError.refused(code: code, message: message)
         }
         do {
             return try JSONDecoder().decode(type, from: response.body)

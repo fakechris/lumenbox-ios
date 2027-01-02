@@ -1932,24 +1932,24 @@
         }
       }
     },
-    "Connection: Direct": {
+    "Connected directly": {
       "extractionState": "manual",
       "localizations": {
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "连接方式：直连"
+            "value": "已连接 · 直接连接"
           }
         }
       }
     },
-    "Connection: Relay": {
+    "Connected over the internet": {
       "extractionState": "manual",
       "localizations": {
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "连接方式：中继"
+            "value": "已连接 · 通过互联网"
           }
         }
       }
@@ -2438,13 +2438,13 @@
         }
       }
     },
-    "Enter the organisation's server address, like box.example.com.": {
+    "Enter your organisation's address, like box.example.com.": {
       "extractionState": "manual",
       "localizations": {
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "请输入组织服务器的地址，例如 box.example.com。"
+            "value": "请输入组织地址，例如 box.example.com。"
           }
         }
       }
@@ -3247,24 +3247,24 @@
         }
       }
     },
-    "No token from the push gateway: nothing can wake this phone.": {
+    "This phone isn't registered for notifications yet, so none can reach it.": {
       "extractionState": "manual",
       "localizations": {
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "没有推送网关发的令牌：什么都叫不醒这台手机。"
+            "value": "这台手机还没有登记接收通知，所以什么都收不到。"
           }
         }
       }
     },
-    "No wake of this installation is kept: this phone keeps thirty days, five hundred at most. Whether one came before that, this app cannot say.": {
+    "No notification for this account is on record: this phone keeps thirty days, five hundred at most. Whether one came before that, this app cannot say.": {
       "extractionState": "manual",
       "localizations": {
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "没有留下这个安装的唤醒记录：这台手机只保留最近三十天、最多五百条。更早之前来没来过，这里说不准。"
+            "value": "没有留下这个账号的通知记录：这台手机只保留最近三十天、最多五百条。更早之前来没来过，这里说不准。"
           }
         }
       }
@@ -3319,17 +3319,6 @@
           "stringUnit": {
             "state": "translated",
             "value": "未完成"
-          }
-        }
-      }
-    },
-    "Not paired": {
-      "extractionState": "manual",
-      "localizations": {
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "未配对"
           }
         }
       }
@@ -3499,13 +3488,13 @@
         }
       }
     },
-    "Off for this installation.": {
+    "Off for this account.": {
       "extractionState": "manual",
       "localizations": {
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "这个安装的通知是关着的。"
+            "value": "这个账号的通知是关着的。"
           }
         }
       }
@@ -3554,13 +3543,13 @@
         }
       }
     },
-    "Organisation's server": {
+    "Organisation's address": {
       "extractionState": "manual",
       "localizations": {
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "组织服务器"
+            "value": "组织地址"
           }
         }
       }
@@ -3605,17 +3594,6 @@
           "stringUnit": {
             "state": "translated",
             "value": "欠你：%@"
-          }
-        }
-      }
-    },
-    "Pairing…": {
-      "extractionState": "manual",
-      "localizations": {
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "配对中…"
           }
         }
       }
@@ -3884,13 +3862,13 @@
         }
       }
     },
-    "Public key fingerprint (SHA-256)": {
+    "Security code": {
       "extractionState": "manual",
       "localizations": {
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "公钥指纹（SHA-256）"
+            "value": "安全码"
           }
         }
       }
@@ -4482,12 +4460,13 @@
         }
       }
     },
-    "Sign in again to load desktops from this installation.": {
+    "Sign in again to see the desktops here.": {
+      "extractionState": "manual",
       "localizations": {
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "请重新登录以加载该安装的桌面列表。"
+            "value": "请重新登录，再查看这里的桌面。"
           }
         }
       }
@@ -4547,13 +4526,13 @@
         }
       }
     },
-    "Signing in with the pairing code…": {
+    "Signing in with the code…": {
       "extractionState": "manual",
       "localizations": {
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "正在通过配对码登录…"
+            "value": "正在登录…"
           }
         }
       }
@@ -4831,46 +4810,46 @@
         }
       }
     },
-    "That is not a Mac's pairing QR code. Show it on the Mac and try again.": {
+    "That isn't a code from your Mac. Show the code on the Mac and try again.": {
       "extractionState": "manual",
       "localizations": {
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "这不是 Mac 的配对二维码。请在 Mac 上出示后重试。"
+            "value": "这不是你 Mac 上的二维码。请在 Mac 上显示二维码后重试。"
           }
         }
       }
     },
-    "That link carries its pairing secret where it does not belong. Use the Mac's QR code.": {
+    "This link can't be used. Scan the code on the Mac instead.": {
       "extractionState": "manual",
       "localizations": {
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "这个链接把配对密钥放在了不该放的位置。请使用 Mac 上的二维码。"
+            "value": "这个链接不能用。请扫描 Mac 上的二维码。"
           }
         }
       }
     },
-    "That sign-in is no longer under way. Please sign in again from the list of installations.": {
+    "That sign-in is no longer under way. Sign in again.": {
       "extractionState": "manual",
       "localizations": {
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "那次登录已不在进行中。请从安装列表重新登录。"
+            "value": "那次登录已经结束，请重新登录。"
           }
         }
       }
     },
-    "The Mac could not be reached. Check that it is awake, on its network or that its relay is set up.": {
+    "The Mac could not be reached. Check that it is awake and on the same Wi-Fi as this phone, or set up to be used away from it.": {
       "extractionState": "manual",
       "localizations": {
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "无法连接 Mac。请确认它没有休眠、与手机在同一网络，或已设置中继。"
+            "value": "连不上 Mac。请确认它没有休眠，并和手机在同一 Wi-Fi，或已设置为在外面也能用。"
           }
         }
       }
@@ -4907,13 +4886,13 @@
         }
       }
     },
-    "The Mac refused this code: it was used, or its two minutes are over. Show a new QR code.": {
+    "This code no longer works. Show a new one on the Mac.": {
       "extractionState": "manual",
       "localizations": {
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "Mac 拒绝了这个配对码：它已被使用，或已超过两分钟。请出示新的二维码。"
+            "value": "这个二维码已失效。请在 Mac 上换一个新的。"
           }
         }
       }
@@ -4940,13 +4919,13 @@
         }
       }
     },
-    "The app is covered when it is opened and each time it comes back from the background, until the device is unlocked. Control Center pulled down over the app covers it only while it is down. Credentials are kept in the system keychain, one space per installation, and the access token only in memory. What is cached here is encrypted under a key of its own for each installation. An organisation is reached over HTTPS; a personal Mac over a Noise-encrypted session, on its network or through the relay, which no one in between can read. High-risk approvals are signed with a key that never leaves the Secure Enclave.": {
+    "The app is covered when it is opened and each time it comes back from the background, until the device is unlocked. Control Center pulled down over the app covers it only while it is down. Your sign-ins are kept in the system keychain, apart for each account, and what is stored on this phone is encrypted. Connections to your organisations and your Mac are encrypted too, and no one in between can read them. High-risk approvals are signed with a key that never leaves this phone.": {
       "extractionState": "manual",
       "localizations": {
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "打开 app 和每次从后台回来时都要先解锁设备，否则只看到遮挡。下拉控制中心时只是暂时遮挡，回来不用再解锁。凭据存在系统钥匙串里，每个安装各占一席；访问令牌只在内存里。这台手机上缓存的内容用每个安装自己的密钥加密。组织经 HTTPS 连接；个人 Mac 经 Noise 加密的连接（局域网直连或经中继），中间没有人能读。高危确认用一把从不离开 Secure Enclave 的密钥签名。"
+            "value": "打开 app 和每次从后台回来时都要先解锁设备，否则只看到遮挡。下拉控制中心时只是暂时遮挡，回来不用再解锁。登录信息存在系统钥匙串里，每个账号分开保存；这台手机上存的内容都加密。和组织、和个人 Mac 之间的连接也全程加密，中间没有人能读。高危确认用一把从不离开这台手机的密钥签名。"
           }
         }
       }
@@ -5061,35 +5040,24 @@
         }
       }
     },
-    "The installation": {
+    "This account now": {
       "extractionState": "manual",
       "localizations": {
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "安装"
+            "value": "这个账号现在"
           }
         }
       }
     },
-    "The installation now": {
+    "This account's level": {
       "extractionState": "manual",
       "localizations": {
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "这个安装现在"
-          }
-        }
-      }
-    },
-    "The installation's level": {
-      "extractionState": "manual",
-      "localizations": {
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "这个安装的通知级别"
+            "value": "这个账号的通知级别"
           }
         }
       }
@@ -5160,35 +5128,35 @@
         }
       }
     },
-    "The organisation's server answered in a way this app does not understand. Update the app.": {
+    "The organisation answered in a way this app does not understand. Update the app.": {
       "extractionState": "manual",
       "localizations": {
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "组织服务器的响应此 App 无法理解。请更新 App。"
+            "value": "这个版本的 App 看不懂组织的回应，请更新 App。"
           }
         }
       }
     },
-    "The organisation's server could not be reached. Check the address and the connection.": {
+    "The organisation could not be reached. Check the address and your connection.": {
       "extractionState": "manual",
       "localizations": {
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "无法连接组织服务器。请检查地址和网络。"
+            "value": "连不上这个组织。请检查地址和网络。"
           }
         }
       }
     },
-    "The pairing could not be finished. Try again.": {
+    "Could not connect. Try again.": {
       "extractionState": "manual",
       "localizations": {
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "配对未能完成。请重试。"
+            "value": "没有连接成功，请重试。"
           }
         }
       }
@@ -5270,13 +5238,13 @@
         }
       }
     },
-    "The switch is every installation at once. Under it each keeps its own level, quiet hours and what the lock screen shows.": {
+    "The switch is every account at once. Under it each keeps its own level, quiet hours and what the lock screen shows.": {
       "extractionState": "manual",
       "localizations": {
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "这个开关管所有安装。它下面每个安装仍各有自己的通知级别、安静时段和锁屏显示内容。"
+            "value": "这个开关管所有账号。它下面每个账号仍各有自己的通知级别、安静时段和锁屏显示内容。"
           }
         }
       }
@@ -5325,13 +5293,13 @@
         }
       }
     },
-    "There are no agents in this installation yet. Create one on the Mac.": {
+    "There are no agents here yet. Create one on the Mac.": {
       "extractionState": "manual",
       "localizations": {
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "这个安装里还没有智能体。在 Mac 上建一个。"
+            "value": "这里还没有智能体。在 Mac 上建一个。"
           }
         }
       }
@@ -5435,13 +5403,13 @@
         }
       }
     },
-    "This is this device. It signs out here and this installation's data is deleted.": {
+    "This is the device you're using. It signs out, and this account's data is deleted from it.": {
       "extractionState": "manual",
       "localizations": {
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "这就是本设备。它会在这里退出登录，这个安装的数据会被删除。"
+            "value": "这就是你现在用的设备。它会退出登录，这个账号在这里的数据会被删除。"
           }
         }
       }
@@ -5468,46 +5436,46 @@
         }
       }
     },
-    "This organisation has no sign-in channel set up for phones yet. Ask its Admins.": {
+    "This organisation hasn't turned on sign-in for phones yet. Ask its admins.": {
       "extractionState": "manual",
       "localizations": {
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "这个组织还没有为手机启用登录渠道。请联系管理员。"
+            "value": "这个组织还没有开启手机登录。请联系管理员。"
           }
         }
       }
     },
-    "This pairing code is for another organisation's server.": {
+    "This code is for another organisation.": {
       "extractionState": "manual",
       "localizations": {
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "这个配对码属于另一个组织的服务器。"
+            "value": "这个二维码属于另一个组织。"
           }
         }
       }
     },
-    "This pairing code is over. The Mac shows a new one.": {
+    "This code has expired. Scan the one showing on the Mac now.": {
       "extractionState": "manual",
       "localizations": {
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "这个配对码已过期。Mac 上会显示新的。"
+            "value": "这个二维码已过期。请扫 Mac 上现在显示的那个。"
           }
         }
       }
     },
-    "This Mac is already paired. Choose it in Conversations.": {
+    "This Mac is already connected. Choose it in Conversations.": {
       "extractionState": "manual",
       "localizations": {
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "这台 Mac 已配对。请在「对话」顶部切换。"
+            "value": "这台 Mac 已经连接。请在「对话」顶部切换。"
           }
         }
       }
@@ -5545,24 +5513,24 @@
         }
       }
     },
-    "This phone's registration": {
+    "This phone": {
       "extractionState": "manual",
       "localizations": {
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "推送令牌"
+            "value": "这台手机"
           }
         }
       }
     },
-    "This server is a personal installation (\"%@\"), not an organisation's. Pair with its Mac by scanning the Mac's QR code.": {
+    "This is someone's personal LumenBox, not an organisation. To connect to a Mac, scan the code it shows.": {
       "extractionState": "manual",
       "localizations": {
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "这台服务器是个人安装（“%@”），不是组织服务器。请扫描 Mac 上的二维码与它配对。"
+            "value": "这是个人版，不是组织。要连接 Mac，请扫它显示的二维码。"
           }
         }
       }
@@ -5578,13 +5546,13 @@
         }
       }
     },
-    "This sign-in does not include the desktop clipboard. Ask your admin to update the server, then sign in or pair again.": {
+    "This sign-in does not include the desktop clipboard. Ask your admin to update LumenBox, then sign in again.": {
       "extractionState": "manual",
       "localizations": {
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "此登录不含桌面剪贴板权限。请管理员更新服务器后，重新登录或重新配对手机。"
+            "value": "这次登录不含桌面剪贴板。请管理员更新 LumenBox，然后重新登录。"
           }
         }
       }
@@ -5971,13 +5939,13 @@
         }
       }
     },
-    "What the installation was told": {
+    "What this account was told": {
       "extractionState": "manual",
       "localizations": {
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "是否已告诉这个安装"
+            "value": "是否已告诉这个账号"
           }
         }
       }
@@ -5993,13 +5961,13 @@
         }
       }
     },
-    "What was waiting when the Mac was last seen, from this phone's own encrypted copy.": {
+    "What was waiting when the Mac was last seen, as saved on this phone.": {
       "extractionState": "manual",
       "localizations": {
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "上次联系到 Mac 时等待你处理的事项，来自这台手机自己的加密副本。"
+            "value": "上次联系到 Mac 时等待你处理的事项，来自这台手机的保存。"
           }
         }
       }
@@ -6257,13 +6225,13 @@
         }
       }
     },
-    "on its network": {
+    "direct connection": {
       "extractionState": "manual",
       "localizations": {
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "在它的局域网上"
+            "value": "直接连接"
           }
         }
       }
@@ -6301,13 +6269,13 @@
         }
       }
     },
-    "through the relay": {
+    "over the internet": {
       "extractionState": "manual",
       "localizations": {
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "通过中继"
+            "value": "通过互联网"
           }
         }
       }
@@ -7841,13 +7809,13 @@
         }
       }
     },
-    "Installation": {
+    "Account": {
       "extractionState": "manual",
       "localizations": {
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "安装"
+            "value": "账号"
           }
         }
       }
@@ -9387,7 +9355,7 @@
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "LumenBox 给你的链接，或组织的服务器地址。"
+            "value": "LumenBox 给你的链接，或组织地址。"
           }
         }
       }
@@ -9817,6 +9785,116 @@
           "stringUnit": {
             "state": "translated",
             "value": "会丢失没发出的消息和草稿：%lld 条"
+          }
+        }
+      }
+    },
+    "Waiting for an admin to approve": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "等待管理员批准"
+          }
+        }
+      }
+    },
+    "Your request to join %@ was sent. You'll be signed in here once it's approved, even if you close the app and come back.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "加入「%@」的申请已经发出。批准后这里会自动登录；先关掉 App，回来时也一样。"
+          }
+        }
+      }
+    },
+    "Can't reach the organisation right now. Trying again…": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "暂时连不上这个组织，正在重试…"
+          }
+        }
+      }
+    },
+    "Stop waiting": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "不再等待"
+          }
+        }
+      }
+    },
+    "This wait is over": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "这次等待已经结束"
+          }
+        }
+      }
+    },
+    "Sign in again. If you were approved you go straight in, and if not your request is sent again.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "请重新登录。已经批准的话会直接进入，否则会再次提交申请。"
+          }
+        }
+      }
+    },
+    "You can use %@ now": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "可以使用「%@」了"
+          }
+        }
+      }
+    },
+    "An admin approved your request.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "管理员已批准你的申请。"
+          }
+        }
+      }
+    },
+    "Not now": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "以后再说"
+          }
+        }
+      }
+    },
+    "Switch to it": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "切换过去"
           }
         }
       }

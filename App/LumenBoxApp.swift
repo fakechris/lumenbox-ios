@@ -156,6 +156,8 @@ struct MainTabsView: View {
     /// one lands; where the app ends up is the latest tap's to say.
     @State private var latestTap = 0
     @State private var signInSheet: SignInSheet?
+    /// The sign-in of the sheet that is up, still at hand as the sheet goes.
+    @State private var presentedSignIn: OrganisationSignInFlow?
     /// The scanner, and whatever a code leads to (`ScanFlow`).
     @State private var scanning: ScanSheet?
     /// A link the app was opened with while a sign-in was on screen: scanned once that has gone.
@@ -244,6 +246,8 @@ struct MainTabsView: View {
             if phase == .active {
                 Task { await appLock.cameToFront(reason: AppLock.reason) }
                 Task { await model.syncBadge() }
+                // An Admin may have let the person in while the app was away.
+                Task { await model.checkJoining() }
                 // What the share sheet put in while the app was not in front goes now, each
                 // installation in its own queue's order.
                 Task { await model.sendShares() }
@@ -262,6 +266,20 @@ struct MainTabsView: View {
         } message: {
             Text(String(localized: "push_cleanup_message", table: "PushPreferences"))
         }
+        .alert(
+            L10n.format("You can use %@ now", model.joining?.server.map { OrganisationInstallation.connection(for: $0).displayName } ?? ""),
+            isPresented: letIn
+        ) {
+            Button("Switch to it") {
+                if let id = model.joining?.signedInTo { arrived(.organisation(installationId: id)) }
+            }
+            Button("Not now", role: .cancel) {
+                if let id = model.joining?.signedInTo { model.joined(id) }
+                model.reload()
+            }
+        } message: {
+            Text("An admin approved your request.")
+        }
         // The shares the sheet put in were sent as the app came to the front (`INV-3048`): what
         // became of them is said here, once.
         .alert(
@@ -277,11 +295,34 @@ struct MainTabsView: View {
         }
     }
 
+    /// Let in while another account was being used: it is added to the list, and the person is asked
+    /// before anything they were doing is left.
+    private var letIn: Binding<Bool> {
+        Binding(
+            get: { !model.installations.isEmpty && signInSheet == nil && scanning == nil && model.joining?.signedInTo != nil },
+            set: { _ in }
+        )
+    }
+
     /// The first page or the tabs, with what is presented over either: the scanner, and signing in at
     /// an address.
     private var presenting: some View {
         Group {
-            if model.installations.isEmpty {
+            if model.installations.isEmpty, let joining = model.joining, signInSheet?.flow !== joining {
+                // Nothing else is on this phone yet: the wait is what it opens on.
+                NavigationStack {
+                    OrganisationSignInScreen(flow: joining, closes: false, cancel: { model.keepWaiting(joining) }) {
+                        guard let id = joining.signedInTo else { return }
+                        // Another sign-in is open over the wait: it goes on, and once it is closed
+                        // the person is asked whether to switch.
+                        if scanning != nil || signInSheet != nil {
+                            model.reload()
+                        } else {
+                            arrived(.organisation(installationId: id))
+                        }
+                    }
+                }
+            } else if model.installations.isEmpty {
                 firstOpen
             } else {
                 tabs
@@ -296,6 +337,8 @@ struct MainTabsView: View {
                 .staleSignInAlert($staleSignIn)
         }
         .sheet(item: $signInSheet, onDismiss: {
+            model.keepWaiting(presentedSignIn)
+            presentedSignIn = nil
             guard let link = linkToScan else { return }
             linkToScan = nil
             scan(link)
@@ -367,7 +410,8 @@ struct MainTabsView: View {
                     pushDelegate: pushDelegate,
                     scan: { scan() },
                     signIn: signIn,
-                    signInAgain: signInAgain
+                    signInAgain: signInAgain,
+                    openWait: present
                 )
             }
             .tabItem {
@@ -484,6 +528,9 @@ struct MainTabsView: View {
     }
 
     private func land(_ route: PushNotificationRoute) {
+        // The page of a wait gives way; the wait itself goes on.
+        if signInSheet?.flow.wait != nil { signInSheet = nil }
+        if let sheet = scanning, sheet.flow.signIn?.wait != nil { closeScan(sheet) }
         // A task an earlier tap opened is not left on top of where this one goes.
         taskOpening = nil
         unavailableCompletionInstallation = nil
@@ -529,13 +576,18 @@ struct MainTabsView: View {
     }
 
     private func signIn() {
-        signInSheet = SignInSheet(flow: model.makeFlow())
+        present(model.makeFlow())
+    }
+
+    private func present(_ flow: OrganisationSignInFlow) {
+        presentedSignIn = flow
+        signInSheet = SignInSheet(flow: flow)
     }
 
     /// An organisation already on this phone whose sign-in ran out (`INV-2701`): signed in to
     /// again, with its address; the installation keeps its place on the phone.
     private func signInAgain(_ address: String) {
-        signInSheet = SignInSheet(flow: model.makeFlow(initialAddress: address))
+        present(model.makeFlow(initialAddress: address))
     }
 
     private func updatePushConnections() async {
@@ -590,6 +642,7 @@ struct MainTabsView: View {
     }
 
     private func closeScan(_ sheet: ScanSheet) {
+        model.keepWaiting(sheet.flow.signIn)
         sheet.flow.close()
         if scanning?.id == sheet.id { scanning = nil }
     }
@@ -598,6 +651,7 @@ struct MainTabsView: View {
     private func arrived(_ arrival: ScanFlow.Arrival) {
         switch arrival {
         case .organisation(let id):
+            model.joined(id)
             model.reload()
             model.selectInstallation(id)
         case .personalMac:
@@ -619,7 +673,7 @@ struct StaleSignInAlert: ViewModifier {
         content.alert("Sign-in request expired", isPresented: $isPresented) {
             Button("OK", role: .cancel) {}
         } message: {
-            Text("That sign-in is no longer under way. Please sign in again from the list of installations.")
+            Text("That sign-in is no longer under way. Sign in again.")
         }
     }
 }

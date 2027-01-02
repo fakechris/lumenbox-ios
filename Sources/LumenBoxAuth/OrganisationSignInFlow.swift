@@ -64,7 +64,8 @@ public final class OrganisationSignInFlow {
         case chooseProvider
         /// Under way.
         case signingIn(Method)
-        /// The person is not let in yet; an Admin has to say so. Nothing is kept. The message is the server's.
+        /// The person is not let in yet; an Admin has to say so. The message is the server's. With a
+        /// `wait`, `waitForAdmins()` goes on by itself once one did.
         case askedToJoin(message: String)
         /// Signed in; the installation is in the list.
         case signedIn(connectionId: String, me: Me?)
@@ -91,10 +92,17 @@ public final class OrganisationSignInFlow {
         /// `message` is the server's own, empty when it sent none.
         case refused(code: String, message: String)
         case couldNotReach
+        /// The wait for an Admin is over, and the person was not let in by it.
+        case joinWaitOver
         case unexpected
     }
 
     public private(set) var phase: Phase = .address(problem: nil)
+    /// What this phone asks with while the person waits to be let in. Nil where the server gave
+    /// nothing to ask with (from before client API 1.37): the person then tries again by hand.
+    public private(set) var wait: JoinWait?
+    /// The server did not answer the last time it was asked; the wait goes on.
+    public private(set) var waitsUnreached = false
     public var address = ""
     /// The organisation found at `address`, once it answered.
     public private(set) var server: OrganisationServer?
@@ -105,22 +113,46 @@ public final class OrganisationSignInFlow {
     private let deviceName: String
     private let stepUp: StepUpKeyRegistration?
     private let makeSession: (OrganisationServer) -> DeviceSession
+    private let waits: JoinWaitStore?
+    private let installed: (String) throws -> InstallationConnection?
+    /// The key a question went out with whose answer was not heard.
+    @ObservationIgnored private var unansweredKey: String?
+    @ObservationIgnored private var question: Task<Void, Never>?
 
     /// - Parameters:
     ///   - transport: reaches an organisation's `/api/v1` without a credential.
+    ///   - waits: where a wait for an Admin is kept between launches.
+    ///   - resuming: a wait kept earlier, to go on with.
+    ///   - installed: an account of this phone as it is now, or nil when it is not on it.
     ///   - makeSession: the device credential of one organisation's installation.
     public init(
         transport: @escaping (URL) -> any APITransport,
         webAuth: any WebAuthPresenter,
         deviceName: String,
         stepUp: StepUpKeyRegistration?,
+        waits: JoinWaitStore? = nil,
+        resuming: JoinWait? = nil,
+        installed: @escaping (String) throws -> InstallationConnection?,
         makeSession: @escaping (OrganisationServer) -> DeviceSession
     ) {
         self.transport = transport
         self.webAuth = webAuth
         self.deviceName = deviceName
         self.stepUp = stepUp
+        self.waits = waits
+        self.installed = installed
         self.makeSession = makeSession
+        if let resuming {
+            wait = resuming
+            address = resuming.origin.absoluteString
+            phase = .askedToJoin(message: resuming.message)
+        }
+    }
+
+    /// The account the person is in by this sign-in.
+    public var signedInTo: String? {
+        if case .signedIn(let id, _) = phase { return id }
+        return nil
     }
 
     public var isBusy: Bool {
@@ -181,10 +213,28 @@ public final class OrganisationSignInFlow {
     }
 
     private func finish(_ pending: PendingOAuthSignIn, callback: URL, session: DeviceSession) async throws {
-        let signIn = try await session.finishOAuth(pending, callback: callback, deviceName: deviceName, stepUp: stepUp)
-        phase = signIn.authenticated == nil
-            ? .askedToJoin(message: signIn.askedToJoin ?? "")
-            : .signedIn(connectionId: session.connectionId, me: signIn.me)
+        settle(try await session.finishOAuth(pending, callback: callback, deviceName: deviceName, stepUp: stepUp), session: session)
+    }
+
+    private func settle(_ signIn: DeviceSignIn, session: DeviceSession) {
+        // Whatever this server was asked before, this is its answer now.
+        waits?.clear(installationId: session.connectionId)
+        wait = nil
+        waitsUnreached = false
+        guard signIn.authenticated == nil else {
+            phase = .signedIn(connectionId: session.connectionId, me: signIn.me)
+            return
+        }
+        let message = signIn.askedToJoin ?? ""
+        if let offer = signIn.wait, let server {
+            let wait = JoinWait(
+                origin: server.origin, name: OrganisationInstallation.connection(for: server).displayName,
+                message: message, token: offer.token, seconds: offer.checkAgainInSeconds
+            )
+            waits?.save(wait)
+            self.wait = wait
+        }
+        phase = .askedToJoin(message: message)
     }
 
     /// What a scanned code is, as its server says it, before the person confirms: nothing is spent,
@@ -214,9 +264,7 @@ public final class OrganisationSignInFlow {
             phase = .signingIn(.pairingCode)
             let session = makeSession(found)
             let signIn = try await session.completePairing(offer, deviceName: deviceName, stepUp: stepUp)
-            phase = signIn.authenticated == nil
-                ? .askedToJoin(message: signIn.askedToJoin ?? "")
-                : .signedIn(connectionId: session.connectionId, me: signIn.me)
+            settle(signIn, session: session)
             finishLogin(journey)
         } catch {
             journeys.finish(journey, .failure(error))
@@ -227,6 +275,95 @@ public final class OrganisationSignInFlow {
     private func finishLogin(_ id: UUID?) {
         if case .signedIn = phase { journeys.finish(id, .success) }
         else { journeys.finish(id, .auth) }
+    }
+
+    // MARK: - Waiting for an Admin
+
+    /// Asks again and again, for as long as the page that waits is open and in front.
+    public func waitForAdmins() async {
+        while !Task.isCancelled, let wait {
+            await checkWithAdmins()
+            try? await Task.sleep(for: .seconds(wait.seconds))
+        }
+    }
+
+    /// Asks the server once whether the person was let in: as the app comes to the front, and from
+    /// `waitForAdmins`. Who is let in is its to say; this only shows the answer. The question is
+    /// finished even when whoever asked went away: its answer may be the sign-in. Only
+    /// `stopWaiting` cuts it off.
+    public func checkWithAdmins() async {
+        if let question { return await question.value }
+        guard let wait, case .askedToJoin = phase else { return }
+        let asked = Task { await ask(wait) }
+        question = asked
+        await asked.value
+        if question == asked { question = nil }
+    }
+
+    private func ask(_ wait: JoinWait) async {
+        let key = unansweredKey ?? UUID().uuidString.lowercased()
+        unansweredKey = key
+        do {
+            // Before the server is looked up: a sign-in made while that takes its time stays, too.
+            let starting = try installed(wait.installationId)
+            let server: OrganisationServer
+            if let known = self.server {
+                server = known
+            } else {
+                server = try await OrganisationSignIn.discover(serverOrigin: wait.origin, transport: transport(wait.origin))
+                try Task.checkCancellation()
+                self.server = server
+            }
+            let session = makeSession(server)
+            let signIn = try await session.checkJoin(
+                token: wait.token, key: key, deviceName: deviceName, stepUp: stepUp, since: starting
+            )
+            unansweredKey = nil
+            if signIn.authenticated == nil {
+                // Given up meanwhile: nothing of it comes back.
+                guard self.wait == wait else { return }
+                waitsUnreached = false
+                phase = .askedToJoin(message: signIn.askedToJoin ?? wait.message)
+                return
+            }
+            let journey = journeys.begin(.login)
+            settle(signIn, session: session)
+            finishLogin(journey)
+        } catch {
+            guard self.wait == wait else { return }
+            // Only the server's own word ends a wait. No answer, one that is not LumenBox's, or a
+            // server in trouble leaves it standing.
+            guard error as? DeviceSessionError == .accessRemoved || Self.isRefusal(error) else {
+                waitsUnreached = true
+                return
+            }
+            unansweredKey = nil
+            endWait(wait)
+            phase = .failed(.joinWaitOver)
+        }
+    }
+
+    /// The server's own refusal, with its code: not a proxy's page on the way to it.
+    private static func isRefusal(_ error: Error) -> Bool {
+        if case DeviceSessionError.refused(let code, _) = error { return !code.hasPrefix("http-") }
+        return false
+    }
+
+    /// The person gives the wait up. Their request stays with the Admins; this phone asks no more,
+    /// and an answer still on its way signs nobody in.
+    public func stopWaiting() {
+        guard let wait else { return }
+        question?.cancel()
+        question = nil
+        endWait(wait)
+        unansweredKey = nil
+        backToAddress()
+    }
+
+    private func endWait(_ wait: JoinWait) {
+        waits?.clear(wait)
+        self.wait = nil
+        waitsUnreached = false
     }
 
     // MARK: - Again

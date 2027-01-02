@@ -73,6 +73,9 @@ final class AppModel {
     /// What the person was writing in each conversation, kept while they are elsewhere — by
     /// installation and conversation, so one never shows in another (`ConversationDrafts`, `INV-2666`).
     let drafts = ConversationDrafts()
+    /// The sign-in that waits for an Admin, from when it was asked for until the person is in, gives it
+    /// up, or is told it is over — over launches too (`JoinWaitStore`).
+    private(set) var joining: OrganisationSignInFlow?
 
 #if DEBUG && targetEnvironment(simulator)
     @ObservationIgnored var coreUITransports: [String: CoreUITransport] = [:]
@@ -117,6 +120,29 @@ final class AppModel {
         }
         networkMonitor.start(queue: DispatchQueue(label: "com.lumenopen.lumenbox.network-path"))
         reload()
+        if let wait = joinWaits.load() { joining = makeFlow(resuming: wait) }
+    }
+
+    private var joinWaits: JoinWaitStore { JoinWaitStore(keychain: keychain) }
+
+    /// A sign-in page was closed. One that waits for an Admin goes on waiting here; one that was the
+    /// wait, and is no longer, is let go.
+    func keepWaiting(_ flow: OrganisationSignInFlow?) {
+        guard let flow else { return }
+        if flow.wait != nil { joining = flow } else if joining === flow { joining = nil }
+    }
+
+    /// Asks about the wait with no page of it open, as the app comes to the front. Not while this phone is
+    /// signed in to the same organisation as somebody else: the sign-in would take that account's place
+    /// with nobody asked. The waiting page, once opened, does.
+    func checkJoining() async {
+        guard let joining, let wait = joining.wait, !installations.contains(where: { $0.id == wait.installationId }) else { return }
+        await joining.checkWithAdmins()
+    }
+
+    /// Signed in to an account: a wait for the same one is over, however it was signed in to.
+    func joined(_ installationId: String) {
+        if joining?.wait?.installationId == installationId || joining?.signedInTo == installationId { joining = nil }
     }
 
     private func makeMac(id: String) -> PersonalMacFlow {
@@ -821,7 +847,7 @@ final class AppModel {
     }
 
     /// The screens of signing in to one more organisation.
-    func makeFlow(initialAddress: String = "") -> OrganisationSignInFlow {
+    func makeFlow(initialAddress: String = "", resuming: JoinWait? = nil) -> OrganisationSignInFlow {
         let store = store
         let webAuth = webAuth
         let stepUp = Self.stepUpRegistration(signer: stepUpCoordinator)
@@ -841,11 +867,14 @@ final class AppModel {
             webAuth: webAuth,
             deviceName: UIDevice.current.name,
             stepUp: stepUp,
+            waits: joinWaits,
+            resuming: resuming,
+            installed: { try store.currentConnection(byId: $0) },
             makeSession: { server in
                 self.session(for: OrganisationInstallation.connection(for: server))
             }
         )
-        flow.address = initialAddress
+        if resuming == nil { flow.address = initialAddress }
         return flow
     }
 

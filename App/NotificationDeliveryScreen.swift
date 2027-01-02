@@ -38,7 +38,7 @@ struct NotificationDeliveryScreen: View {
     var body: some View {
         List {
             if model.installations.count > 1 {
-                Picker("The installation", selection: Binding(get: { installation?.id ?? "" }, set: { chosenId = $0 })) {
+                Picker("Account", selection: Binding(get: { installation?.id ?? "" }, set: { chosenId = $0 })) {
                     ForEach(model.installations) { installation in
                         Text(installation.displayName).tag(installation.id)
                     }
@@ -398,13 +398,13 @@ private enum LinkWords {
     static func name(_ link: NotificationLink) -> String {
         switch link {
         case .permission: String(localized: "The system's leave")
-        case .pushToken: String(localized: "This phone's registration")
-        case .toldInstallation: String(localized: "What the installation was told")
-        case .level: String(localized: "The installation's level")
+        case .pushToken: String(localized: "This phone")
+        case .toldInstallation: String(localized: "What this account was told")
+        case .level: String(localized: "This account's level")
         case .quietHours: String(localized: "Quiet hours")
         case .focus: String(localized: "Focus")
         case .lastWake: String(localized: "The last push to reach this phone")
-        case .reachable: String(localized: "The installation now")
+        case .reachable: String(localized: "This account now")
         }
     }
 
@@ -428,7 +428,7 @@ private enum LinkWords {
             // No record kept is not that none came: what the phone keeps is thirty days and five
             // hundred at most, and beyond it this app cannot say.
             case .lastWake:
-                return String(localized: "No wake of this installation is kept: this phone keeps thirty days, five hundred at most. Whether one came before that, this app cannot say.")
+                return String(localized: "No notification for this account is on record: this phone keeps thirty days, five hundred at most. Whether one came before that, this app cannot say.")
             default:
                 return String(localized: "This app cannot see whether a Focus holds its notifications. Look in Control Center.")
             }
@@ -451,9 +451,9 @@ private enum LinkWords {
             switch block {
             case .permissionNotAsked: return String(localized: "The system was not asked yet.")
             case .permissionDenied: return String(localized: "Notifications are off for this app in Settings.")
-            case .noPushToken: return String(localized: "No token from the push gateway: nothing can wake this phone.")
+            case .noPushToken: return String(localized: "This phone isn't registered for notifications yet, so none can reach it.")
             case .notTold: return String(localized: "Not told what this phone has set now.")
-            case .off: return String(localized: "Off for this installation.")
+            case .off: return String(localized: "Off for this account.")
             case .quietUntil(let until): return L10n.format("Quiet until %@", until.formatted(date: .omitted, time: .shortened))
             case .asleep: return L10n.format("%@ is asleep: a banner says only that something needs you.", macName)
             case .unreachable: return String(localized: "It cannot be reached: a banner says only that something needs you.")

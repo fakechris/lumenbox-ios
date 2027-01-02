@@ -562,7 +562,7 @@ struct RosterScreen: View {
                 if rows.isEmpty { ProgressView() } else { ForEach(rows) { agentRow($0) } }
             case .ready:
                 if every.isEmpty {
-                    Text("There are no agents in this installation yet. Create one on the Mac.")
+                    Text("There are no agents here yet. Create one on the Mac.")
                         .foregroundStyle(.secondary)
                 } else if rows.isEmpty {
                     Text("No agents on this team")
