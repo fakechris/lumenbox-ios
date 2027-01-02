@@ -137,6 +137,8 @@ extension OrganisationSignInFlow.Problem {
             Text("The organisation could not be reached. Check the address and your connection.")
         case .joinWaitOver:
             Text("Sign in again. If you were approved you go straight in, and if not your request is sent again.")
+        case .joinDeclined:
+            Text("If you think it should be approved, talk to one of your organisation's admins, then ask again.")
         case .unexpected:
             Text("The sign-in could not be finished. Try again.")
         }

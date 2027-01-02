@@ -9833,6 +9833,39 @@
         }
       }
     },
+    "Ask to join again": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "再次申请"
+          }
+        }
+      }
+    },
+    "Your request was declined": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "申请没有通过"
+          }
+        }
+      }
+    },
+    "If you think it should be approved, talk to one of your organisation's admins, then ask again.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "如果你认为应该通过，请联系组织的管理员，然后再次申请。"
+          }
+        }
+      }
+    },
     "This wait is over": {
       "extractionState": "manual",
       "localizations": {

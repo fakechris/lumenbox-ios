@@ -358,7 +358,7 @@ struct OrganisationSignInFlowTests {
         let flow = await waiting(in: world)
         world.server.requestDismissed = true
         await flow.waitForAdmins()
-        #expect(flow.phase == .failed(.joinWaitOver))
+        #expect(flow.phase == .failed(.joinDeclined))
         #expect(flow.wait == nil)
         #expect(JoinWaitStore(keychain: world.keychain).load() == nil)
         flow.retry()
@@ -373,6 +373,18 @@ struct OrganisationSignInFlowTests {
         let asked = world.server.calls("POST", Self.waitPath).count
         await flow.checkWithAdmins()
         #expect(world.server.calls("POST", Self.waitPath).count == asked, "nothing is asked any more")
+    }
+
+    @Test("A wait that ended otherwise, or that a server before 1.38 ended, is over and not declined")
+    func waitOverButNotDeclined() async throws {
+        let world = try World.make()
+        defer { world.cleanup() }
+        let flow = await waiting(in: world)
+        world.server.dismissedCode = "join-wait-over"
+        world.server.requestDismissed = true
+        await flow.waitForAdmins()
+        #expect(flow.phase == .failed(.joinWaitOver))
+        #expect(flow.wait == nil)
     }
 
     @Test("No answer ends no wait: the question goes again under the same key, and the person is told it is being tried")

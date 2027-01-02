@@ -176,18 +176,30 @@ struct FailureView: View {
 
     var body: some View {
         ContentUnavailableView {
-            if problem == .joinWaitOver {
+            switch problem {
+            case .joinWaitOver:
                 Label("This wait is over", systemImage: "clock.badge.exclamationmark")
                     .accessibilityIdentifier("join.over")
-            } else {
+            case .joinDeclined:
+                Label("Your request was declined", systemImage: "person.crop.circle.badge.xmark")
+                    .accessibilityIdentifier("join.declined")
+            default:
                 Label("Could not sign in", systemImage: "exclamationmark.bubble")
             }
         } description: {
             problem.message
         } actions: {
-            Button(problem == .joinWaitOver ? "Sign in again" : "Try again", action: retry)
+            Button(again, action: retry)
                 .buttonStyle(.borderedProminent)
             Button("Change the address", action: back)
+        }
+    }
+
+    private var again: LocalizedStringKey {
+        switch problem {
+        case .joinWaitOver: "Sign in again"
+        case .joinDeclined: "Ask to join again"
+        default: "Try again"
         }
     }
 }

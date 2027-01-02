@@ -179,12 +179,17 @@ struct MeScreen: View {
             VStack(alignment: .leading, spacing: 3) {
                 Text(joining.wait?.name ?? joining.address)
                     .foregroundStyle(.primary)
-                Text(joining.wait == nil ? "This wait is over" : "Waiting for an admin to approve")
+                Text(standing(of: joining))
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }
         }
         .accessibilityIdentifier("me.joining")
+    }
+
+    private func standing(of joining: OrganisationSignInFlow) -> LocalizedStringKey {
+        if joining.wait != nil { return "Waiting for an admin to approve" }
+        return joining.phase == .failed(.joinDeclined) ? "Your request was declined" : "This wait is over"
     }
 
     /// An installation as the list shows it (`docs/95 §4`, `docs/110 §0.2`): its name, how it is

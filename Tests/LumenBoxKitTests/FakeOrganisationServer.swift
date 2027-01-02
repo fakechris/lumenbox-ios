@@ -65,6 +65,8 @@ final class FakeOrganisationServer: APITransport, @unchecked Sendable {
     var offersWait = false
     /// The request is no longer waiting: every wait for it is over.
     var requestDismissed = false
+    /// The server's word for it: `join-wait-over` from one before client API 1.38.
+    var dismissedCode = "join-declined"
     /// How many questions about a wait get no answer, as on a phone off the network.
     var lostJoinChecks = 0
     /// What stands between the phone and the server answers instead, when set.
@@ -380,7 +382,8 @@ final class FakeOrganisationServer: APITransport, @unchecked Sendable {
             return TransportResponse(statusCode: joinCheckStatus, headers: ["content-type": "text/html"], body: Data("<html>".utf8))
         }
         let body = request.body.flatMap(jsonObject) ?? [:]
-        guard body["waitToken"] as? String == "lbxw_wait", !waitSpent, !requestDismissed else {
+        if requestDismissed { return refused(400, code: dismissedCode) }
+        guard body["waitToken"] as? String == "lbxw_wait", !waitSpent else {
             return refused(400, code: "join-wait-over")
         }
         if signInStatus == "authenticated" { waitSpent = true }

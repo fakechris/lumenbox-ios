@@ -786,6 +786,18 @@ final class CoreFlowsTests: XCTestCase {
         XCTAssertTrue(app.buttons["first.scan"].waitForExistence(timeout: 10))
     }
 
+    func testDeclinedRequestSaysSo() {
+        for chinese in [false, true] {
+            let app = launch("join-declined", chinese: chinese)
+            XCTAssertTrue(element("join.declined", in: app).waitForExistence(timeout: 30), app.debugDescription)
+            capture(chinese ? "join-declined-zh" : "join-declined")
+            app.buttons[chinese ? "再次申请" : "Ask to join again"].tap()
+            let channel = app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "Acme DingTalk")).firstMatch
+            XCTAssertTrue(channel.waitForExistence(timeout: 10), app.debugDescription)
+            app.terminate()
+        }
+    }
+
     func testWaitBesideAnotherAccount() {
         // Still waiting: a row under Accounts, and its page from there; giving it up takes the row away.
         let app = launch("join-beside")
